@@ -48,6 +48,7 @@ public enum ErrorCode {
     MATERIAL_ISSUE_STATUS_ERROR(30025, "领料单状态不允许该操作"),
     MATERIAL_ISSUE_OVER_REQUIRED(30026, "累计发料超出需求量"),
     MATERIAL_BATCH_MISMATCH(30027, "批次与物料不匹配"),
+    OUTBOX_RETRY_REJECTED(30028, "该事件状态不允许重投"),
 
     ERP_UNAVAILABLE(40001, "ERP 不可用"),
     ERP_AUTH_FAILED(40002, "ERP 认证失败"),

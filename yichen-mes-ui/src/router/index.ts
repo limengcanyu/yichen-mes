@@ -20,6 +20,7 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: 'dashboard', component: () => import('@/views/Dashboard.vue'), meta: { title: '工作台' } },
       { path: 'system/roles', component: () => import('@/views/system/RoleList.vue'), meta: { title: '角色管理', permission: 'sys:role' } },
+      { path: 'system/outbox', component: () => import('@/views/system/Outbox.vue'), meta: { title: '事件投递', permission: 'sys:outbox' } },
       { path: 'base/factory', component: () => import('@/views/base/Factory.vue'), meta: { title: '厂区管理', permission: 'base:factory' } },
       { path: 'base/routing', component: () => import('@/views/base/Routing.vue'), meta: { title: '工艺路线', permission: 'base:routing' } },
       { path: 'execution/wo', component: () => import('@/views/execution/WorkOrder.vue'), meta: { title: '工单管理', permission: 'exe:workorder' } },

@@ -9,6 +9,7 @@
         <el-sub-menu v-if="hasPermission('sys:manage')" index="system">
           <template #title><el-icon><Setting /></el-icon><span>系统管理</span></template>
           <el-menu-item v-if="hasPermission('sys:role')" index="/system/roles">角色管理</el-menu-item>
+          <el-menu-item v-if="hasPermission('sys:outbox')" index="/system/outbox">事件投递</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="hasPermission('base:manage')" index="base">
           <template #title><el-icon><OfficeBuilding /></el-icon><span>基础建模</span></template>
