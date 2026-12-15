@@ -1,0 +1,242 @@
+-- H2 测试表结构（PostgreSQL 兼容模式），新增表后需同步更新此文件
+CREATE TABLE IF NOT EXISTS sys_tenant (
+    id BIGINT PRIMARY KEY,
+    name VARCHAR(128) NOT NULL,
+    status VARCHAR(16) DEFAULT 'ENABLED',
+    created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sys_user (
+    id BIGINT PRIMARY KEY,
+    tenant_id BIGINT NOT NULL DEFAULT 0,
+    doc_no VARCHAR(32),
+    version INT DEFAULT 0,
+    org_id BIGINT,
+    username VARCHAR(64) NOT NULL,
+    password VARCHAR(128) NOT NULL,
+    real_name VARCHAR(64),
+    mobile VARCHAR(20),
+    email VARCHAR(128),
+    status VARCHAR(16) DEFAULT 'ENABLED',
+    created_by BIGINT,
+    created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT,
+    updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    deleted BOOLEAN DEFAULT FALSE,
+    remark VARCHAR(500)
+);
+
+CREATE TABLE IF NOT EXISTS sys_org (
+    id BIGINT PRIMARY KEY,
+    tenant_id BIGINT NOT NULL DEFAULT 0,
+    version INT DEFAULT 0,
+    parent_id BIGINT,
+    name VARCHAR(128) NOT NULL,
+    code VARCHAR(64),
+    sort_no INT DEFAULT 0,
+    status VARCHAR(16) DEFAULT 'ENABLED',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    deleted BOOLEAN DEFAULT FALSE,
+    remark VARCHAR(500)
+);
+
+CREATE TABLE IF NOT EXISTS sys_role (
+    id BIGINT PRIMARY KEY,
+    tenant_id BIGINT NOT NULL DEFAULT 0,
+    version INT DEFAULT 0,
+    name VARCHAR(64) NOT NULL,
+    code VARCHAR(64) NOT NULL,
+    status VARCHAR(16) DEFAULT 'ENABLED',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    deleted BOOLEAN DEFAULT FALSE,
+    remark VARCHAR(500)
+);
+
+CREATE TABLE IF NOT EXISTS sys_permission (
+    id BIGINT PRIMARY KEY,
+    version INT DEFAULT 0,
+    name VARCHAR(64) NOT NULL,
+    code VARCHAR(128) NOT NULL,
+    type VARCHAR(16) DEFAULT 'MENU',
+    parent_id BIGINT DEFAULT 0,
+    path VARCHAR(128),
+    sort_no INT DEFAULT 0,
+    status VARCHAR(16) DEFAULT 'ENABLED',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    deleted BOOLEAN DEFAULT FALSE,
+    remark VARCHAR(500)
+);
+
+CREATE TABLE IF NOT EXISTS sys_user_role (
+    id BIGINT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    role_id BIGINT NOT NULL,
+    created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sys_role_permission (
+    id BIGINT PRIMARY KEY,
+    role_id BIGINT NOT NULL,
+    permission_id BIGINT NOT NULL,
+    created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- V3 工厂建模
+CREATE TABLE IF NOT EXISTS base_factory (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    code VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, address VARCHAR(256), status VARCHAR(16) DEFAULT 'ENABLED',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE TABLE IF NOT EXISTS base_workshop (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    factory_id BIGINT NOT NULL, code VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, parent_id BIGINT, status VARCHAR(16) DEFAULT 'ENABLED',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE TABLE IF NOT EXISTS base_production_line (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    workshop_id BIGINT NOT NULL, code VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, capacity_per_hour DECIMAL(18,4), status VARCHAR(16) DEFAULT 'ENABLED',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE TABLE IF NOT EXISTS base_station (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    line_id BIGINT NOT NULL, code VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, station_type VARCHAR(32), is_key_station BOOLEAN DEFAULT FALSE, status VARCHAR(16) DEFAULT 'IDLE',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE TABLE IF NOT EXISTS base_equipment (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    code VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, station_id BIGINT, model VARCHAR(128), vendor VARCHAR(128), status VARCHAR(16) DEFAULT 'IDLE',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+
+-- V4 工艺路线
+CREATE TABLE IF NOT EXISTS base_routing (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    code VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, route_version VARCHAR(32), product_material_id BIGINT, status VARCHAR(16) DEFAULT 'DRAFT',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE TABLE IF NOT EXISTS base_operation (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    routing_id BIGINT NOT NULL, seq INT NOT NULL, code VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, station_type VARCHAR(32), std_minutes DECIMAL(18,4),
+    is_key_operation BOOLEAN DEFAULT FALSE, inspection_required BOOLEAN DEFAULT FALSE, inspection_plan_id BIGINT, work_instruction VARCHAR(1000), status VARCHAR(16) DEFAULT 'ENABLED',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE TABLE IF NOT EXISTS base_operation_step (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    operation_id BIGINT NOT NULL, seq INT NOT NULL, instruction VARCHAR(1000), is_scan_required BOOLEAN DEFAULT FALSE, param_spec TEXT, status VARCHAR(16) DEFAULT 'ENABLED',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+
+-- V5 工单执行闭环
+CREATE TABLE IF NOT EXISTS wo_order (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    source_order_no VARCHAR(64), source_type VARCHAR(16) DEFAULT 'MANUAL', product_material_id BIGINT, product_batch_no VARCHAR(64),
+    routing_id BIGINT NOT NULL, plan_qty DECIMAL(18,4) NOT NULL, produced_qty DECIMAL(18,4) DEFAULT 0, scrap_qty DECIMAL(18,4) DEFAULT 0,
+    priority INT DEFAULT 5, plan_start_time TIMESTAMP, plan_end_time TIMESTAMP, actual_start_time TIMESTAMP, actual_end_time TIMESTAMP,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'CREATED',
+    CONSTRAINT uk_wo_order_doc_no UNIQUE (tenant_id, doc_no)
+);
+CREATE TABLE IF NOT EXISTS wo_operation_task (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    work_order_id BIGINT NOT NULL, operation_id BIGINT NOT NULL, seq INT NOT NULL,
+    assignee_id BIGINT, station_id BIGINT, equipment_id BIGINT,
+    plan_qty DECIMAL(18,4) NOT NULL, qualified_qty DECIMAL(18,4) DEFAULT 0, scrap_qty DECIMAL(18,4) DEFAULT 0,
+    started_at TIMESTAMP, finished_at TIMESTAMP,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'PENDING'
+);
+CREATE TABLE IF NOT EXISTS wo_work_report (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    operation_task_id BIGINT NOT NULL, qualified_qty DECIMAL(18,4) NOT NULL, scrap_qty DECIMAL(18,4) DEFAULT 0,
+    work_minutes INT, client_ref VARCHAR(64), reported_by BIGINT, reported_at TIMESTAMP,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'DRAFT',
+    CONSTRAINT uk_wo_work_report_doc_no UNIQUE (tenant_id, doc_no)
+);
+CREATE TABLE IF NOT EXISTS wo_exception_event (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    work_order_id BIGINT NOT NULL, operation_task_id BIGINT, type VARCHAR(32) NOT NULL,
+    description VARCHAR(1000), resolution VARCHAR(1000), closed_at TIMESTAMP,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'OPEN'
+);
+CREATE TABLE IF NOT EXISTS sys_outbox (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    topic VARCHAR(64) NOT NULL, payload TEXT, send_status VARCHAR(16) DEFAULT 'NEW', retry_count INT DEFAULT 0, sent_at TIMESTAMP,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'NEW'
+);
+
+-- V6 批次追溯
+CREATE TABLE IF NOT EXISTS tr_batch (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    batch_no VARCHAR(64), material_id BIGINT, material_code VARCHAR(64), batch_type VARCHAR(16) NOT NULL,
+    qty DECIMAL(18,4) NOT NULL, remaining_qty DECIMAL(18,4) NOT NULL, supplier_id BIGINT, source_order_no VARCHAR(64),
+    work_order_id BIGINT, expire_date DATE,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'AVAILABLE',
+    CONSTRAINT uk_tr_batch_no UNIQUE (tenant_id, batch_no)
+);
+CREATE TABLE IF NOT EXISTS tr_genealogy_edge (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    input_batch_id BIGINT, output_batch_id BIGINT, work_order_id BIGINT, operation_task_id BIGINT,
+    qty DECIMAL(18,4), edge_type VARCHAR(16), occurred_at TIMESTAMP,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'ACTIVE'
+);
+
+-- V8 质量检验
+CREATE TABLE IF NOT EXISTS qa_inspection_plan (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    code VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, inspection_type VARCHAR(16) NOT NULL,
+    material_id BIGINT, operation_id BIGINT, sample_rule VARCHAR(1000),
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'ENABLED'
+);
+CREATE TABLE IF NOT EXISTS qa_inspection_order (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    plan_id BIGINT, operation_task_id BIGINT, work_order_id BIGINT, batch_no VARCHAR(64), inspection_type VARCHAR(16),
+    sample_qty DECIMAL(18,4), result VARCHAR(16), inspector_id BIGINT, inspected_at TIMESTAMP, reviewer_id BIGINT,
+    concession_approver_id BIGINT, concession_reason VARCHAR(500), reinspect_of BIGINT,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'CREATED',
+    CONSTRAINT uk_qa_inspection_order_doc_no UNIQUE (tenant_id, doc_no)
+);
+CREATE TABLE IF NOT EXISTS qa_inspection_item (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    inspection_order_id BIGINT NOT NULL, item_name VARCHAR(128) NOT NULL, spec VARCHAR(256), measured_value VARCHAR(128),
+    upper_value DECIMAL(18,4), lower_value DECIMAL(18,4), unit VARCHAR(32), method VARCHAR(128), judgement VARCHAR(8),
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'ACTIVE'
+);
+CREATE TABLE IF NOT EXISTS qa_ncr (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    inspection_order_id BIGINT, source_type VARCHAR(16), defect_code VARCHAR(64) NOT NULL, description VARCHAR(1000),
+    qty DECIMAL(18,4), disposition VARCHAR(16), reviewer_id BIGINT, reviewed_at TIMESTAMP,
+    reinspection_order_id BIGINT, rework_task_id BIGINT,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'OPEN',
+    CONSTRAINT uk_qa_ncr_doc_no UNIQUE (tenant_id, doc_no)
+);

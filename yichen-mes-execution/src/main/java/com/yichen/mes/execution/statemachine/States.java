@@ -1,0 +1,91 @@
+package com.yichen.mes.execution.statemachine;
+
+import com.yichen.mes.common.BusinessException;
+import com.yichen.mes.common.ErrorCode;
+
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 状态机白名单（与 docs/state-machine.md 对齐，文档与代码不一致时以代码为准并修正文档）。
+ * 一期简化说明：
+ * - REOPENED（返工重开）与 SKIPPED（跳过）依赖质量闭环（M4），一期未启用；
+ * - 物料齐套守卫依赖 ERP 库存模块（二期），下达时默认通过。
+ */
+public final class States {
+
+    private States() {
+    }
+
+    /** 工单状态迁移白名单 */
+    public static final Map<String, Set<String>> WORK_ORDER = Map.of(
+            "CREATED", Set.of("SCHEDULED", "CANCELED"),
+            "SCHEDULED", Set.of("RELEASED", "CANCELED"),
+            "RELEASED", Set.of("IN_PROGRESS", "ON_HOLD"),
+            "IN_PROGRESS", Set.of("ON_HOLD", "COMPLETED"),
+            "ON_HOLD", Set.of("IN_PROGRESS", "CANCELED"),
+            "COMPLETED", Set.of("CLOSED"),
+            "CANCELED", Set.of(),
+            "CLOSED", Set.of());
+
+    /** 工序任务状态迁移白名单 */
+    public static final Map<String, Set<String>> OPERATION_TASK = Map.of(
+            "PENDING", Set.of("DISPATCHED", "CANCELED"),
+            "DISPATCHED", Set.of("IN_PROGRESS", "CANCELED"),
+            "IN_PROGRESS", Set.of("PAUSED", "COMPLETED"),
+            "PAUSED", Set.of("IN_PROGRESS"),
+            "COMPLETED", Set.of(),
+            "SKIPPED", Set.of(),
+            "CANCELED", Set.of());
+
+    /** 报工单状态迁移白名单 */
+    public static final Map<String, Set<String>> WORK_REPORT = Map.of(
+            "DRAFT", Set.of("CONFIRMED"),
+            "CONFIRMED", Set.of("REVERSED"),
+            "REVERSED", Set.of());
+
+    /** 检验单状态迁移白名单 */
+    public static final Map<String, Set<String>> INSPECTION_ORDER = Map.of(
+            "CREATED", Set.of("IN_PROGRESS"),
+            "IN_PROGRESS", Set.of("COMPLETED"),
+            "COMPLETED", Set.of("CONFIRMED"),
+            "CONFIRMED", Set.of("REINSPECTING"),
+            "REINSPECTING", Set.of("CONFIRMED"));
+
+    /** NCR 状态迁移白名单 */
+    public static final Map<String, Set<String>> NCR = Map.of(
+            "OPEN", Set.of("REVIEWING"),
+            "REVIEWING", Set.of("PROCESSING", "OPEN"),
+            "PROCESSING", Set.of("CLOSED"),
+            "CLOSED", Set.of());
+
+    /** 批次状态迁移白名单（与 docs/state-machine.md 对齐） */
+    public static final Map<String, Set<String>> BATCH = Map.of(
+            "AVAILABLE", Set.of("LOCKED", "EXPIRED", "CONSUMED"),
+            "LOCKED", Set.of("AVAILABLE", "CONSUMED"),
+            "CONSUMED", Set.of(),
+            "EXPIRED", Set.of());
+
+    /** 异常事件状态迁移白名单 */
+    public static final Map<String, Set<String>> EXCEPTION_EVENT = Map.of(
+            "OPEN", Set.of("PROCESSING"),
+            "PROCESSING", Set.of("CLOSED"),
+            "ESCALATED", Set.of(),
+            "CLOSED", Set.of());
+
+    /**
+     * 校验状态迁移是否在白名单内，非法迁移抛业务异常。
+     * 幂等：from == to 视为重复请求，直接放行（上层返回当前状态）。
+     */
+    public static void assertTransition(Map<String, Set<String>> table, String entity,
+                                        String from, String to) {
+        if (from.equals(to)) {
+            return;
+        }
+        Set<String> allowed = table.getOrDefault(from, Set.of());
+        if (!allowed.contains(to)) {
+            throw new BusinessException(ErrorCode.ILLEGAL_TRANSITION,
+                    entity + " 不允许从 " + from + " 迁移到 " + to);
+        }
+    }
+}

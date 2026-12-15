@@ -1,0 +1,99 @@
+package com.yichen.mes.execution.controller;
+
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.yichen.mes.common.BusinessException;
+import com.yichen.mes.common.ErrorCode;
+import com.yichen.mes.common.Result;
+import com.yichen.mes.execution.entity.OperationTask;
+import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.service.WorkOrderService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+
+/** 工单执行接口，路径 /api/v1/execution/orders */
+@RestController
+@RequestMapping("/api/v1/execution/orders")
+@RequiredArgsConstructor
+public class WorkOrderController {
+
+    private final WorkOrderService service;
+
+    @GetMapping
+    public Result<IPage<WorkOrder>> list(@RequestParam(defaultValue = "1") long pageNum,
+                                         @RequestParam(defaultValue = "20") long pageSize) {
+        return Result.ok(service.page(new Page<>(pageNum, pageSize)));
+    }
+
+    @GetMapping("/{id}")
+    public Result<WorkOrder> get(@PathVariable Long id) {
+        return Result.ok(service.getById(id));
+    }
+
+    @PostMapping
+    public Result<WorkOrder> create(@RequestBody WorkOrder order) {
+        order.setId(null);
+        order.setDocNo(null);
+        order.setStatus(null);
+        return Result.ok(service.create(order));
+    }
+
+    @PostMapping("/{id}/schedule")
+    public Result<Void> schedule(@PathVariable Long id) {
+        service.schedule(id);
+        return Result.ok();
+    }
+
+    /** 下达：按工艺路线展开工序任务，返回任务列表 */
+    @PostMapping("/{id}/release")
+    public Result<List<OperationTask>> release(@PathVariable Long id) {
+        return Result.ok(service.release(id));
+    }
+
+    @PostMapping("/{id}/cancel")
+    public Result<Void> cancel(@PathVariable Long id) {
+        service.cancel(id);
+        return Result.ok();
+    }
+
+    /** 挂起（exceptionId 为已登记的异常事件） */
+    @PostMapping("/{id}/hold")
+    public Result<Void> hold(@PathVariable Long id, @RequestParam Long exceptionId) {
+        service.hold(id, exceptionId);
+        return Result.ok();
+    }
+
+    /** 恢复（exceptionId 必须已 CLOSED） */
+    @PostMapping("/{id}/resume")
+    public Result<Void> resume(@PathVariable Long id, @RequestParam Long exceptionId) {
+        service.resume(id, exceptionId);
+        return Result.ok();
+    }
+
+    @PostMapping("/{id}/complete")
+    public Result<Void> complete(@PathVariable Long id) {
+        service.complete(id);
+        return Result.ok();
+    }
+
+    @PostMapping("/{id}/close")
+    public Result<Void> close(@PathVariable Long id) {
+        service.close(id);
+        return Result.ok();
+    }
+
+    @GetMapping("/{id}/tasks")
+    public Result<List<OperationTask>> tasks(@PathVariable Long id) {
+        return Result.ok(service.tasks(id));
+    }
+
+    private WorkOrder mustGet(Long id) {
+        WorkOrder order = service.getById(id);
+        if (order == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "工单不存在");
+        }
+        return order;
+    }
+}

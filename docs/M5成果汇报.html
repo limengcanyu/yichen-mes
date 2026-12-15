@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>易宸 MES · M5 MVP 成果汇报</title>
+<style>
+  :root {
+    --navy: #0f172a; --blue: #1e40af; --blue-soft: #eff6ff;
+    --orange: #ea580c; --orange-soft: #fff7ed;
+    --green: #059669; --green-soft: #ecfdf5;
+    --ink: #1e293b; --muted: #64748b; --line: #e2e8f0; --bg: #f8fafc;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    background: var(--bg); color: var(--ink); line-height: 1.55; padding: 24px; }
+  .page { max-width: 1240px; margin: 0 auto; background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 8px 32px rgba(15,23,42,.08); }
+
+  header { background: linear-gradient(120deg, var(--navy) 0%, #1e3a8a 100%); color: #fff; padding: 28px 40px 26px; position: relative; overflow: hidden; }
+  header::after { content: ""; position: absolute; right: -60px; top: -80px; width: 320px; height: 320px; border: 1px solid rgba(255,255,255,.08); border-radius: 50%; }
+  header::before { content: ""; position: absolute; right: 20px; top: -30px; width: 200px; height: 200px; border: 1px solid rgba(255,255,255,.06); border-radius: 50%; }
+  .brand { font-size: 13px; letter-spacing: 3px; color: #93c5fd; font-weight: 600; margin-bottom: 6px; }
+  h1 { font-size: 30px; font-weight: 700; letter-spacing: 1px; }
+  .subtitle { margin-top: 8px; font-size: 14px; color: #cbd5e1; max-width: 760px; }
+  .header-meta { position: absolute; right: 40px; top: 32px; text-align: right; z-index: 1; }
+  .header-meta .date { font-size: 13px; color: #93c5fd; }
+  .header-meta .status { display: inline-block; margin-top: 8px; padding: 4px 12px; background: rgba(16,185,129,.15); border: 1px solid rgba(16,185,129,.4); color: #6ee7b7; border-radius: 20px; font-size: 12px; font-weight: 600; }
+
+  .stats { display: grid; grid-template-columns: repeat(6, 1fr); background: #f1f5f9; border-bottom: 1px solid var(--line); }
+  .stat { padding: 16px 10px; text-align: center; border-right: 1px solid var(--line); }
+  .stat:last-child { border-right: none; }
+  .stat .num { font-size: 24px; font-weight: 700; color: var(--blue); line-height: 1.2; }
+  .stat .num.g { color: var(--green); }
+  .stat .num.o { color: var(--orange); }
+  .stat .label { font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+  main { padding: 26px 40px 32px; }
+  section { margin-bottom: 26px; }
+  .sec-title { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700; color: var(--navy); margin-bottom: 12px; }
+  .sec-title::before { content: ""; width: 4px; height: 16px; background: var(--orange); border-radius: 2px; }
+  .sec-title .note { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+
+  /* 三大交付 */
+  .deliver { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 18px; border-top: 3px solid var(--blue); background: #fff; }
+  .card.o { border-top-color: var(--orange); }
+  .card.g { border-top-color: var(--green); }
+  .card h3 { font-size: 15px; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+  .card .en { font-size: 10px; color: var(--muted); letter-spacing: .5px; margin-bottom: 10px; }
+  .card ul { list-style: none; font-size: 12.5px; }
+  .card li { padding: 4px 0 4px 16px; position: relative; color: #475569; }
+  .card li::before { content: ""; position: absolute; left: 2px; top: 11px; width: 5px; height: 5px; border-radius: 50%; background: #94a3b8; }
+  .card code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 11.5px; color: var(--blue); }
+
+  /* demo 数据流 */
+  .flow { display: flex; align-items: center; gap: 0; flex-wrap: wrap; background: var(--blue-soft); border-radius: 10px; padding: 18px 20px; }
+  .flow .node { background: #fff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 8px 12px; font-size: 12.5px; color: var(--navy); font-weight: 500; text-align: center; min-width: 96px; }
+  .flow .node small { display: block; font-size: 10px; color: var(--muted); font-weight: 400; margin-top: 2px; }
+  .flow .arrow { color: #93c5fd; font-size: 18px; padding: 0 8px; }
+
+  /* 表格 */
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+  th { background: #f8fafc; color: var(--muted); font-weight: 600; font-size: 11.5px; letter-spacing: .3px; }
+  td .ok { color: var(--green); font-weight: 600; }
+  .num-cell { font-variant-numeric: tabular-nums; }
+
+  /* 修复条目 */
+  .fix { background: var(--orange-soft); border: 1px solid #fed7aa; border-radius: 10px; padding: 14px 18px; }
+  .fix h4 { font-size: 13.5px; color: var(--orange); margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+  .fix p { font-size: 12.5px; color: #7c2d12; line-height: 1.65; }
+  .fix code { background: #fff; padding: 1px 5px; border-radius: 4px; font-size: 11.5px; color: #9a3412; }
+
+  /* 路线 */
+  .road { display: flex; gap: 10px; }
+  .step { flex: 1; border: 1px solid var(--line); border-radius: 10px; padding: 14px; position: relative; }
+  .step.now { border-color: var(--green); background: var(--green-soft); }
+  .step.next { border-color: var(--blue); background: var(--blue-soft); }
+  .step .tag { font-size: 10.5px; font-weight: 700; letter-spacing: .5px; color: var(--muted); }
+  .step.now .tag { color: var(--green); }
+  .step.next .tag { color: var(--blue); }
+  .step h4 { font-size: 14px; margin: 4px 0 8px; color: var(--navy); }
+  .step ul { list-style: none; font-size: 12px; color: #475569; }
+  .step li { padding: 2px 0 2px 14px; position: relative; }
+  .step li::before { content: ""; position: absolute; left: 0; top: 9px; width: 5px; height: 5px; border-radius: 50%; background: #cbd5e1; }
+
+  footer { text-align: center; font-size: 11.5px; color: var(--muted); padding: 14px 0 20px; border-top: 1px solid var(--line); }
+
+  @media (max-width: 900px) {
+    .stats { grid-template-columns: repeat(3, 1fr); }
+    .deliver { grid-template-columns: 1fr; }
+    .road { flex-direction: column; }
+    main { padding: 20px; }
+    header { padding: 22px 24px; }
+    .header-meta { position: static; text-align: left; margin-top: 12px; }
+  }
+  @media print {
+    body { background: #fff; padding: 0; }
+    .page { box-shadow: none; border-radius: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="brand">YICHEN MES · MILESTONE 5</div>
+    <h1>M5 MVP 成果汇报</h1>
+    <div class="subtitle">一期三大闭环从「能跑」走向「可演示」：内置一份真实机加工车间 demo 数据、面向现场的 PDA 扫码工位端、以及一键部署文档。顺手修掉一个多租户唯一约束的真实缺陷。</div>
+    <div class="header-meta">
+      <div class="date">2026-12-14</div>
+      <div class="status">MVP 就绪 · 26 测试全绿</div>
+    </div>
+  </header>
+
+  <div class="stats">
+    <div class="stat"><div class="num">3</div><div class="label">M5 核心交付</div></div>
+    <div class="stat"><div class="num g">26</div><div class="label">自动化测试</div></div>
+    <div class="stat"><div class="num">+4</div><div class="label">新增 Demo 测试</div></div>
+    <div class="stat"><div class="num o">1</div><div class="label">多租户缺陷修复</div></div>
+    <div class="stat"><div class="num">9</div><div class="label">Flyway 迁移</div></div>
+    <div class="stat"><div class="num">100%</div><div class="label">真实启动验证</div></div>
+  </div>
+
+  <main>
+    <section>
+      <div class="sec-title">M5 三件交付</div>
+      <div class="deliver">
+        <div class="card">
+          <h3>Demo 数据播种器</h3>
+          <div class="en">DEMO DATA SEEDER</div>
+          <ul>
+            <li>通过<b>真实 Service</b> 跑通三大闭环，状态与生产一致</li>
+            <li>工厂模型 / 工艺路线 / 工单 / 检验 / 谱系一键生成</li>
+            <li>开关控制 <code>demo.enabled</code>，默认关闭不污染生产</li>
+            <li>按厂区编码幂等，重复启动不重复播种</li>
+          </ul>
+        </div>
+        <div class="card o">
+          <h3>PDA 工位端</h3>
+          <div class="en">SHOP-FLOOR TERMINAL</div>
+          <ul>
+            <li>移动端友好的单页工位端 <code>/pda</code></li>
+            <li>扫码 / 输入批次号，查来源与流向谱系</li>
+            <li>待办工序任务列表，开工 / 报工 / 完工</li>
+            <li>复用既有 API，独立路由不占侧栏</li>
+          </ul>
+        </div>
+        <div class="card g">
+          <h3>部署与快速开始</h3>
+          <div class="en">DEPLOYMENT &amp; QUICKSTART</div>
+          <ul>
+            <li><code>docs/DEPLOYMENT.md</code> 环境变量 / PDA / FAQ</li>
+            <li>README 补「带 demo 数据启动」三步走</li>
+            <li>生产提示：密钥、demo 开关、HTTPS、备份</li>
+            <li>docker-compose 一键起 PG / Redis</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-title">Demo 数据：一个机加工车间的完整闭环<span class="note">华兴精密 · 精密传动轴</span></div>
+      <div class="flow">
+        <div class="node">来料批次<small>40Cr 圆钢 ×120</small></div>
+        <div class="arrow">→</div>
+        <div class="node">下料<small>合格 100</small></div>
+        <div class="arrow">→</div>
+        <div class="node">精车<small>必检 · 98+报废2</small></div>
+        <div class="arrow">→</div>
+        <div class="node">磨削<small>计划级联 98</small></div>
+        <div class="arrow">→</div>
+        <div class="node">成品批次<small>98 件 · 谱系闭合</small></div>
+      </div>
+      <p style="font-size:12.5px;color:var(--muted);margin-top:10px;">
+        投料 100 → 精车报废 2 → 末工序产出 98，工单 <code style="background:#f1f5f9;padding:1px 5px;border-radius:4px;color:var(--blue)">WO202612140001</code> 从创建到关闭全程走真实状态机；另留一张在制工单供 PDA 演示报工。
+      </p>
+    </section>
+
+    <section>
+      <div class="sec-title">回归验证：全项目 26 项测试<span class="note">H2 内存库，无需 Docker</span></div>
+      <table>
+        <thead><tr><th>测试套件</th><th>覆盖</th><th class="num-cell">用例</th><th>结果</th></tr></thead>
+        <tbody>
+          <tr><td>YichenMesApplicationTest</td><td>启动冒烟</td><td class="num-cell">2</td><td><span class="ok">通过</span></td></tr>
+          <tr><td>M1IntegrationTest</td><td>工厂建模 / 工艺路线版本守卫</td><td class="num-cell">2</td><td><span class="ok">通过</span></td></tr>
+          <tr><td>WorkOrderFlowTest</td><td>工单全流程 / 数量级联 / 挂起恢复</td><td class="num-cell">3</td><td><span class="ok">通过</span></td></tr>
+          <tr><td>TraceFlowTest</td><td>批次状态 / 谱系 DAG / 完工联动</td><td class="num-cell">3</td><td><span class="ok">通过</span></td></tr>
+          <tr><td>QualityFlowTest</td><td>检验流转 / 判定 / 必检守卫 / NCR 返工</td><td class="num-cell">4</td><td><span class="ok">通过</span></td></tr>
+          <tr><td>HttpE2ETest</td><td>Security→JWT→多租户→Controller 全链路</td><td class="num-cell">8</td><td><span class="ok">通过</span></td></tr>
+          <tr><td>DemoDataIntegrationTest <b style="color:var(--orange)">NEW</b></td><td>demo 幂等 / 工厂模型 / 工单闭环 / 谱系闭合</td><td class="num-cell">4</td><td><span class="ok">通过</span></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <div class="sec-title">顺手修掉的一个真实缺陷</div>
+      <div class="fix">
+        <h4>⚠ 单号唯一约束未含租户，多租户下会撞号</h4>
+        <p>
+          全量跑测试时暴露 <code>DuplicateKey</code>：<code>wo_order.doc_no</code>、<code>tr_batch.batch_no</code>、检验单 / NCR 单号在 V5/V6/V8 里是<b>全局 UNIQUE</b>，而单号按「租户内 count」递增生成——两个租户当天首单都会是 <code>WO202612060001</code>，直接冲突。这不是测试瑕疵，是真实的多租户设计漏洞。<br>
+          <b>修复：</b>新增 <code>V9__tenant_scoped_doc_no.sql</code>，把唯一约束改为 <code>(tenant_id, doc_no)</code> 部分唯一索引；测试 schema 同步。修复后 26 项测试全绿。
+        </p>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-title">真实启动验证</div>
+      <p style="font-size:13px;color:#475569;margin-bottom:10px;">可执行 jar + 外挂 H2 + 开启 demo，完整走一遍 Spring Boot 启动、建表、播种、HTTP 访问：</p>
+      <table>
+        <thead><tr><th>验证项</th><th>预期</th><th>结果</th></tr></thead>
+        <tbody>
+          <tr><td>health</td><td>status=UP</td><td><span class="ok">UP</span></td></tr>
+          <tr><td>无 token 访问工单接口</td><td>401</td><td><span class="ok">401</span></td></tr>
+          <tr><td>demo 播种</td><td>seeded=true，产出 98 件</td><td><span class="ok">seeded=true · produced=98</span></td></tr>
+          <tr><td>成品反向追溯</td><td>找到来料批次（CONSUME 100）</td><td><span class="ok">命中 RM-STEEL-40CR</span></td></tr>
+          <tr><td>PDA 按批次号查询</td><td>返回成品批次</td><td><span class="ok">PRODUCT · 98</span></td></tr>
+          <tr><td>谱系图</td><td>2 节点 1 边</td><td><span class="ok">nodes=2 edges=1</span></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <div class="sec-title">阶段定位与下一步</div>
+      <div class="road">
+        <div class="step now">
+          <div class="tag">已完成 · M5 MVP</div>
+          <h4>可演示的三大闭环</h4>
+          <ul>
+            <li>demo 数据 + PDA 工位端 + 部署文档</li>
+            <li>26 测试全绿、真实启动通过</li>
+            <li>单店演示 / 试点可直接跑起来</li>
+          </ul>
+        </div>
+        <div class="step next">
+          <div class="tag">下一步 · M6 / M7</div>
+          <h4>走向「能集成、能看数」</h4>
+          <ul>
+            <li>M6：OEE / 产量看板、SPC 控制图</li>
+            <li>M6：设备采集网关（OPC UA / MQTT）</li>
+            <li>M7：与 yichen-erp 双向接口联调</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>易宸 MES · 让每一张工单都有迹可循 &nbsp;|&nbsp; M5 成果汇报 · 2026-12-14</footer>
+</div>
+</body>
+</html>

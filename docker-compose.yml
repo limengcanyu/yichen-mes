@@ -1,0 +1,31 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: yichen-mes-postgres
+    environment:
+      POSTGRES_DB: yichen_mes
+      POSTGRES_USER: yichen
+      POSTGRES_PASSWORD: yichen
+    ports:
+      - "15433:5432"
+    volumes:
+      - yichen-mes-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yichen -d yichen_mes"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: yichen-mes-redis
+    ports:
+      - "16380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  yichen-mes-pgdata:

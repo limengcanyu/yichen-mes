@@ -1,0 +1,76 @@
+<template>
+  <el-container class="layout">
+    <el-aside width="220px" class="aside">
+      <div class="logo">易宸 MES</div>
+      <el-menu :default-active="route.path" router background-color="#001529" text-color="#bfcbd9" active-text-color="#409eff">
+        <el-menu-item index="/dashboard">
+          <el-icon><DataLine /></el-icon><span>工作台</span>
+        </el-menu-item>
+        <el-sub-menu v-if="hasPermission('sys:manage')" index="system">
+          <template #title><el-icon><Setting /></el-icon><span>系统管理</span></template>
+          <el-menu-item v-if="hasPermission('sys:role')" index="/system/roles">角色管理</el-menu-item>
+        </el-sub-menu>
+        <el-sub-menu v-if="hasPermission('base:manage')" index="base">
+          <template #title><el-icon><Factory /></el-icon><span>基础建模</span></template>
+          <el-menu-item v-if="hasPermission('base:factory')" index="/base/factory">厂区管理</el-menu-item>
+          <el-menu-item v-if="hasPermission('base:routing')" index="/base/routing">工艺路线</el-menu-item>
+        </el-sub-menu>
+        <el-sub-menu v-if="hasPermission('exe:manage')" index="execution">
+          <template #title><el-icon><Tickets /></el-icon><span>生产执行</span></template>
+          <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/wo">工单管理</el-menu-item>
+        </el-sub-menu>
+        <el-sub-menu v-if="hasPermission('tra:manage')" index="trace">
+          <template #title><el-icon><Connection /></el-icon><span>批次追溯</span></template>
+          <el-menu-item v-if="hasPermission('tra:batch')" index="/trace/batch">批次台账</el-menu-item>
+        </el-sub-menu>
+        <el-sub-menu v-if="hasPermission('qua:manage')" index="quality">
+          <template #title><el-icon><CircleCheck /></el-icon><span>质量管理</span></template>
+          <el-menu-item v-if="hasPermission('qua:inspection')" index="/quality/inspection">检验管理</el-menu-item>
+        </el-sub-menu>
+        <el-sub-menu v-if="hasPermission('rpt:manage')" index="report">
+          <template #title><el-icon><TrendCharts /></el-icon><span>报表分析</span></template>
+          <el-menu-item v-if="hasPermission('rpt:board')" index="/report/board">车间看板</el-menu-item>
+          <el-menu-item v-if="hasPermission('rpt:oee')" index="/report/oee">OEE 分析</el-menu-item>
+          <el-menu-item v-if="hasPermission('rpt:spc')" index="/report/spc">SPC 控制图</el-menu-item>
+        </el-sub-menu>
+      </el-menu>
+    </el-aside>
+    <el-container>
+      <el-header class="header">
+        <div class="breadcrumb">{{ route.meta.title || '易宸 MES' }}</div>
+        <div class="user">
+          <span>{{ userStore.realName || '管理员' }}</span>
+          <el-button type="text" @click="handleLogout">退出</el-button>
+        </div>
+      </el-header>
+      <el-main class="main">
+        <router-view />
+      </el-main>
+    </el-container>
+  </el-container>
+</template>
+
+<script setup lang="ts">
+import { useRoute, useRouter } from 'vue-router'
+import { useUserStore } from '@/store/user'
+
+const route = useRoute()
+const router = useRouter()
+const userStore = useUserStore()
+const hasPermission = (code?: string) => userStore.hasPermission(code)
+
+function handleLogout() {
+  userStore.logout()
+  router.push('/login')
+}
+</script>
+
+<style scoped>
+.layout { height: 100vh; }
+.aside { background: #001529; }
+.logo { height: 60px; line-height: 60px; text-align: center; color: #fff; font-size: 18px; font-weight: 500; letter-spacing: 1px; }
+.header { display: flex; align-items: center; justify-content: space-between; background: #fff; border-bottom: 1px solid #e4e7ed; }
+.breadcrumb { font-size: 16px; }
+.user { display: flex; align-items: center; gap: 12px; }
+.main { background: #f0f2f5; padding: 20px; }
+</style>

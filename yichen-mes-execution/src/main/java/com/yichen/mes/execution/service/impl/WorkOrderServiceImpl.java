@@ -1,0 +1,252 @@
+package com.yichen.mes.execution.service.impl;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yichen.mes.base.entity.Operation;
+import com.yichen.mes.base.entity.Routing;
+import com.yichen.mes.base.mapper.OperationMapper;
+import com.yichen.mes.base.mapper.RoutingMapper;
+import com.yichen.mes.common.BusinessException;
+import com.yichen.mes.common.ErrorCode;
+import com.yichen.mes.execution.entity.ExceptionEvent;
+import com.yichen.mes.execution.entity.OperationTask;
+import com.yichen.mes.execution.entity.OutboxEvent;
+import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.event.WorkOrderCompletedEvent;
+import com.yichen.mes.execution.mapper.ExceptionEventMapper;
+import com.yichen.mes.execution.mapper.OperationTaskMapper;
+import com.yichen.mes.execution.mapper.OutboxEventMapper;
+import com.yichen.mes.execution.mapper.WorkOrderMapper;
+import com.yichen.mes.execution.service.WorkOrderService;
+import com.yichen.mes.execution.statemachine.States;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 工单执行服务实现。
+ * 事务约定：状态迁移 + 业务数据写入同一事务；跨系统通知只写 Outbox，不在主事务内调外部接口。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder>
+        implements WorkOrderService {
+
+    private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
+
+    private final RoutingMapper routingMapper;
+    private final OperationMapper operationMapper;
+    private final OperationTaskMapper taskMapper;
+    private final ExceptionEventMapper exceptionEventMapper;
+    private final OutboxEventMapper outboxMapper;
+    private final ObjectMapper objectMapper;
+    private final ApplicationEventPublisher eventPublisher;
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public WorkOrder create(WorkOrder order) {
+        if (order.getRoutingId() == null) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "必须引用工艺路线");
+        }
+        Routing routing = routingMapper.selectById(order.getRoutingId());
+        if (routing == null || "ARCHIVED".equals(routing.getStatus())) {
+            throw new BusinessException(ErrorCode.ROUTING_UNUSABLE);
+        }
+        if (order.getPlanQty() == null
+                || order.getPlanQty().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "计划数量必须大于 0");
+        }
+        order.setDocNo(nextDocNo("WO"));
+        order.setSourceType(order.getSourceType() == null ? "MANUAL" : order.getSourceType());
+        order.setStatus("CREATED");
+        order.setProducedQty(BigDecimal.ZERO);
+        order.setScrapQty(BigDecimal.ZERO);
+        order.setPriority(order.getPriority() == null ? 5 : order.getPriority());
+        save(order);
+        return order;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void schedule(Long id) {
+        WorkOrder order = mustGet(id);
+        States.assertTransition(States.WORK_ORDER, "工单", order.getStatus(), "SCHEDULED");
+        order.setStatus("SCHEDULED");
+        updateById(order);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public List<OperationTask> release(Long id) {
+        WorkOrder order = mustGet(id);
+        States.assertTransition(States.WORK_ORDER, "工单", order.getStatus(), "RELEASED");
+
+        List<Operation> operations = operationMapper.selectList(
+                Wrappers.<Operation>lambdaQuery().eq(Operation::getRoutingId, order.getRoutingId()));
+        if (operations.isEmpty()) {
+            throw new BusinessException(ErrorCode.ROUTING_UNUSABLE, "工艺路线下无工序，无法下达");
+        }
+        operations.sort(Comparator.comparing(Operation::getSeq));
+
+        // 物料齐套守卫：二期接 ERP 库存后启用，缺料走 MATERIAL_SHORTAGE 异常审批强制下达
+        for (Operation op : operations) {
+            OperationTask task = new OperationTask();
+            task.setWorkOrderId(id);
+            task.setOperationId(op.getId());
+            task.setSeq(op.getSeq());
+            task.setPlanQty(order.getPlanQty());
+            task.setQualifiedQty(BigDecimal.ZERO);
+            task.setScrapQty(BigDecimal.ZERO);
+            task.setStatus("PENDING");
+            taskMapper.insert(task);
+        }
+        order.setStatus("RELEASED");
+        updateById(order);
+        return tasks(id);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void cancel(Long id) {
+        WorkOrder order = mustGet(id);
+        States.assertTransition(States.WORK_ORDER, "工单", order.getStatus(), "CANCELED");
+        if ("ON_HOLD".equals(order.getStatus())) {
+            // 挂起中终止：同步取消未开工的工序任务
+            for (OperationTask t : tasks(id)) {
+                if ("PENDING".equals(t.getStatus()) || "DISPATCHED".equals(t.getStatus())) {
+                    t.setStatus("CANCELED");
+                    taskMapper.updateById(t);
+                }
+            }
+        }
+        order.setStatus("CANCELED");
+        updateById(order);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void hold(Long id, Long exceptionId) {
+        WorkOrder order = mustGet(id);
+        States.assertTransition(States.WORK_ORDER, "工单", order.getStatus(), "ON_HOLD");
+        if (exceptionId == null || exceptionCount(exceptionId, id, null) == 0) {
+            throw new BusinessException(ErrorCode.EXCEPTION_REQUIRED,
+                    "必须先登记属于该工单的异常事件");
+        }
+        order.setStatus("ON_HOLD");
+        updateById(order);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void resume(Long id, Long exceptionId) {
+        WorkOrder order = mustGet(id);
+        States.assertTransition(States.WORK_ORDER, "工单", order.getStatus(), "IN_PROGRESS");
+        // 守卫：异常事件必须存在、属于该工单且已 CLOSED
+        long closed = exceptionEventMapper.selectCount(
+                Wrappers.<ExceptionEvent>lambdaQuery()
+                        .eq(ExceptionEvent::getId, exceptionId)
+                        .eq(ExceptionEvent::getWorkOrderId, id)
+                        .eq(ExceptionEvent::getStatus, "CLOSED"));
+        if (closed == 0) {
+            throw new BusinessException(ErrorCode.EXCEPTION_NOT_CLOSED,
+                    "关联异常事件不存在、不属于该工单或尚未关闭");
+        }
+        order.setStatus("IN_PROGRESS");
+        updateById(order);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void complete(Long id) {
+        WorkOrder order = mustGet(id);
+        States.assertTransition(States.WORK_ORDER, "工单", order.getStatus(), "COMPLETED");
+
+        List<OperationTask> tasks = tasks(id);
+        boolean hasUnfinished = tasks.stream().anyMatch(t -> !"COMPLETED".equals(t.getStatus()));
+        if (hasUnfinished) {
+            throw new BusinessException(ErrorCode.ORDER_INCOMPLETE);
+        }
+        // 提前完工（不足额需审批）二期实现
+        if (order.getProducedQty().add(order.getScrapQty()).compareTo(order.getPlanQty()) < 0) {
+            throw new BusinessException(ErrorCode.QTY_OVERFLOW,
+                    "合格数+报废数未达计划数量，不可完工（提前完工需审批，二期实现）");
+        }
+        order.setStatus("COMPLETED");
+        order.setActualEndTime(LocalDateTime.now());
+        updateById(order);
+        writeOutbox("WO_COMPLETED", order);
+        // 生成成品批次 + 闭合谱系链（trace 模块监听，同一本地事务）
+        eventPublisher.publishEvent(new WorkOrderCompletedEvent(this, id, order.getDocNo(),
+                "WO-" + order.getDocNo(), order.getProductBatchNo(), order.getProducedQty()));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void close(Long id) {
+        WorkOrder order = mustGet(id);
+        States.assertTransition(States.WORK_ORDER, "工单", order.getStatus(), "CLOSED");
+        // 成品入库与谱系生成：M3/M4 闭环；ERP 回写由 Outbox 消费者完成
+        order.setStatus("CLOSED");
+        updateById(order);
+    }
+
+    @Override
+    public List<OperationTask> tasks(Long orderId) {
+        return taskMapper.selectList(Wrappers.<OperationTask>lambdaQuery()
+                .eq(OperationTask::getWorkOrderId, orderId).orderByAsc(OperationTask::getSeq));
+    }
+
+    private WorkOrder mustGet(Long id) {
+        WorkOrder order = getById(id);
+        if (order == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "工单不存在");
+        }
+        return order;
+    }
+
+    /** 单号：前缀 + yyyyMMdd + 4 位当日序号。并发重号风险一期可接受，二期换 Redis 自增 */
+    private String nextDocNo(String prefix) {
+        String head = prefix + LocalDate.now().format(DATE);
+        long count = count(Wrappers.<WorkOrder>lambdaQuery().likeRight(WorkOrder::getDocNo, head));
+        return head + String.format("%04d", count + 1);
+    }
+
+    /** 查询属于该工单的异常事件数量；excludeStatus 非空时排除该状态（如查"非 CLOSED"=0 即全关闭） */
+    private long exceptionCount(Long exceptionId, Long workOrderId, String excludeStatus) {
+        return exceptionEventMapper.selectCount(
+                Wrappers.<ExceptionEvent>lambdaQuery()
+                        .eq(ExceptionEvent::getId, exceptionId)
+                        .eq(ExceptionEvent::getWorkOrderId, workOrderId)
+                        .ne(excludeStatus != null, ExceptionEvent::getStatus, excludeStatus));
+    }
+
+    private void writeOutbox(String topic, WorkOrder order) {
+        try {
+            OutboxEvent event = new OutboxEvent();
+            event.setTopic(topic);
+            event.setPayload(objectMapper.writeValueAsString(Map.of(
+                    "orderId", order.getId(),
+                    "docNo", order.getDocNo(),
+                    "producedQty", order.getProducedQty(),
+                    "scrapQty", order.getScrapQty())));
+            event.setSendStatus("NEW");
+            event.setRetryCount(0);
+            outboxMapper.insert(event);
+        } catch (Exception e) {
+            log.error("Outbox 事件序列化失败, orderId={}", order.getId(), e);
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "Outbox 事件写入失败");
+        }
+    }
+}

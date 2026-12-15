@@ -1,0 +1,121 @@
+# 易宸 MES（yichen-mes）
+
+> 面向离散制造中小工厂的开源制造执行系统 · 工单执行 / 批次追溯 / 质量检验
+> 技术栈：Java 17 / Spring Boot 3 / Vue 3 / PostgreSQL / Redis
+> 许可证：Apache-2.0
+
+## 名称寓意
+
+宸，北极星之位、众星共之——寓意制造现场的执行中枢：计划从上贯达，现场数据从下汇聚于一点。与 `yichen-erp`、`yichen-pay` 为姊妹项目。
+
+## 快速开始
+
+### 1. 启动基础设施（PostgreSQL / Redis）
+
+```bash
+docker compose up -d
+```
+
+### 2. 启动后端
+
+需要 JDK 17+：
+
+```bash
+mvn clean package -DskipTests
+java -jar yichen-mes-admin/target/yichen-mes-admin-0.1.0-SNAPSHOT.jar
+```
+
+启动后验证：
+
+- 健康检查：`http://localhost:18081/api/v1/health`
+- 接口文档：`http://localhost:18081/doc.html`
+
+### 3. 带 Demo 数据启动（推荐首次体验）
+
+首次启动加一个参数，会自动播种一个完整机加工车间（工厂模型 / 工艺路线 / 工单 / 检验 / 批次谱系），三大闭环直接可见：
+
+```bash
+YICHEN_MES_ADMIN_PASSWORD='Your@Pass123' \
+  java -jar yichen-mes-admin/target/yichen-mes-admin-0.1.0-SNAPSHOT.jar \
+  --yichen.mes.demo.enabled=true
+```
+
+登录后在「批次追溯」查看成品批次的正反向谱系，或访问工位端 `http://localhost:5174/pda` 扫码/报工。
+
+### 4. 跑测试（无需 Docker，H2 内存库）
+
+```bash
+mvn test        # 26 个测试全绿
+```
+
+完整部署说明（环境变量、PDA、生产提示、FAQ）见 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
+
+## 当前进度（M6 报表看板）
+
+- [x] 项目规划与领域设计文档（规划 / 领域模型 / 状态机 / ERP 对接契约）
+- [x] Maven 多模块骨架（11 个模块）
+- [x] 通用基础：Result / ErrorCode / BusinessException / BaseEntity
+- [x] 框架底座：JWT、Security、多租户拦截、全局异常、MyBatis-Plus 配置
+- [x] 启动模块：application.yml、Flyway V1~V8、健康检查接口
+- [x] docker-compose（PG 15433 / Redis 16380）、CI
+- [x] 平台底座：用户/角色/权限、JWT 登录、`/auth/me` 权限码
+- [x] 工厂建模：厂区/车间/产线/工位/设备 CRUD
+- [x] 工艺路线：路线/工序/作业步骤 CRUD、版本守卫（ACTIVE 不可改、需归档）
+- [x] 前端工程：登录、主框架、工作台、角色/厂区/工艺路线页面（Vue 3 + TS）
+- [x] **M2 工单执行闭环**：工单状态机、下达展开工序任务、派工/开工/报工/工序完工（数量级联）、
+      异常挂起/恢复、工单完工 + Outbox 事件（Flyway V5）
+- [x] 前端工单页面：列表/筛选/新建、状态操作、工序任务抽屉（派工/开工/报工/完工）、异常挂起与恢复
+- [x] **M3 批次追溯闭环**：批次台账状态机与数量不变量、谱系 DAG、正反向追溯与谱系图、
+      工单完工事件联动生成成品批次并闭合谱系链（Flyway V6/V7）
+- [x] 前端批次追溯页面：台账、产出/消耗、正反向追溯与谱系图
+- [x] **M4 质量检验闭环**：检验计划/检验单/检验项/NCR、判定规则、FAIL 自动生成 NCR、
+      必检工序完工守卫、REWORK 复检与返工任务闭环（Flyway V8）
+- [x] 前端检验管理页面：检验单全流程 + NCR 处置闭环
+- [x] **M5 MVP**：Demo 数据播种器（真实 Service 跑通三大闭环、幂等、开关控制）、
+      PDA 工位端（扫码追溯 + 待办任务 + 报工）、工作台真实统计、部署文档与快速开始
+- [x] **M6 报表看板**：车间看板（今日/区间产量、良率、在制、计划达成率、检验合格率、未关 NCR）、
+      产量趋势、OEE 三率（可用性/性能/质量）、SPC 单值控制图与 Cp/Cpk（Flyway V10）；
+      前端深色大屏看板 + OEE/SPC 分析页（ECharts 按需引入）
+- [x] Demo 数据扩展：7 天历史工单 + 停机事件 + 检验实测值序列，看板/OEE/SPC 开箱即有真实曲线
+
+## 项目结构
+
+```
+yichen-mes/
+├── pom.xml                        # 父 POM
+├── yichen-mes-common/             # 通用：统一响应、异常、基类
+├── yichen-mes-framework/          # 框架：JWT、Security、多租户、全局异常
+├── yichen-mes-system/             # 平台底座：用户、角色权限
+├── yichen-mes-base/               # 工厂建模、工艺路线
+├── yichen-mes-execution/          # 工单执行
+├── yichen-mes-quality/            # 质量检验
+├── yichen-mes-trace/              # 批次追溯
+├── yichen-mes-report/             # 报表看板：车间看板、OEE、SPC
+├── yichen-mes-collector/          # 采集网关（二期）
+├── yichen-mes-openapi/            # ERP 集成（二期）
+├── yichen-mes-admin/              # 启动模块
+├── docker-compose.yml
+└── docs/                          # 规划、领域模型、状态机、ERP 对接、ADR
+```
+
+## 端口规划
+
+| 服务 | 端口 | 备注 |
+|------|------|------|
+| PostgreSQL | 15433 | ERP 用 15432 |
+| Redis | 16380 | ERP 用 16379 |
+| 后端 | 18081 | ERP 用 18080 |
+
+## AI 开发指南
+
+给 AI 编程助手（Claude / WorkBuddy / Trae / Cursor / Copilot）：开发前请先完整阅读 [`AGENTS.md`](AGENTS.md)。
+
+## 开发规范
+
+1. 模块化单体，不做微服务；
+2. 金额一律 `BigDecimal` / `DECIMAL(18,4)`，禁用 `double`；
+3. 业务表继承 `BaseEntity`（租户 + 审计 + 乐观锁 + 逻辑删除）；
+4. 表结构变更只走 Flyway，禁止手工改库；
+5. 提交遵循 Conventional Commits。
+
+详细规划见 [`docs/开源MES系统规划.md`](docs/开源MES系统规划.md)。

@@ -1,0 +1,10 @@
+# 易宸 MES 开发约定（详见 AGENTS.md）
+
+- 模块化单体，不做微服务；依赖方向 admin → 业务模块 → framework → common
+- 多租户：业务表带 tenant_id，由 MyBatis-Plus 拦截器自动拼接，禁止手写
+- 金额 BigDecimal / DECIMAL(18,4)，禁止 double；数量 DECIMAL(18,4)
+- 业务实体继承 BaseEntity；表结构变更只走 Flyway，并同步测试 schema.sql
+- 统一响应 Result<T>{code,message,data,traceId}；错误码 40000+ 为集成段
+- 状态迁移以代码白名单为准；跨系统集成走 Outbox
+- Java 17 / Spring Boot 3.2.5 / MyBatis-Plus 3.5.5 / Lombok 1.18.38+
+- 提交格式：<模块>: <做了什么>

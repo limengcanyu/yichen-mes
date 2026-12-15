@@ -1,0 +1,36 @@
+package com.yichen.mes.trace.service;
+
+import com.baomidou.mybatisplus.extension.service.IService;
+import com.yichen.mes.trace.dto.BatchCreateRequest;
+import com.yichen.mes.trace.dto.ConsumeRequest;
+import com.yichen.mes.trace.entity.Batch;
+import com.yichen.mes.trace.entity.GenealogyEdge;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+
+/** 批次台账服务：状态机 + 数量不变量 + 谱系边写入 */
+public interface BatchService extends IService<Batch> {
+
+    /** 创建批次（批次号 <物料编码>-yyyyMMdd-序号），AVAILABLE */
+    Batch create(BatchCreateRequest request);
+
+    /** 锁定：AVAILABLE → LOCKED（齐套锁定） */
+    void lock(Long id);
+
+    /** 解锁：LOCKED → AVAILABLE（工单取消/异常） */
+    void unlock(Long id);
+
+    /** 过期：AVAILABLE → EXPIRED */
+    void expire(Long id);
+
+    /** 投料消耗：扣减 remainingQty、写谱系边。消耗完则 LOCKED → CONSUMED */
+    GenealogyEdge consume(ConsumeRequest request);
+
+    /** 产出成品批次：创建 PRODUCT 批次 + 写谱系边（投入批次 → 产出批次） */
+    Batch produce(String materialCode, BigDecimal qty, Long workOrderId, List<Long> inputBatchIds);
+
+    /** 按批次号查询 */
+    Batch getByBatchNo(String batchNo);
+}

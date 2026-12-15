@@ -1,0 +1,193 @@
+# 易宸 MES 部署指南
+
+> 面向开发者与试用户的本地/单机部署说明。生产部署请另行加固（见文末）。
+> 版本：v0.5（M5 MVP）· 更新：2026-12-06
+
+---
+
+## 0. 一句话跑起来
+
+```bash
+# 1) 基础设施（PostgreSQL 15433 / Redis 16380）
+docker compose up -d
+
+# 2) 后端（带 demo 数据，首次启动自动播种一个机加工车间）
+mvn clean package -DskipTests
+YICHEN_MES_ADMIN_PASSWORD='Your@Pass123' \
+  java -jar yichen-mes-admin/target/yichen-mes-admin-0.1.0-SNAPSHOT.jar \
+  --yichen.mes.demo.enabled=true
+
+# 3) 前端
+cd yichen-mes-ui && npm install && npm run dev
+```
+
+打开 `http://localhost:5174`，用 `admin` / 你设置的密码登录，即可看到带 demo 数据的三大闭环。
+
+---
+
+## 1. 环境要求
+
+| 组件 | 版本 | 说明 |
+|------|------|------|
+| JDK | 17+ | 本机 Java 25 亦可编译（父 POM 已加 `-parameters` 与 Lombok 兼容处理） |
+| Maven | 3.9+ | 项目自带 wrapper 亦可 |
+| Node.js | 18+ | 前端 Vite 构建 |
+| Docker | 20+ | 仅用于起 PostgreSQL / Redis；无 Docker 可自行装本地实例 |
+
+端口占用（本机多项目共存，易宸 ERP 用 18080/5173/15432/16379，本项目的端口全部错开）：
+
+| 服务 | 端口 |
+|------|------|
+| PostgreSQL | 15433 |
+| Redis | 16380 |
+| 后端 API | 18081 |
+| 前端 | 5174 |
+
+---
+
+## 2. 数据库与缓存
+
+`docker-compose.yml` 已定义了带健康检查的 PostgreSQL 16 与 Redis 7：
+
+```bash
+docker compose up -d          # 启动
+docker compose ps            # 查看健康状态
+docker compose down          # 停止（保留数据卷）
+docker compose down -v       # 停止并清空数据（危险，仅用于重置）
+```
+
+连接信息：库 `yichen_mes`、用户 `yichen`、密码 `yichen`。表结构由后端 Flyway 在启动时自动迁移（V1~V8），**不要手工建表或改表**。
+
+---
+
+## 3. 后端
+
+### 3.1 构建与启动
+
+```bash
+mvn clean package -DskipTests
+java -jar yichen-mes-admin/target/yichen-mes-admin-0.1.0-SNAPSHOT.jar
+```
+
+验证：
+
+```bash
+curl http://localhost:18081/api/v1/health
+# {"code":0,"data":{"status":"UP","service":"yichen-mes",...},...}
+```
+
+接口文档（knife4j）：`http://localhost:18081/doc.html`
+
+### 3.2 关键环境变量
+
+配置均可用环境变量或 `--参数` 覆盖，详见 `application.yml`：
+
+| 变量 / 参数 | 默认值 | 说明 |
+|-------------|--------|------|
+| `YICHEN_MES_ADMIN_PASSWORD` | 空（随机生成并打印） | 初始管理员密码，**生产必设** |
+| `YICHEN_MES_ADMIN_USERNAME` | `admin` | 初始管理员账号 |
+| `YICHEN_MES_JWT_SECRET` | 内置测试串 | JWT 签名密钥，生产务必替换为 32 位以上随机串 |
+| `YICHEN_MES_DEMO_ENABLED` | `false` | 是否播种 demo 数据 |
+| `YICHEN_MES_DEMO_TENANT_ID` | `1` | demo 数据归属租户 |
+| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:15433/yichen_mes` | 数据库地址 |
+| `SPRING_DATA_REDIS_HOST` / `PORT` | `localhost` / `16380` | Redis |
+
+> 管理员密码不硬编码在仓库里。未设置时启动日志会打印一次随机初始密码，请登录后立即修改。
+
+### 3.3 Demo 数据（M5）
+
+首次演示建议开启。它是一份**高质量的机加工车间示例数据**，通过真实 Service 跑完整闭环生成（不是静态 INSERT）：
+
+- 工厂模型：华兴精密·一号厂区 → 机加工车间 → 传动轴生产线 → 下料/精车/终检 3 工位 → 2 台设备；
+- 工艺路线：精密传动轴加工工艺（下料 → 精车[必检] → 磨削）；
+- 工单一（`SO-DEMO-2026-001`，已完工）：计划 100 件，来料 40Cr 圆钢投料，精车报废 2 件，最终产出 98 件成品，谱系自动闭合；
+- 工单二（`SO-DEMO-2026-002`，在制）：首工序已开工，供 PDA 工位端演示报工；
+- 检验计划与一张已确认 PASS 的终检单。
+
+开启方式（二选一）：
+
+```bash
+# 环境变量
+YICHEN_MES_DEMO_ENABLED=true java -jar ...jar
+
+# 或命令行参数
+java -jar ...jar --yichen.mes.demo.enabled=true
+```
+
+播种器以厂区编码 `DEMO-F01` 作幂等标记，**重复启动不会重复播种**。默认关闭，避免污染生产库。
+
+---
+
+## 4. 前端
+
+```bash
+cd yichen-mes-ui
+npm install
+npm run dev          # http://localhost:5174
+```
+
+生产构建：
+
+```bash
+npm run build        # 产物在 yichen-mes-ui/dist/
+```
+
+用 Nginx 托管 `dist/` 时，需把 `/api` 反向代理到后端 `http://localhost:18081`，并配置 SPA 回退到 `index.html`。
+
+### PDA 工位端
+
+访问 `http://localhost:5174/pda`（需先登录），移动端友好的单页工位端：
+
+- **扫码追溯**：输入/扫描批次号，查看批次信息与来源/流向谱系链；
+- **待办任务**：列出已派工/执行中的工序任务，可开工、报工、完工。
+
+### 报表看板（M6）
+
+左侧菜单「报表分析」下三个入口（需重新登录以刷新权限码）：
+
+| 页面 | 路径 | 内容 |
+|------|------|------|
+| 车间看板 | `/report/board` | 今日/区间产量、良率、在制、计划达成率、检验合格率、未关 NCR；产量趋势与工单状态分布；30 秒自动刷新 + 全屏 |
+| OEE 分析 | `/report/oee` | 可用性 / 性能率 / 质量率 / OEE 分解，计划工时、停机分钟、合格报废明细 |
+| SPC 控制图 | `/report/spc` | 按检验项切换的单值控制图（CL/UCL/LCL/USL/LSL）、Cp/Cpk、判异与能力提示 |
+
+对应接口（均需 JWT）：`GET /api/v1/report/overview|output-trend|oee|spc/items|spc/chart?itemName=`。
+
+> 口径提示：产量按末道工序合格数统计；OEE 一期以报工工时与异常停机近似，接口返回的 `note` 字段标注了口径与二期替换点。
+
+---
+
+## 5. 测试（无需 Docker）
+
+所有测试跑在 H2 内存库（`MODE=PostgreSQL`），不依赖外部服务：
+
+```bash
+mvn test
+```
+
+当前 **26 个测试全绿**（M0 冒烟 2 + M1 集成 2 + M2 流程 3 + M3 流程 3 + M4 流程 4 + HTTP E2E 8 + M5 Demo 集成 4）。
+
+---
+
+## 6. 常见问题
+
+**Q：启动时报数据库连接失败？**
+确认 `docker compose ps` 中 postgres 为 healthy，且端口 15433 未被占用。
+
+**Q：登录接口返回 401？**
+检查是否使用了正确的管理员密码；未配置密码时请从启动日志中找到随机生成的初始密码。
+
+**Q：改了表字段但查询报错？**
+表结构变更必须新增 Flyway 迁移脚本（如 `V9__xxx.sql`），不要改历史脚本。
+
+**Q：demo 数据没出现？**
+确认启动参数带了 `--yichen.mes.demo.enabled=true`，且 demo 租户下尚无 `DEMO-F01` 厂区（幂等会跳过）。
+
+**Q：本机装了易宸 ERP，端口冲突？**
+本项目端口已与 ERP 错开；若仍冲突，通过环境变量覆盖 `server.port`、`SPRING_DATASOURCE_URL` 等。
+
+---
+
+## 7. 生产部署提示
+
+本项目当前为 MVP，生产上线前至少还需：替换 JWT 密钥与管理员密码、关闭 demo 开关、启用 HTTPS、限制数据库/Redis 访问来源、接入日志与监控、评估备份策略。二期规划中的多租户/多工厂验证与 ERP 双向接口见 `docs/开源MES系统规划.md`。

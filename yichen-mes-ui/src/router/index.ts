@@ -1,0 +1,51 @@
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import Layout from '@/views/layout/Index.vue'
+
+const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    component: () => import('@/views/Login.vue'),
+    meta: { title: '登录' }
+  },
+  {
+    // M5 PDA 工位端：独立全屏路由（无侧栏），面向工位扫码/报工
+    path: '/pda',
+    component: () => import('@/views/pda/Index.vue'),
+    meta: { title: '工位端' }
+  },
+  {
+    path: '/',
+    component: Layout,
+    redirect: '/dashboard',
+    children: [
+      { path: 'dashboard', component: () => import('@/views/Dashboard.vue'), meta: { title: '工作台' } },
+      { path: 'system/roles', component: () => import('@/views/system/RoleList.vue'), meta: { title: '角色管理', permission: 'sys:role' } },
+      { path: 'base/factory', component: () => import('@/views/base/Factory.vue'), meta: { title: '厂区管理', permission: 'base:factory' } },
+      { path: 'base/routing', component: () => import('@/views/base/Routing.vue'), meta: { title: '工艺路线', permission: 'base:routing' } },
+      { path: 'execution/wo', component: () => import('@/views/execution/WorkOrder.vue'), meta: { title: '工单管理', permission: 'exe:workorder' } },
+      { path: 'trace/batch', component: () => import('@/views/trace/BatchTrace.vue'), meta: { title: '批次追溯', permission: 'tra:batch' } },
+      { path: 'quality/inspection', component: () => import('@/views/quality/Inspection.vue'), meta: { title: '检验管理', permission: 'qua:inspection' } },
+      { path: 'report/board', component: () => import('@/views/report/Board.vue'), meta: { title: '车间看板', permission: 'rpt:board' } },
+      { path: 'report/oee', component: () => import('@/views/report/Analysis.vue'), meta: { title: 'OEE 分析', permission: 'rpt:oee' } },
+      { path: 'report/spc', component: () => import('@/views/report/Analysis.vue'), meta: { title: 'SPC 控制图', permission: 'rpt:spc' } }
+    ]
+  }
+]
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes
+})
+
+router.beforeEach((to) => {
+  const token = localStorage.getItem('token')
+  if (to.path !== '/login' && !token) {
+    return '/login'
+  }
+  if (to.path === '/login' && token) {
+    return '/dashboard'
+  }
+  return true
+})
+
+export default router

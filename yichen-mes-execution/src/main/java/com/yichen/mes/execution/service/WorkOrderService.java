@@ -1,0 +1,38 @@
+package com.yichen.mes.execution.service;
+
+import com.baomidou.mybatisplus.extension.service.IService;
+import com.yichen.mes.execution.entity.OperationTask;
+import com.yichen.mes.execution.entity.WorkOrder;
+
+import java.util.List;
+
+/** 工单执行服务：全部状态迁移走 States.WORK_ORDER 白名单，见 docs/state-machine.md */
+public interface WorkOrderService extends IService<WorkOrder> {
+
+    /** 创建工单（docNo 规则 WOyyyyMMddNNNN，引用路线不得为 ARCHIVED） */
+    WorkOrder create(WorkOrder order);
+
+    /** 排程：CREATED → SCHEDULED */
+    void schedule(Long id);
+
+    /** 下达：SCHEDULED → RELEASED，按工艺路线展开生成工序任务（返回任务列表） */
+    List<OperationTask> release(Long id);
+
+    /** 取消：CREATED/SCHEDULED/ON_HOLD → CANCELED（挂起中取消会同步取消未完工任务） */
+    void cancel(Long id);
+
+    /** 挂起：RELEASED/IN_PROGRESS → ON_HOLD，必须先登记异常事件 */
+    void hold(Long id, Long exceptionId);
+
+    /** 恢复：ON_HOLD → IN_PROGRESS，关联异常事件必须已 CLOSED */
+    void resume(Long id, Long exceptionId);
+
+    /** 完工：IN_PROGRESS → COMPLETED。守卫：所有工序任务 COMPLETED 且合格+报废 ≥ 计划数；写 Outbox 事件 */
+    void complete(Long id);
+
+    /** 关闭：COMPLETED → CLOSED（入库回写 ERP 为二期 Outbox 消费者职责） */
+    void close(Long id);
+
+    /** 工单下的工序任务（按 seq 升序） */
+    List<OperationTask> tasks(Long orderId);
+}

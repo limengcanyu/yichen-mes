@@ -1,0 +1,30 @@
+target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Env / secrets
+.env
+*.env.local
+*-secret.yml
+
+# 前端构建产物与依赖
+node_modules/
+dist/
+*.tsbuildinfo

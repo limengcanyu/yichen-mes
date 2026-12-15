@@ -1,0 +1,50 @@
+package com.yichen.mes.execution.entity;
+
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.yichen.mes.common.BaseEntity;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+/**
+ * 工单（执行域核心聚合根）。状态见 States.WORK_ORDER。
+ */
+@Data
+@EqualsAndHashCode(callSuper = true)
+@TableName("wo_order")
+public class WorkOrder extends BaseEntity {
+
+    /** 来源生产订单号（ERP 推送或手工录入） */
+    private String sourceOrderNo;
+
+    /** 来源类型：ERP / MANUAL */
+    private String sourceType;
+
+    /** 产出物料 ID（引用 ERP 物料，一期本地缓存） */
+    private Long productMaterialId;
+
+    /** 产成品批次/序列号（可空，按追踪策略） */
+    private String productBatchNo;
+
+    /** 引用的工艺路线版本 */
+    private Long routingId;
+
+    /** 计划数量（BigDecimal，禁止 double） */
+    private BigDecimal planQty;
+
+    /** 已完工合格数（报工汇总） */
+    private BigDecimal producedQty;
+
+    /** 已报废数（报工汇总） */
+    private BigDecimal scrapQty;
+
+    /** 优先级（1 最高） */
+    private Integer priority;
+
+    private LocalDateTime planStartTime;
+    private LocalDateTime planEndTime;
+    private LocalDateTime actualStartTime;
+    private LocalDateTime actualEndTime;
+}

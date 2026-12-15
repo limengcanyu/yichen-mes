@@ -1,0 +1,145 @@
+# AGENTS.md — 易宸 MES AI 开发指南
+
+> 本文件面向 AI 编程助手（Claude/WorkBuddy/Trae/Cursor/Copilot 等）。
+> 请在开始任何开发工作前**完整阅读本文件**，遵守其中的规范与约定。
+
+## 1. 项目是什么
+
+**易宸 MES（yichen-mes）**：面向离散制造中小工厂的开源制造执行系统，以「工单执行 + 批次追溯 + 质量检验」三大闭环为核心。
+- 中文名：易宸 MES；仓库名 `yichen-mes`；Java 包名前缀 `com.yichen.mes`
+- 与 `yichen-erp`、`yichen-pay` 为姊妹项目，共用品牌与开发约定
+- 详细文档：`docs/开源MES系统规划.md`、`docs/domain-model.md`、`docs/state-machine.md`、`docs/erp-integration.md`
+
+### 核心原则（不可妥协）
+
+1. **模块化单体，不做微服务**——模块间通过 Maven 依赖协作；
+2. **多租户隔离**——所有业务表带 `tenant_id`，由 MyBatis-Plus 拦截器自动拼接，业务代码**不要**手写 tenant_id 条件；
+3. **金额一律 `BigDecimal` / `DECIMAL(18,4)`，绝对禁止 `double`/`float`**；数量用 `DECIMAL(18,4)`；
+4. **表结构变更只走 Flyway**（`yichen-mes-admin/src/main/resources/db/migration/`），禁止手动改库；新增表后同步更新 `yichen-mes-admin/src/test/resources/schema.sql`；
+5. **所有业务实体继承 `BaseEntity`**（雪花 ID、tenant_id、version 乐观锁、审计字段、deleted 逻辑删除）；
+6. **状态迁移以代码白名单为准**，文档与代码不一致时以代码为准并修正文档；
+7. **跨系统集成走 Outbox**，不在主事务内直接调用 ERP。
+
+## 2. 技术栈
+
+| 层 | 技术 | 版本 |
+|----|------|------|
+| 后端 | Spring Boot + Spring Security + JWT(jjwt) | 3.2.5 |
+| ORM | MyBatis-Plus | 3.5.5（不要升级到 3.5.17+，见踩坑） |
+| 数据库 | PostgreSQL | 16+ |
+| 缓存 | Redis | 7 |
+| 迁移 | Flyway | - |
+| 接口文档 | knife4j | `http://localhost:18081/doc.html` |
+| 前端 | Vue 3 + TypeScript + Element Plus + Pinia + Vite | PDA 扫码端 |
+| 许可证 | Apache-2.0 | 待与家族统一确认 |
+
+## 3. 工程结构
+
+```
+yichen-mes/
+├── pom.xml                    # 父 POM（依赖管理、编译参数）
+├── yichen-mes-common/         # Result/ErrorCode/BusinessException/BaseEntity
+├── yichen-mes-framework/      # JWT、Security、MyBatis-Plus、多租户、全局异常
+├── yichen-mes-system/         # 平台底座：用户、角色权限（待实现）
+├── yichen-mes-base/           # 工厂建模、工艺路线、制造 BOM（待实现）
+├── yichen-mes-execution/      # 生产订单、工单、派工、报工、异常（待实现）
+├── yichen-mes-quality/        # 检验计划、检验单、NCR（待实现）
+├── yichen-mes-trace/          # 批次/序列号、谱系、追溯（待实现）
+├── yichen-mes-report/         # 产量、良率、看板（待实现）
+├── yichen-mes-collector/      # 采集网关（二期，独立部署）
+├── yichen-mes-openapi/        # ERP 集成适配（待实现）
+└── yichen-mes-admin/          # 启动模块：配置、Flyway、健康检查
+```
+
+**依赖方向**：admin → 业务模块 → framework → common。业务模块之间不直接互相依赖，跨模块调用走接口/领域事件（如「完工」事件触发 trace 更新）。
+
+## 4. 代码规范
+
+### 后端
+- 包结构（每个业务模块统一）：`entity / mapper / service / service.impl / controller / dto`
+- Controller 只做参数校验与编排，业务逻辑在 Service；异常一律抛 `BusinessException(ErrorCode, "消息")`
+- 统一响应：`Result<T>` = `{code, message, data, traceId}`，成功 code=0
+- 错误码分段：10000-19999 通用 / 20000-29999 平台 / 30000-39999 业务 / 40000+ 集成
+- 数据库命名：`snake_case`；表名前缀按模块：`sys_` / `base_` / `exe_` / `qua_` / `tra_` / `rpt_`
+- 每张业务表必有：`id BIGINT PRIMARY KEY`（雪花）、`tenant_id`、`version`、审计字段、`deleted BOOLEAN`
+
+### 前端
+- 页面放 `src/views/<模块>/`，API 封装放 `src/api/`，统一走 `request.ts`（自动带 token、统一错误提示）
+- 路由与侧边菜单：菜单项的 `meta.permission` 填权限码，渲染时与 `/auth/me` 返回的 `permissionCodes` 求交集
+
+### 多租户细节
+- 租户拦截器忽略清单在 `TenantLineHandlerImpl.IGNORE_TABLES`：目前 `sys_tenant`、`sys_permission`、`sys_user_role`、`sys_role_permission`
+- **新增全局表（不带 tenant_id）必须加入忽略清单**，否则 SQL 会报"column tenant_id not exist"
+- 启动期/跨租户操作用 `InterceptorIgnoreHelper.handle(IgnoreStrategy.builder().tenantLine(true).build())`，用完必须 `clearIgnoreStrategy()`
+
+## 5. 如何运行
+
+```bash
+# 1. 基础设施（需要 Docker Desktop 已启动）
+docker compose up -d postgres redis
+
+# 2. 后端（端口 18081）
+mvn spring-boot:run -pl yichen-mes-admin
+# 健康检查：http://localhost:18081/api/v1/health
+# 接口文档：http://localhost:18081/doc.html
+
+# 3. 测试
+mvn test    # H2 内存库，无需 Docker
+```
+
+**端口规划（本机多项目共存，全部只绑 127.0.0.1）**：
+| 服务 | 端口 |
+|------|------|
+| PostgreSQL | 15433（ERP 用 15432） |
+| Redis | 16380（ERP 用 16379） |
+| 后端 | 18081（ERP 用 18080） |
+| 前端 | 5174（ERP 用 5173） |
+
+## 6. 已知踩坑（重要，避免重复踩）
+
+1. **本机 Java 25 编译**：Lombok 必须用 1.18.38+（父 POM 已覆盖，勿降级）
+2. **父 POM 未继承 spring-boot-starter-parent**，compiler 插件显式开启了 `-parameters`（缺了它 `@RequestParam` 直接 500）——不要删
+3. **MyBatis-Plus 3.5.5**：`DbType` 枚举是 `POSTGRE_SQL`（不是 POSTGRESQL）；跨租户用 `InterceptorIgnoreHelper`
+4. **401 JSON 响应**必须设 `setCharacterEncoding("UTF-8")` + `APPLICATION_JSON_VALUE`，否则中文乱码
+5. **密码安全**：创建用户密码必填 + BCrypt 加密；任何查询返回前把 password 置 null；更新接口禁止覆盖密码字段；**任何文档/代码不得提交明文密码**
+6. **测试库同步**：新增 Flyway 迁移后必须同步 `src/test/resources/schema.sql`，否则 H2 测试找不到表
+
+## 7. 当前进度（2026-12-05，M4）
+
+**已完成：**
+- 项目规划与领域设计文档（4 份）
+- Maven 多模块骨架（11 模块）、父 POM 与编译参数
+- 通用基础 + 框架底座（JWT/Security/多租户/全局异常）
+- 启动模块、Flyway V1~V8、健康检查接口
+- docker-compose、CI、README、AGENTS.md
+- 平台底座：用户/角色/权限 CRUD、JWT 登录、`/auth/me` 权限码、默认管理员初始化（密码从环境变量注入）
+- 工厂建模：厂区/车间/产线/工位/设备 CRUD（Flyway V3）
+- 工艺路线：路线/工序/作业步骤 CRUD（Flyway V4）、版本守卫（ACTIVE 不可改、archive 归档接口）
+- 前端工程：登录、主框架、工作台、角色/厂区/工艺路线页面（Vue 3 + TS，端口 5174）
+- 前端工单页面：列表/筛选/新建、状态操作（排程/下达/完工/关闭/取消）、工序任务抽屉（派工/开工/报工/完工）、异常登记挂起与恢复；顺手修复 Element Plus 图标全局注册
+- **M2 工单执行闭环（Flyway V5）**：工单状态机（白名单迁移）、下达按工艺路线展开工序任务、
+  派工顺序守卫、报工数量不变量（累计合格+报废≤计划）、工序完工数量级联（下一道计划数=本工序合格数）、
+  工单汇总口径（producedQty=末工序合格、scrapQty=全工序报废）、异常挂起/恢复（异常事件守卫）、
+  完工 Outbox 事件（sys_outbox，回写 ERP 二期消费）
+- **M3 批次追溯闭环（Flyway V6/V7）**：批次台账（状态机 + 数量不变量 + 批次号规则）、谱系 DAG 边、
+  正反向 BFS 追溯 + 谱系图查询、工单完工事件联动（execution 发事件 → trace 监听生成成品批次并闭合谱系链，避免模块循环依赖）
+- 前端批次追溯页面：台账列表、新建/锁定/解锁/过期/消耗/产出、正反向追溯与谱系图展示
+- **M4 质量检验闭环（Flyway V8）**：检验计划/检验单/检验项/NCR 四实体 + 状态机；
+  判定规则（NG→FAIL、CONCESSION 需审批）、审核人≠检验人、FAIL 自动生成 NCR、
+  必检工序完工守卫（依赖倒置 OperationInspectionGuard 接口，避免 execution↔quality 循环依赖）、
+  REWORK 关闭前必须复检 PASS 且关闭后生成返工工序任务
+- 前端检验管理页面：检验单全流程（开始/检验项/判定/确认/复检）+ NCR 处置闭环
+- 测试：M0 冒烟 2 + M1 集成 2 + M2 流程 3 + M3 流程 3 + M4 流程 4 + HTTP 端到端 8，共 22 个全绿
+
+**下一步（按顺序）：**
+1. M6+：ERP 对接、设备采集、看板 SPC
+
+**验收标准**：`mvn test` 通过（22 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+
+## 8. AI 开发工作流约定
+
+1. 改完代码**必须验证**：后端 `mvn -q clean package`（含测试），前端 `npm run build`
+2. 涉及新表：Flyway 新增 `V<N>__<描述>.sql` + 同步更新测试 `schema.sql`
+3. 新增接口用 curl 做真实回归，不要只依赖 MockMvc
+4. 单据类新表：头表带 `doc_no`（编号规则 `<前缀><yyyyMMdd><4位序号>`）、状态机字段
+5. 提交信息格式：`<模块>: <做了什么>`（如 `base: 工厂建模 CRUD`）

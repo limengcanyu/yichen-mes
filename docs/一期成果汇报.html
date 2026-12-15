@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>易宸 MES · 一期成果汇报</title>
+<style>
+  :root {
+    --navy: #0f172a;
+    --blue: #1e40af;
+    --blue-soft: #eff6ff;
+    --orange: #ea580c;
+    --orange-soft: #fff7ed;
+    --green: #059669;
+    --green-soft: #ecfdf5;
+    --ink: #1e293b;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --bg: #f8fafc;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    background: var(--bg); color: var(--ink); line-height: 1.55; padding: 24px;
+  }
+  .page { max-width: 1240px; margin: 0 auto; background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 8px 32px rgba(15,23,42,.08); }
+
+  /* 头部 */
+  header { background: linear-gradient(120deg, var(--navy) 0%, #1e3a8a 100%); color: #fff; padding: 28px 40px 26px; position: relative; }
+  header::after { content: ""; position: absolute; right: -60px; top: -80px; width: 320px; height: 320px; border: 1px solid rgba(255,255,255,.08); border-radius: 50%; }
+  header::before { content: ""; position: absolute; right: 20px; top: -30px; width: 200px; height: 200px; border: 1px solid rgba(255,255,255,.06); border-radius: 50%; }
+  .brand { font-size: 13px; letter-spacing: 3px; color: #93c5fd; font-weight: 600; margin-bottom: 6px; }
+  h1 { font-size: 30px; font-weight: 700; letter-spacing: 1px; }
+  .subtitle { margin-top: 8px; font-size: 14px; color: #cbd5e1; max-width: 780px; }
+  .header-meta { position: absolute; right: 40px; top: 32px; text-align: right; z-index: 1; }
+  .header-meta .date { font-size: 13px; color: #93c5fd; }
+  .header-meta .status { display: inline-block; margin-top: 8px; padding: 4px 12px; background: rgba(16,185,129,.15); border: 1px solid rgba(16,185,129,.4); color: #6ee7b7; border-radius: 20px; font-size: 12px; font-weight: 600; }
+
+  /* 数字条 */
+  .stats { display: grid; grid-template-columns: repeat(6, 1fr); background: #f1f5f9; border-bottom: 1px solid var(--line); }
+  .stat { padding: 16px 10px; text-align: center; border-right: 1px solid var(--line); }
+  .stat:last-child { border-right: none; }
+  .stat .num { font-size: 24px; font-weight: 700; color: var(--blue); line-height: 1.2; }
+  .stat .label { font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+  main { padding: 26px 40px 32px; }
+  section { margin-bottom: 24px; }
+  .sec-title { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700; color: var(--navy); margin-bottom: 12px; }
+  .sec-title::before { content: ""; width: 4px; height: 16px; background: var(--orange); border-radius: 2px; }
+
+  /* 三大闭环 */
+  .loops { display: grid; grid-template-columns: 1fr 40px 1fr 40px 1fr; gap: 0; align-items: stretch; }
+  .loop { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; border-top: 3px solid var(--blue); }
+  .loop:nth-of-type(3) { border-top-color: var(--orange); }
+  .loop:nth-of-type(5) { border-top-color: var(--green); }
+  .loop h3 { font-size: 15px; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+  .loop .en { font-size: 10px; color: var(--muted); font-weight: 500; letter-spacing: .5px; margin-bottom: 10px; }
+  .loop ul { list-style: none; font-size: 12px; }
+  .loop li { padding: 3px 0 3px 14px; position: relative; color: #475569; }
+  .loop li::before { content: ""; position: absolute; left: 2px; top: 10px; width: 5px; height: 5px; border-radius: 50%; background: #94a3b8; }
+  .arrow { display: flex; align-items: center; justify-content: center; color: #cbd5e1; font-size: 22px; }
+  .badge { display: inline-block; font-size: 10px; padding: 1px 7px; border-radius: 10px; background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+
+  /* 时间线 */
+  .timeline { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  .milestone { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; background: #fff; position: relative; }
+  .milestone .m { font-size: 12px; font-weight: 700; color: var(--orange); }
+  .milestone .t { font-size: 13px; font-weight: 600; margin: 3px 0 6px; }
+  .milestone .d { font-size: 11px; color: var(--muted); line-height: 1.5; }
+  .milestone.done { background: var(--green-soft); border-color: #a7f3d0; }
+  .milestone.done .m { color: var(--green); }
+
+  /* 下半部分两栏 */
+  .cols { display: grid; grid-template-columns: 1.15fr .85fr; gap: 20px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; background: #fff; }
+  .card h4 { font-size: 13px; font-weight: 700; color: var(--navy); margin-bottom: 10px; }
+  .stack { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag { font-size: 11px; padding: 3px 9px; border-radius: 5px; background: var(--blue-soft); color: var(--blue); font-weight: 500; }
+  .tag.gray { background: #f1f5f9; color: var(--muted); }
+  .tag.green { background: var(--green-soft); color: var(--green); }
+  .arch { margin-top: 12px; font-size: 11px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 10px; line-height: 1.7; }
+
+  /* 测试表 */
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .pass { color: var(--green); font-weight: 600; }
+  .verify-box { margin-top: 10px; padding: 10px 12px; background: var(--green-soft); border: 1px solid #a7f3d0; border-radius: 7px; font-size: 11px; color: #065f46; line-height: 1.7; }
+
+  /* 下一步 */
+  .next { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .next-item { padding: 12px 14px; border: 1px dashed #cbd5e1; border-radius: 8px; font-size: 12px; }
+  .next-item b { display: block; font-size: 13px; color: var(--navy); margin-bottom: 4px; }
+  .next-item span { color: var(--muted); font-size: 11px; }
+
+  footer { padding: 14px 40px; background: #f1f5f9; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
+
+  @media print {
+    body { padding: 0; background: #fff; }
+    .page { box-shadow: none; border-radius: 0; }
+    section { break-inside: avoid; }
+  }
+  @media (max-width: 900px) {
+    .stats { grid-template-columns: repeat(3, 1fr); }
+    .loops { grid-template-columns: 1fr; gap: 8px; }
+    .arrow { transform: rotate(90deg); height: 20px; }
+    .timeline, .cols, .next { grid-template-columns: 1fr; }
+    .header-meta { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header>
+    <div class="brand">YICHEN MES · OPEN SOURCE</div>
+    <h1>易宸 MES · 一期成果汇报</h1>
+    <div class="subtitle">面向离散制造 · 多品种小批量中小工厂的开源 MES。一期打通「工单执行 → 批次追溯 → 质量检验」三大核心闭环，实现从计划下达到完工入库、从原料投料到成品谱系、从检验判定到不合格品处置的全流程数字化。</div>
+    <div class="header-meta">
+      <div class="date">2026-12-05</div>
+      <div class="status">一期完成 · 22 项测试全绿</div>
+    </div>
+  </header>
+
+  <div class="stats">
+    <div class="stat"><div class="num">12</div><div class="label">Maven 模块</div></div>
+    <div class="stat"><div class="num">142</div><div class="label">Java 源文件</div></div>
+    <div class="stat"><div class="num">11</div><div class="label">Vue 页面</div></div>
+    <div class="stat"><div class="num">8</div><div class="label">Flyway 迁移</div></div>
+    <div class="stat"><div class="num">22</div><div class="label">自动化测试</div></div>
+    <div class="stat"><div class="num">3</div><div class="label">核心闭环</div></div>
+  </div>
+
+  <main>
+    <section>
+      <div class="sec-title">一期三大闭环</div>
+      <div class="loops">
+        <div class="loop">
+          <h3>① 工单执行 <span class="badge">M2</span></h3>
+          <div class="en">WORK ORDER EXECUTION</div>
+          <ul>
+            <li>工单状态机：创建→排程→下达→执行→完工→关闭</li>
+            <li>下达按工艺路线展开工序任务，前序完工才可派工</li>
+            <li>报工数量不变量：累计合格+报废 ≤ 计划</li>
+            <li>数量级联：报废后下一道计划数自动递减</li>
+            <li>异常挂起/恢复，完工写 Outbox 供 ERP 回写</li>
+          </ul>
+        </div>
+        <div class="arrow">→</div>
+        <div class="loop">
+          <h3>② 批次追溯 <span class="badge">M3</span></h3>
+          <div class="en">BATCH GENEALOGY</div>
+          <ul>
+            <li>批次台账：来料/在制品/成品，状态机与数量不变量</li>
+            <li>谱系 DAG：投料→产出有向边，自环校验</li>
+            <li>正向追溯：原料批次查全部下游成品</li>
+            <li>反向追溯：成品批次查全部上游投料</li>
+            <li>工单完工自动建成品批次并闭合谱系链</li>
+          </ul>
+        </div>
+        <div class="arrow">→</div>
+        <div class="loop">
+          <h3>③ 质量检验 <span class="badge">M4</span></h3>
+          <div class="en">QUALITY INSPECTION</div>
+          <ul>
+            <li>检验计划/检验单/检验项，首检·巡检·终检全类型</li>
+            <li>判定规则：NG 必须判 FAIL，让步需审批</li>
+            <li>审核人≠检验人，FAIL 自动生成 NCR</li>
+            <li>必检工序未检验合格不可完工</li>
+            <li>返工闭环：复检 PASS 后关闭并生成返工任务</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-title">里程碑</div>
+      <div class="timeline">
+        <div class="milestone done"><div class="m">M0</div><div class="t">仓库骨架</div><div class="d">11 模块 Maven 骨架、框架底座、健康检查、CI/Docker</div></div>
+        <div class="milestone done"><div class="m">M1</div><div class="t">平台与建模</div><div class="d">用户/RBAC、工厂建模、工艺路线版本守卫、前端工程</div></div>
+        <div class="milestone done"><div class="m">M2</div><div class="t">工单执行</div><div class="d">状态机、派工报工、数量级联、异常挂起、Outbox</div></div>
+        <div class="milestone done"><div class="m">M3</div><div class="t">批次追溯</div><div class="d">批次台账、谱系 DAG、正反向追溯、完工联动</div></div>
+        <div class="milestone done"><div class="m">M4</div><div class="t">质量检验</div><div class="d">检验判定、NCR、必检守卫、返工复检闭环</div></div>
+      </div>
+    </section>
+
+    <div class="cols">
+      <section>
+        <div class="sec-title">技术架构</div>
+        <div class="card">
+          <h4>技术栈</h4>
+          <div class="stack">
+            <span class="tag">Java 17</span><span class="tag">Spring Boot 3.2</span>
+            <span class="tag">MyBatis-Plus 3.5.5</span><span class="tag">PostgreSQL</span>
+            <span class="tag">Redis 7</span><span class="tag">Flyway</span>
+            <span class="tag gray">Vue 3 + TypeScript</span><span class="tag gray">Element Plus</span>
+            <span class="tag gray">Pinia + Vite</span><span class="tag green">Apache-2.0</span>
+          </div>
+          <div class="arch">
+            <b>模块化单体</b>（非微服务），后端 12 个 Maven 模块，端口 18081 / 前端 5174。<br>
+            <b>框架底座</b>：JWT 无状态鉴权、多租户行级隔离、RBAC 权限码、全局异常、审计字段、乐观锁、逻辑删除。<br>
+            <b>解耦设计</b>：工单完工用 Spring 事件驱动批次联动；检验守卫用依赖倒置接口，模块间无循环依赖；跨系统通知走 Outbox 最终一致。
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="sec-title">验证结果</div>
+        <div class="card">
+          <table>
+            <thead><tr><th>测试套件</th><th class="n">用例</th><th class="n">结果</th></tr></thead>
+            <tbody>
+              <tr><td>启动冒烟（M0）</td><td class="n">2</td><td class="n pass">通过</td></tr>
+              <tr><td>平台与建模集成（M1）</td><td class="n">2</td><td class="n pass">通过</td></tr>
+              <tr><td>工单流程（M2）</td><td class="n">3</td><td class="n pass">通过</td></tr>
+              <tr><td>批次追溯（M3）</td><td class="n">3</td><td class="n pass">通过</td></tr>
+              <tr><td>质量检验（M4）</td><td class="n">4</td><td class="n pass">通过</td></tr>
+              <tr><td>HTTP 端到端</td><td class="n">8</td><td class="n pass">通过</td></tr>
+              <tr><td><b>合计</b></td><td class="n"><b>22</b></td><td class="n pass"><b>0 失败</b></td></tr>
+            </tbody>
+          </table>
+          <div class="verify-box">
+            ✓ 后端 <b>mvn test</b> 全绿　✓ 前端 <b>npm run build</b> 通过　✓ jar 真实启动 <b>/api/v1/health = UP</b>　✓ 无 token 访问受保护接口返回 401
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section>
+      <div class="sec-title">二期规划</div>
+      <div class="next">
+        <div class="next-item"><b>ERP 对接</b><span>契约已定义（erp-integration.md），Outbox 已预留。一期拉主数据，二期生产订单下发与执行回写。</span></div>
+        <div class="next-item"><b>设备采集</b><span>独立采集网关进程，OPC UA / MQTT 接入车间设备，不进主服务，应对工厂网络隔离。</span></div>
+        <div class="next-item"><b>看板与 SPC</b><span>OEE 计算、生产看板、SPC 统计过程控制，基于已积累的报工与检验数据。</span></div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>易宸 MES · 开源项目（Apache-2.0）· ~/IdeaProjects/yichen-mes</span>
+    <span>规划 / 领域模型 / 状态机 / ERP 对接契约 / 2 份 ADR 共 6 份文档随项目交付</span>
+  </footer>
+</div>
+</body>
+</html>

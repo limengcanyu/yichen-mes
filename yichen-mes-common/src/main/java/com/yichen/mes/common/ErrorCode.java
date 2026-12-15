@@ -1,0 +1,60 @@
+package com.yichen.mes.common;
+
+import lombok.Getter;
+
+/**
+ * 错误码分段：
+ * 10000-19999 通用 / 20000-29999 平台 / 30000-39999 业务 / 40000+ 集成
+ */
+@Getter
+public enum ErrorCode {
+
+    SUCCESS(0, "success"),
+
+    PARAM_ERROR(10001, "参数错误"),
+    NOT_LOGIN(10002, "未登录"),
+    NO_PERMISSION(10003, "无权限"),
+    NOT_FOUND(10004, "资源不存在"),
+    SYSTEM_ERROR(10005, "系统错误"),
+
+    USER_NOT_FOUND(20001, "用户不存在"),
+    PASSWORD_ERROR(20002, "密码错误"),
+
+    // 业务段预留给各模块，示例：
+    WORK_ORDER_STATUS_ERROR(30001, "工单状态不允许该操作"),
+    INSUFFICIENT_MATERIAL(30002, "物料不足"),
+    ILLEGAL_TRANSITION(30003, "非法状态迁移"),
+    OPERATION_SEQ_ERROR(30004, "前序工序未完成，不可开工"),
+    QTY_OVERFLOW(30005, "累计报工数量超出计划数量"),
+    TASK_STATUS_ERROR(30006, "工序任务状态不允许该操作"),
+    ROUTING_UNUSABLE(30007, "工艺路线版本不可用（已归档或不存在）"),
+    REPORT_ALREADY_CONFIRMED(30008, "报工单已确认，不可修改，请走冲销流程"),
+    TASK_INCOMPLETE(30009, "工序数量未报完，不可完工"),
+    ORDER_INCOMPLETE(30010, "存在未完工的工序任务，不可完工"),
+    EXCEPTION_REQUIRED(30011, "必须先登记异常事件"),
+    EXCEPTION_NOT_CLOSED(30012, "关联异常事件未关闭，不可恢复"),
+    BATCH_STATUS_ERROR(30013, "批次状态不允许该操作"),
+    BATCH_QTY_ERROR(30014, "批次数量不足或超出范围"),
+    BATCH_CYCLE(30015, "谱系关系成环，禁止写入"),
+    BATCH_NOT_FOUND(30016, "批次不存在"),
+    INSPECTION_REQUIRED(30017, "关键工序检验未通过，不可完工"),
+    INSPECTION_ITEM_MISSING(30018, "检验项未全部记录，不可判定"),
+    INSPECTION_JUDGE_ERROR(30019, "检验判定错误：NG 项必须判 FAIL"),
+    INSPECTION_CONCESSION_ERROR(30020, "让步接收需审批人和原因"),
+    INSPECTION_REVIEW_ERROR(30021, "审核人不可与检验人相同"),
+    NCR_REWORK_REINSPECT_REQUIRED(30022, "返工品必须有复检合格单才可关闭"),
+    NCR_STATUS_ERROR(30023, "NCR 状态不允许该操作"),
+    NCR_NOT_FOUND(30024, "NCR 不存在"),
+
+    ERP_UNAVAILABLE(40001, "ERP 不可用"),
+    ERP_AUTH_FAILED(40002, "ERP 认证失败"),
+    ERP_DATA_NOT_FOUND(40003, "ERP 数据不存在");
+
+    private final int code;
+    private final String message;
+
+    ErrorCode(int code, String message) {
+        this.code = code;
+        this.message = message;
+    }
+}

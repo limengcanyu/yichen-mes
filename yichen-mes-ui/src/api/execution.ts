@@ -1,0 +1,43 @@
+import request from './request'
+
+const base = '/v1/execution'
+
+/** 工单接口 */
+export const workOrderApi = {
+  list: (params: any) => request.get(`${base}/orders`, { params }),
+  get: (id: number) => request.get(`${base}/orders/${id}`),
+  create: (data: any) => request.post(`${base}/orders`, data),
+  tasks: (id: number) => request.get(`${base}/orders/${id}/tasks`),
+  schedule: (id: number) => request.post(`${base}/orders/${id}/schedule`),
+  release: (id: number) => request.post(`${base}/orders/${id}/release`),
+  hold: (id: number, exceptionId: number) =>
+    request.post(`${base}/orders/${id}/hold`, null, { params: { exceptionId } }),
+  resume: (id: number, exceptionId: number) =>
+    request.post(`${base}/orders/${id}/resume`, null, { params: { exceptionId } }),
+  complete: (id: number) => request.post(`${base}/orders/${id}/complete`),
+  close: (id: number) => request.post(`${base}/orders/${id}/close`),
+  cancel: (id: number) => request.post(`${base}/orders/${id}/cancel`)
+}
+
+/** 工序任务接口 */
+export const taskApi = {
+  get: (id: number) => request.get(`${base}/tasks/${id}`),
+  dispatch: (id: number, data: { assigneeId?: number; stationId?: number; equipmentId?: number }) =>
+    request.post(`${base}/tasks/${id}/dispatch`, null, { params: data }),
+  start: (id: number) => request.post(`${base}/tasks/${id}/start`),
+  pause: (id: number, reason: string) =>
+    request.post(`${base}/tasks/${id}/pause`, null, { params: { reason } }),
+  resume: (id: number) => request.post(`${base}/tasks/${id}/resume`),
+  report: (id: number, data: { qualifiedQty: number; scrapQty?: number; workMinutes?: number; clientRef?: string }) =>
+    request.post(`${base}/tasks/${id}/reports`, data),
+  reports: (id: number) => request.get(`${base}/tasks/${id}/reports`),
+  complete: (id: number) => request.post(`${base}/tasks/${id}/complete`)
+}
+
+/** 异常事件接口 */
+export const exceptionApi = {
+  create: (data: any) => request.post(`${base}/exceptions`, data),
+  process: (id: number) => request.post(`${base}/exceptions/${id}/process`),
+  close: (id: number, resolution: string) =>
+    request.post(`${base}/exceptions/${id}/close`, null, { params: { resolution } })
+}

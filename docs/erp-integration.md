@@ -1,0 +1,234 @@
+# ERP 对接契约（yichen-erp ↔ yichen-mes）
+
+> 定义易宸 MES 与易宸 ERP 的集成边界、接口契约、字段映射与一致性策略。
+> 设计依据：对 `yichen-erp` 实际代码与 Flyway 迁移脚本的核对（2026-12-04）。
+
+---
+
+## 1. 集成原则
+
+1. **不共享数据库**：两系统各有独立 PostgreSQL 实例（ERP 15432 / MES 15433），只通过 REST API 交换数据；
+2. **职责边界**：ERP 管「订什么、何时交、花多少钱」，MES 管「怎么做、做得怎样」；
+3. **单向依赖**：MES 主动拉 ERP 主数据，ERP 不反向查 MES（避免循环依赖）；MES 主动推执行结果给 ERP；
+4. **版本化契约**：所有接口带 `/v1` 前缀，字段变更走新增接口而非修改；
+5. **最终一致**：跨系统写入通过 Outbox + 重试，不要求分布式事务；
+6. **可降级**：ERP 不可用时，MES 用本地缓存主数据继续运行，恢复后补同步。
+
+---
+
+## 2. ERP 现状核对（重要）
+
+> 集成方案必须基于 ERP 真实进度，以下是核对结果。
+
+### 2.1 已落地（可直接对接）
+
+| ERP 能力 | 实际接口 / 表 | 状态 |
+|---|---|---|
+| 物料主数据 | `GET/POST/PUT/DELETE /api/v1/base/materials`，表 `base_material` | ✅ 已实现 |
+| 客户主数据 | `/api/v1/base/customers`，表 `base_customer` | ✅ 已实现 |
+| 供应商主数据 | `/api/v1/base/suppliers`，表 `base_supplier` | ✅ 已实现 |
+| 统一响应 | `Result<T> = {code, message, data, traceId}`，`code=0` 成功 | ✅ 已实现 |
+| 认证 | JWT（`AuthController`） | ✅ 已实现 |
+| 租户 | `tenant_id` + MyBatis-Plus 拦截器 | ✅ 已实现 |
+
+### 2.2 尚未落地（需 ERP 先实现，MES 预留适配）
+
+| ERP 能力 | MES 需要 | 当前状态 | 临时方案 |
+|---|---|---|---|
+| 生产订单 | 下发生产任务 | `openapi` 模块为空 | MES 手工录入 `sourceOrderNo` |
+| 制造 BOM | 工艺路线绑定 | 无表 | MES 自建 BOM（标记 `source=MANUAL`） |
+| 库存台账 | 完工入库、物料消耗回写 | 空壳 | 出库流水存 MES `outbox`，待 ERP 就绪补推 |
+| 采购入库 | 来料批次来源 | 空壳 | 手工登记来料批次 |
+
+> **结论**：一期（M0~M5）MES 与 ERP 的对接 = **物料/客户/供应商主数据同步**；生产订单与库存回写属于二期（M6~M7），依赖 ERP 侧模块落地，不要提前硬接。
+
+---
+
+## 3. 集成架构
+
+```
+┌─────────────┐                    ┌─────────────┐
+│ yichen-erp  │                    │ yichen-mes  │
+│             │  ①主数据拉取       │             │
+│ base_*      │ ────────────────→  │ 本地缓存表   │
+│             │  (定时/手动)       │ mes_biz_partner│
+│             │                    │             │
+│ 生产订单     │  ②订单下发(二期)   │ 工单         │
+│ 库存台账     │ ←────────────────  │ 完工/消耗    │
+│             │  ③执行回写(二期)   │  (Outbox)    │
+└─────────────┘                    └─────────────┘
+```
+
+### 3.1 主数据同步（一期，MES 主动拉）
+
+**触发方式**：定时（默认每 30 分钟）+ 手动按钮 + 按需查（物料详情兜底）。
+
+**接口**（复用 ERP 现有接口，无需 ERP 改动）：
+
+```
+GET /api/v1/base/materials?pageNum=1&pageSize=200&keyword=
+GET /api/v1/base/suppliers?pageNum=1&pageSize=200
+GET /api/v1/base/customers?pageNum=1&pageSize=200
+```
+
+鉴权头：`Authorization: Bearer <JWT>`（专用集成账号，只读权限）。
+
+**同步策略**：
+
+| 项 | 规则 |
+|---|---|
+| 增量识别 | 按 `updatedTime` > 上次同步水位；ERP 列表接口当前未开放该参数，一期先全量分页拉取比对 |
+| 冲突处理 | ERP 为准，覆盖 MES 本地缓存；本地有未关联单据时告警而非覆盖 |
+| 删除处理 | ERP 返回的集合与本地差集 → 标记本地 `DISABLED`，不物理删除 |
+| 失败重试 | 指数退避（1min/5min/15min），连续失败 5 次告警 |
+| 水位记录 | `mes_integration_sync_log`（`sync_type`, `last_watermark`, `status`, `records`, `error_msg`） |
+
+**字段映射：物料**
+
+| ERP `base_material` | MES 本地缓存 | 说明 |
+|---|---|---|
+| `id` | `erp_material_id` | 保留 ERP 主键，业务引用用此 ID |
+| `code` | `code` | 租户内唯一，同步冲突键 |
+| `name` | `name` | |
+| `spec` | `spec` | 规格 |
+| `unit` | `unit` | 单位 |
+| `category` | `category` | 类别 |
+| `status` | `status` | `ENABLED` → MES 可用 |
+| `purchase_price` / `sale_price` | 不同步 | 价格属 ERP 财务域，MES 不缓存 |
+| `tenant_id` | `tenant_id` | 租户映射保持一致（见 §5） |
+
+> MES 侧表名：`mes_biz_material_cache`、`mes_biz_supplier_cache`、`mes_biz_customer_cache`。业务表只存 `erp_material_id` 外键，不复制物料全字段。
+
+### 3.2 生产订单下发（二期，ERP → MES）
+
+**前置条件**：ERP 实现生产订单模块并开放以下接口（MES 侧先定义契约，ERP 按契约实现）：
+
+```
+GET /api/v1/openapi/production-orders?status=RELEASED&updatedTimeAfter={ts}&pageNum=1&pageSize=100
+```
+
+**响应字段契约**：
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "records": [{
+      "orderNo": "MO20261204001",
+      "productCode": "MP-001",
+      "productName": "输出轴",
+      "planQty": 100,
+      "unit": "件",
+      "dueDate": "2026-12-10T00:00:00Z",
+      "priority": 1,
+      "bomVersion": "1.0",
+      "routingCode": "RT-MP-001",
+      "updatedTime": "2026-12-04T10:00:00Z"
+    }],
+    "total": 1
+  },
+  "traceId": "..."
+}
+```
+
+**MES 侧接收**：`POST /api/v1/openapi/mes/production-orders`（ERP 推送，备选模式）或 MES 定时拉取（默认）。以 `orderNo` 幂等；创建工单时按 `routingCode` 匹配 MES 工艺路线，匹配失败进入异常池人工处理。
+
+### 3.3 执行结果回写（二期，MES → ERP）
+
+**Outbox 事件类型**：
+
+| 事件 | 触发 | 载荷摘要 | ERP 目标（待实现） |
+|---|---|---|---|
+| `WORK_ORDER_COMPLETED` | 工单 `CLOSED` | `orderNo`, `productCode`, `qty`, `batchNo`, `finishedAt` | 生产订单完工 / 成品入库 |
+| `MATERIAL_CONSUMED` | 报工确认 | `orderNo`, `materialCode`, `batchNo`, `qty`, `stationCode` | 库存出库 / 成本归集 |
+| `INSPECTION_FAILED` | 检验 `FAIL` | `orderNo`, `defectCode`, `qty` | 质量模块（如有） |
+
+**投递机制**：
+
+1. 业务事务内写 `mes_outbox_event`（`event_id`, `event_type`, `payload`, `status=NEW`, `created_at`）；
+2. 独立投递器轮询 `NEW` 事件，HTTP POST 到 ERP，成功后标记 `SENT`，失败标记 `FAILED` 并计数；
+3. 重试 3 次后进入 `DEAD`，触发告警；提供管理页面手动重放；
+4. 幂等键：事件 ID（ERP 侧需按 `eventId` 去重）。
+
+---
+
+## 4. 接口约定
+
+### 4.1 统一响应
+
+沿用 ERP 的 `Result<T>` 结构，MES 对外接口返回同样格式：
+
+| 字段 | 说明 |
+|---|---|
+| `code` | `0` 成功，非 0 错误（MES 错误码段见规划文档） |
+| `message` | 描述，错误时为用户可读原因 |
+| `data` | 业务数据 |
+| `traceId` | 链路追踪 ID，日志与响应保持一致 |
+
+### 4.2 鉴权
+
+- 集成账号独立（`erp-integration` / `mes-integration`），只授予必要端点权限；
+- JWT 有效期 2 小时，过期自动刷新；
+- 凭据存环境变量或配置中心，**禁止提交到仓库**。
+
+### 4.3 幂等
+
+| 入口 | 幂等键 | 冲突行为 |
+|---|---|---|
+| MES 接收生产订单 | `orderNo` | 已存在则返回现有工单，不重复创建 |
+| ERP 接收执行回写 | `eventId` | 已处理则直接返回成功 |
+| MES 主数据同步 | `erp_material_id` + `code` | 存在则更新，不存在则插入 |
+| 报工提交 | `operationTaskId` + `idempotencyKey` | 返回原报工单 |
+
+幂等键最终由数据库唯一索引兜底，应用层判断只是优化。
+
+### 4.4 错误码（集成段 40000+）
+
+| 码 | 含义 | 处理 |
+|---|---|---|
+| 40001 | ERP 认证失败 | 刷新 token 重试一次 |
+| 40002 | ERP 不可用 / 超时 | 退避重试，MES 降级运行 |
+| 40003 | 数据不存在 | 进入异常池，人工处理 |
+| 40004 | 版本冲突 | 重新拉取后重试 |
+| 40005 | 幂等冲突 | 按幂等规则返回 |
+
+---
+
+## 5. 租户与多工厂映射
+
+| 场景 | 规则 |
+|---|---|
+| 单租户单工厂（一期默认） | `erp.tenant_id = 1`，`mes.tenant_id = 1`，一一对应 |
+| 多租户 | 通过 `mes_integration_tenant_map(erp_tenant_id, mes_tenant_id)` 显式映射 |
+| 多工厂 | ERP 组织 `sys_org` → MES `FactoryModel`，按 `org.code` 匹配 |
+| 隔离 | 同步任务按租户分别执行，禁止跨租户写入 |
+
+---
+
+## 6. 落地清单
+
+### 一期（M0~M5，现在就能做）
+
+- [ ] MES `yichen-mes-openapi` 模块：`ErpClient`（物料/供应商/客户拉取，JWT 刷新）
+- [ ] 本地缓存表 + Flyway 迁移 + 同步日志表
+- [ ] 定时任务（30 分钟）与手动同步接口
+- [ ] 同步失败告警与降级（用缓存继续运行）
+- [ ] 与 ERP 的集成账号配置（文档化，不提交凭据）
+
+### 二期（M6~M7，依赖 ERP 模块）
+
+- [ ] 推动 ERP 实现生产订单模块并开放 `GET /api/v1/openapi/production-orders`
+- [ ] MES 接收订单 → 工单转换，含路由匹配失败异常池
+- [ ] Outbox 表与投递器，事件载荷契约冻结
+- [ ] ERP 侧实现 `eventId` 幂等接收
+- [ ] 库存模块落地后，补推物料消耗与成品入库
+
+---
+
+## 7. 待确认
+
+1. ERP 侧是否愿意为集成新增 `updatedTimeAfter` 查询参数（避免全量拉取）？
+2. 生产订单模块在 ERP 的排期——决定 MES 二期接口冻结时间；
+3. 集成账号的权限边界（只读主数据 / 是否允许 ERP 推送订单到 MES）；
+4. 多租户映射是否一期就需要，还是等首个多租户客户出现。
