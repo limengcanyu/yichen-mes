@@ -146,7 +146,7 @@ mvn test    # H2 内存库，无需 Docker
 **空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
 
 **下一步（按顺序）：**
-1. 制造 BOM（物料缓存已就绪，BOM 落地后领料按工单 BOM 带出并校验超领）
+1. **制造 BOM（M8-B，设计见 `docs/bom-design.md`）**：`base_bom`/`base_bom_line` + 版本状态机 + 工单引用 + 按 BOM 生成领料建议；分 B1 主数据、B2 工单联动两步（物料缓存已就绪，BOM 落地后领料按工单 BOM 带出并校验超领）
 2. 部分退料（按行退）：需新单据类型，等 BOM 落地后有"批领批退"的真实需求再做
 3. 设备采集网关（collector）与工位数据自动上报
 
