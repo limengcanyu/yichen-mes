@@ -45,7 +45,7 @@ YICHEN_MES_ADMIN_PASSWORD='Your@Pass123' \
 ### 4. 跑测试（无需 Docker，H2 内存库）
 
 ```bash
-mvn test        # 26 个测试全绿
+mvn test        # 51 个测试全绿
 ```
 
 完整部署说明（环境变量、PDA、生产提示、FAQ）见 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
@@ -56,7 +56,7 @@ mvn test        # 26 个测试全绿
 - [x] Maven 多模块骨架（11 个模块）
 - [x] 通用基础：Result / ErrorCode / BusinessException / BaseEntity
 - [x] 框架底座：JWT、Security、多租户拦截、全局异常、MyBatis-Plus 配置
-- [x] 启动模块：application.yml、Flyway V1~V8、健康检查接口
+- [x] 启动模块：application.yml、Flyway V1~V10、健康检查接口
 - [x] docker-compose（PG 15433 / Redis 16380）、CI
 - [x] 平台底座：用户/角色/权限、JWT 登录、`/auth/me` 权限码
 - [x] 工厂建模：厂区/车间/产线/工位/设备 CRUD
@@ -77,6 +77,8 @@ mvn test        # 26 个测试全绿
       产量趋势、OEE 三率（可用性/性能/质量）、SPC 单值控制图与 Cp/Cpk（Flyway V10）；
       前端深色大屏看板 + OEE/SPC 分析页（ECharts 按需引入）
 - [x] Demo 数据扩展：7 天历史工单 + 停机事件 + 检验实测值序列，看板/OEE/SPC 开箱即有真实曲线
+- [x] **M7-A ERP 完工回写**：HMAC 签名客户端 + Outbox 投递器（指数退避、不可恢复错误置 DEAD），
+      工单完工自动入库 ERP（幂等键按工单号，重投不重复入库）；见 `docs/erp-integration.md` 第 8 章
 
 ## 项目结构
 

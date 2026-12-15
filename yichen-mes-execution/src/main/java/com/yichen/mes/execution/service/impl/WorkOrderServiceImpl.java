@@ -31,6 +31,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -234,13 +235,18 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
 
     private void writeOutbox(String topic, WorkOrder order) {
         try {
+            // 用 LinkedHashMap 而非 Map.of：批次号可为空，Map.of 不接受 null 值
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("orderId", order.getId());
+            payload.put("docNo", order.getDocNo());
+            payload.put("productMaterialId", order.getProductMaterialId());
+            payload.put("productBatchNo", order.getProductBatchNo());
+            payload.put("producedQty", order.getProducedQty());
+            payload.put("scrapQty", order.getScrapQty());
+
             OutboxEvent event = new OutboxEvent();
             event.setTopic(topic);
-            event.setPayload(objectMapper.writeValueAsString(Map.of(
-                    "orderId", order.getId(),
-                    "docNo", order.getDocNo(),
-                    "producedQty", order.getProducedQty(),
-                    "scrapQty", order.getScrapQty())));
+            event.setPayload(objectMapper.writeValueAsString(payload));
             event.setSendStatus("NEW");
             event.setRetryCount(0);
             outboxMapper.insert(event);

@@ -178,6 +178,7 @@ CREATE TABLE IF NOT EXISTS wo_exception_event (
 CREATE TABLE IF NOT EXISTS sys_outbox (
     id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
     topic VARCHAR(64) NOT NULL, payload TEXT, send_status VARCHAR(16) DEFAULT 'NEW', retry_count INT DEFAULT 0, sent_at TIMESTAMP,
+    last_error VARCHAR(500), next_retry_at TIMESTAMP,
     created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
     status VARCHAR(16) DEFAULT 'NEW'

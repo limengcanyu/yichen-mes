@@ -1,0 +1,80 @@
+package com.yichen.mes.openapi.outbox;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yichen.mes.execution.entity.OutboxEvent;
+import com.yichen.mes.openapi.client.ErpCallException;
+import com.yichen.mes.openapi.client.ErpOpenApiClient;
+import com.yichen.mes.openapi.config.ErpIntegrationProperties;
+import com.yichen.mes.openapi.dto.StockWriteRequest;
+import com.yichen.mes.openapi.dto.StockWriteResponse;
+import com.yichen.mes.openapi.dto.WorkOrderCompletedPayload;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+
+/**
+ * WO_COMPLETED → ERP 完工入库。
+ *
+ * 幂等键按「工单号 + 动作」生成，保证同一工单重复投递不会重复入库；
+ * 工单数量被修改后重投会命中 ERP 40001（幂等冲突），由投递器置 DEAD 并留痕。
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class WorkOrderCompletedHandler {
+
+    private final ObjectMapper objectMapper;
+    private final ErpOpenApiClient client;
+    private final ErpIntegrationProperties properties;
+
+    /**
+     * @return 投递结果说明，用于日志追溯
+     * @throws ErpCallException 失败时抛出，retryable 决定是否重试
+     */
+    public String handle(OutboxEvent event) {
+        WorkOrderCompletedPayload payload = parse(event.getPayload());
+        if (!StringUtils.hasText(payload.getDocNo())) {
+            throw new ErpCallException(-1, "Outbox 载荷缺少 docNo", false);
+        }
+        if (payload.getProductMaterialId() == null) {
+            throw new ErpCallException(-1, "工单 " + payload.getDocNo() + " 缺少产出物料，无法入库", false);
+        }
+        Long warehouseId = properties.getDefaultWarehouseId();
+        if (warehouseId == null) {
+            throw new ErpCallException(-1, "未配置 yichen.mes.erp.default-warehouse-id，无法入库", false);
+        }
+        BigDecimal quantity = payload.getProducedQty() == null ? BigDecimal.ZERO : payload.getProducedQty();
+        if (quantity.compareTo(BigDecimal.ZERO) <= 0) {
+            log.warn("工单 {} 产出数量为 0，跳过 ERP 入库", payload.getDocNo());
+            return "产出数量为 0，跳过入库";
+        }
+
+        StockWriteRequest request = new StockWriteRequest();
+        request.setIdempotencyKey("WO:" + payload.getDocNo() + ":FIN");
+        request.setMaterialId(payload.getProductMaterialId());
+        request.setWarehouseId(warehouseId);
+        request.setQuantity(quantity);
+        request.setPrice(properties.getDefaultInboundPrice());
+        request.setExternalNo(payload.getDocNo());
+        request.setRemark("MES 工单完工入库" + (StringUtils.hasText(payload.getProductBatchNo())
+                ? "，批次 " + payload.getProductBatchNo() : ""));
+
+        StockWriteResponse response = client.inbound(request);
+        log.info("工单 {} 完工入库成功：bizNo={}, qty={}, balance={}, idempotent={}",
+                payload.getDocNo(), response.getBizNo(), quantity,
+                response.getBalanceQty(), response.isIdempotent());
+        return "bizNo=" + response.getBizNo() + ", balanceQty=" + response.getBalanceQty()
+                + (response.isIdempotent() ? "（幂等命中）" : "");
+    }
+
+    private WorkOrderCompletedPayload parse(String raw) {
+        try {
+            return objectMapper.readValue(raw, WorkOrderCompletedPayload.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "Outbox 载荷解析失败：" + e.getMessage(), false);
+        }
+    }
+}

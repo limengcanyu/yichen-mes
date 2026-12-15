@@ -1,0 +1,48 @@
+package com.yichen.mes.openapi.config;
+
+import lombok.Data;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+
+/**
+ * ERP 集成配置（yichen.mes.erp.*）。
+ * 凭据只从环境变量注入，禁止写入仓库与数据库。
+ */
+@Data
+@Component
+@ConfigurationProperties(prefix = "yichen.mes.erp")
+public class ErpIntegrationProperties {
+
+    /** 总开关：未配置凭据时保持关闭，MES 可独立运行 */
+    private boolean enabled = false;
+
+    /** ERP 服务地址，只到 scheme+host+port，不含 /api/v1 */
+    private String baseUrl = "http://127.0.0.1:18080";
+
+    private String appKey;
+
+    private String appSecret;
+
+    /** 成品入库仓库 ID（ERP 仓库主键）；为空时投递直接失败 */
+    private Long defaultWarehouseId;
+
+    /** 成品入库成本单价；为空时由 ERP 按 0 成本记账 */
+    private BigDecimal defaultInboundPrice;
+
+    /** 轮询间隔（毫秒） */
+    private long dispatchIntervalMs = 5000;
+
+    /** 单批处理条数 */
+    private int batchSize = 50;
+
+    /** 失败重试上限，超过转 DEAD */
+    private int maxRetry = 5;
+
+    /** 连接与读取超时（毫秒） */
+    private int timeoutMs = 5000;
+
+    /** 退避基数（毫秒）：第 n 次失败后等待 base * 2^(n-1)，上限 5 分钟 */
+    private long retryBackoffMs = 5000;
+}

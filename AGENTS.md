@@ -40,14 +40,14 @@ yichen-mes/
 ├── pom.xml                    # 父 POM（依赖管理、编译参数）
 ├── yichen-mes-common/         # Result/ErrorCode/BusinessException/BaseEntity
 ├── yichen-mes-framework/      # JWT、Security、MyBatis-Plus、多租户、全局异常
-├── yichen-mes-system/         # 平台底座：用户、角色权限（待实现）
-├── yichen-mes-base/           # 工厂建模、工艺路线、制造 BOM（待实现）
-├── yichen-mes-execution/      # 生产订单、工单、派工、报工、异常（待实现）
-├── yichen-mes-quality/        # 检验计划、检验单、NCR（待实现）
-├── yichen-mes-trace/          # 批次/序列号、谱系、追溯（待实现）
-├── yichen-mes-report/         # 产量、良率、看板（待实现）
-├── yichen-mes-collector/      # 采集网关（二期，独立部署）
-├── yichen-mes-openapi/        # ERP 集成适配（待实现）
+├── yichen-mes-system/         # 平台底座：用户、角色权限（已实现）
+├── yichen-mes-base/           # 工厂建模、工艺路线（已实现；制造 BOM 未做）
+├── yichen-mes-execution/      # 工单、派工、报工、异常、Outbox（已实现）
+├── yichen-mes-quality/        # 检验计划、检验单、NCR（已实现）
+├── yichen-mes-trace/          # 批次、谱系、追溯（已实现）
+├── yichen-mes-report/         # 车间看板、OEE、SPC（已实现）
+├── yichen-mes-collector/      # 采集网关（空壳，二期独立部署）
+├── yichen-mes-openapi/        # ERP 集成适配（ERP 主数据拉取 + 完工/领料回写）
 └── yichen-mes-admin/          # 启动模块：配置、Flyway、健康检查
 ```
 
@@ -103,38 +103,33 @@ mvn test    # H2 内存库，无需 Docker
 4. **401 JSON 响应**必须设 `setCharacterEncoding("UTF-8")` + `APPLICATION_JSON_VALUE`，否则中文乱码
 5. **密码安全**：创建用户密码必填 + BCrypt 加密；任何查询返回前把 password 置 null；更新接口禁止覆盖密码字段；**任何文档/代码不得提交明文密码**
 6. **测试库同步**：新增 Flyway 迁移后必须同步 `src/test/resources/schema.sql`，否则 H2 测试找不到表
+7. **业务错误码是五位数字，不能和 HTTP 状态码比大小**：`code >= 500` 会把 40001/30001 判成 5xx 可重试，导致幂等冲突/库存不足被反复重投；HTTP 5xx 用 `statusCode.is5xxServerError()` 判断，业务码只认白名单（40002、10005）
+8. **定时任务没有租户上下文**：Outbox 投递器必须先用 `InterceptorIgnoreHelper` 跨租户扫描，再逐条 `TenantContext.setTenantId(event.tenantId)`，最后 `clear()`；否则查不到事件或写错租户
+9. **测试共享同一个 H2 内存库**：投递器用例要先清空 `sys_outbox`，否则会捡到其他用例写入的完工事件，`dispatchOnce()` 返回多条导致断言失败
 
-## 7. 当前进度（2026-12-05，M4）
+## 7. 当前进度（2026-12-15，M6 完成）
 
-**已完成：**
-- 项目规划与领域设计文档（4 份）
-- Maven 多模块骨架（11 模块）、父 POM 与编译参数
-- 通用基础 + 框架底座（JWT/Security/多租户/全局异常）
-- 启动模块、Flyway V1~V8、健康检查接口
-- docker-compose、CI、README、AGENTS.md
-- 平台底座：用户/角色/权限 CRUD、JWT 登录、`/auth/me` 权限码、默认管理员初始化（密码从环境变量注入）
-- 工厂建模：厂区/车间/产线/工位/设备 CRUD（Flyway V3）
-- 工艺路线：路线/工序/作业步骤 CRUD（Flyway V4）、版本守卫（ACTIVE 不可改、archive 归档接口）
-- 前端工程：登录、主框架、工作台、角色/厂区/工艺路线页面（Vue 3 + TS，端口 5174）
-- 前端工单页面：列表/筛选/新建、状态操作（排程/下达/完工/关闭/取消）、工序任务抽屉（派工/开工/报工/完工）、异常登记挂起与恢复；顺手修复 Element Plus 图标全局注册
-- **M2 工单执行闭环（Flyway V5）**：工单状态机（白名单迁移）、下达按工艺路线展开工序任务、
-  派工顺序守卫、报工数量不变量（累计合格+报废≤计划）、工序完工数量级联（下一道计划数=本工序合格数）、
-  工单汇总口径（producedQty=末工序合格、scrapQty=全工序报废）、异常挂起/恢复（异常事件守卫）、
-  完工 Outbox 事件（sys_outbox，回写 ERP 二期消费）
-- **M3 批次追溯闭环（Flyway V6/V7）**：批次台账（状态机 + 数量不变量 + 批次号规则）、谱系 DAG 边、
-  正反向 BFS 追溯 + 谱系图查询、工单完工事件联动（execution 发事件 → trace 监听生成成品批次并闭合谱系链，避免模块循环依赖）
-- 前端批次追溯页面：台账列表、新建/锁定/解锁/过期/消耗/产出、正反向追溯与谱系图展示
-- **M4 质量检验闭环（Flyway V8）**：检验计划/检验单/检验项/NCR 四实体 + 状态机；
-  判定规则（NG→FAIL、CONCESSION 需审批）、审核人≠检验人、FAIL 自动生成 NCR、
-  必检工序完工守卫（依赖倒置 OperationInspectionGuard 接口，避免 execution↔quality 循环依赖）、
-  REWORK 关闭前必须复检 PASS 且关闭后生成返工工序任务
-- 前端检验管理页面：检验单全流程（开始/检验项/判定/确认/复检）+ NCR 处置闭环
-- 测试：M0 冒烟 2 + M1 集成 2 + M2 流程 3 + M3 流程 3 + M4 流程 4 + HTTP 端到端 8，共 22 个全绿
+**已完成（按里程碑）：**
+- **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
+- **M1 平台与建模**：用户/角色/权限、厂区/车间/产线/工位/设备 CRUD（V3）、工艺路线与作业步骤 + 版本守卫（V4）
+- **M2 工单执行闭环（V5）**：状态机白名单、下达按工艺路线展开工序任务、派工顺序守卫、报工数量不变量（合格+报废≤计划）、工序完工数量级联、异常挂起/恢复、完工写 Outbox
+- **M3 批次追溯闭环（V6/V7）**：批次状态机与数量不变量、谱系 DAG、正反向 BFS 追溯与谱系图、工单完工事件联动生成成品批次并闭合谱系链
+- **M4 质量检验闭环（V8）**：检验计划/检验单/检验项/NCR、NG→FAIL、审核人≠检验人、FAIL 自动生成 NCR、必检工序完工守卫（依赖倒置接口避免循环依赖）、REWORK 复检与返工任务
+- **M5 MVP（V9）**：Demo 播种器（走真实 Service、幂等、开关控制）、PDA 工位端（扫码追溯 + 待办 + 报工）、工作台真实统计、部署文档
+- **M6 报表看板（V10）**：车间看板（产量/良率/在制/达成率/检验合格率/未关 NCR）、产量趋势、OEE 三率、SPC 单值控制图与 Cp/Cpk、深色大屏
+- **M7-A ERP 完工回写（V11）**：`yichen-mes-openapi` 落地 HMAC 签名客户端 + Outbox 投递器；工单完工自动入库 ERP（`POST /api/v1/open/v1/inventory/inbound`），幂等键 `WO:<单号>:FIN`，失败按指数退避重试、不可恢复错误置 DEAD
+- **前端 12 个页面**：登录、主框架、工作台、角色、厂区、工艺路线、工单、批次追溯、检验、PDA、看板、分析
+
+**测试**：51 个 `@Test`，11 个测试类——报表计算 12、HTTP 端到端 8、报表接口 5、Outbox 投递 5、签名 3、质量流程 4、Demo 4、M1 集成 2、工单流程 3、追溯流程 3、冒烟 2。
+
+**空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库回写，领料出库待 MES 补发料单据。
 
 **下一步（按顺序）：**
-1. M6+：ERP 对接、设备采集、看板 SPC
+1. **M7-B 领料出库回写**：执行域补「物料消耗/发料」单据，复用同一投递器推 ERP `inventory/outbound`
+2. 设备采集网关（collector）与工位数据自动上报
+3. 制造 BOM 与 ERP 物料主数据本地缓存表
 
-**验收标准**：`mvn test` 通过（22 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（55 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

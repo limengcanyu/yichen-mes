@@ -40,6 +40,17 @@ yichen:
     demo:
       enabled: ${YICHEN_MES_DEMO_ENABLED:false}
       tenant-id: ${YICHEN_MES_DEMO_TENANT_ID:1}
+    # M7 ERP 对接：未配置凭据时保持关闭，MES 可独立运行。
+    # 仓库/成本价等数值项不写死默认值，按需用环境变量注入：
+    #   YICHEN_MES_ERP_DEFAULT_WAREHOUSE_ID / YICHEN_MES_ERP_DEFAULT_INBOUND_PRICE
+    erp:
+      enabled: ${YICHEN_MES_ERP_ENABLED:false}
+      base-url: ${YICHEN_MES_ERP_BASE_URL:http://127.0.0.1:18080}
+      app-key: ${YICHEN_MES_ERP_APP_KEY:}
+      app-secret: ${YICHEN_MES_ERP_APP_SECRET:}
+      dispatch-interval-ms: 5000
+      max-retry: 5
+      timeout-ms: 5000
 
 knife4j:
   enable: true

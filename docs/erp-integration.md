@@ -232,3 +232,74 @@ GET /api/v1/openapi/production-orders?status=RELEASED&updatedTimeAfter={ts}&page
 2. 生产订单模块在 ERP 的排期——决定 MES 二期接口冻结时间；
 3. 集成账号的权限边界（只读主数据 / 是否允许 ERP 推送订单到 MES）；
 4. 多租户映射是否一期就需要，还是等首个多租户客户出现。
+
+---
+
+## 8. 实现方案：MES 完工入库回写（M7-A，2026-12-15）
+
+> 前置结论：**ERP 侧已就绪，无需改动**。`yichen-erp` V16 已提供
+> `POST /api/v1/open/v1/inventory/inbound`（scope `inventory:write`，请求体 `idempotencyKey` 幂等，
+> HMAC-SHA256 签名链），本次只在 MES 侧补「签名客户端 + Outbox 投递器」。
+
+### 8.1 链路
+
+```
+工单完工(complete) ─┬─ 状态机校验 + producedQty 汇总（同一本地事务）
+                    └─ sys_outbox 写入 WO_COMPLETED（NEW）
+                                  │
+         OutboxDispatcher（每 5s 轮询 NEW / FAILED，单批 50 条）
+                                  │  tenant_id → TenantContext
+                                  ▼
+                    ErpOpenApiClient（HMAC 签名，RestClient）
+                                  │
+             ERP: OpenApiSignatureFilter → OpenApiWriteService
+                                  │
+                   inv_stock 增加 + inv_transaction(MES_IN) + 幂等记录
+                                  ▼
+                    SENT（记录 sent_at）/ FAILED（retry_count+1, last_error）
+```
+
+### 8.2 报文字段映射（WO_COMPLETED → StockWriteRequest）
+
+| Outbox payload | 来源字段 | ERP 字段 | 说明 |
+|---|---|---|---|
+| `docNo` | `wo_order.doc_no` | `externalNo` | 写入库存流水 `biz_no` 便于反查 |
+| `productMaterialId` | `wo_order.product_material_id` | `materialId` | 一期引用 ERP 物料 ID（本地缓存口径） |
+| `producedQty` | `wo_order.produced_qty` | `quantity` | 末工序合格数汇总；≤0 时跳过并标记 SENT |
+| — | 配置 `yichen.mes.erp.default-warehouse-id` | `warehouseId` | MES 无仓库概念，先单仓映射 |
+| — | 配置 `yichen.mes.erp.default-inbound-price` | `price` | 可空；空则 ERP 记 0 成本，BOM 落地后再回传实际成本 |
+
+幂等键：`WO:<docNo>:FIN`（符合 ERP `^[A-Za-z0-9_.:-]{4,128}$`）。
+同一工单重复完工/重投递不会重复入库；内容变化（如数量被改）会命中 ERP `40001` 幂等冲突，**不重试**、直接置 `DEAD` 并记 `last_error`。
+
+### 8.3 投递语义
+
+- 只投 `WO_COMPLETED`；其他 topic 保持 `NEW` 不动（留给后续消费者）。
+- 成功（HTTP 200 且 `code=0`，含幂等命中 `idempotent=true`）→ `SENT` + `sent_at`。
+- 失败 → `retry_count+1`、`status=FAILED`、`last_error` 截断 500 字；超过 5 次置 `DEAD`（不再自动重试）。
+- 幂等冲突 `40001` / 参数错误 `10001` 属**不可恢复错误**，首次即 `DEAD`，避免无意义重试。
+- 轮询任务用 `AtomicBoolean` 防重叠；异常只记日志，不影响主业务。
+
+### 8.4 配置项（`yichen.mes.erp.*`）
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `false` | 未配置凭据时保持关闭，MES 独立运行不受影响 |
+| `base-url` | `http://127.0.0.1:18080` | 只填 scheme+host+port，不含 `/api/v1` |
+| `app-key` / `app-secret` | 空 | 只走环境变量 `YICHEN_MES_ERP_APP_KEY/SECRET`，不入库不入仓 |
+| `default-warehouse-id` | 空 | ERP 成品仓 ID；为空时投递直接失败并提示配置 |
+| `default-inbound-price` | 空 | 见 8.2 |
+| `dispatch-interval-ms` | `5000` | 轮询间隔 |
+| `max-retry` | `5` | 超过转 `DEAD` |
+| `timeout-ms` | `5000` | 连接/读取超时 |
+
+### 8.5 表结构变更（V11）
+
+`sys_outbox` 增两列：`last_error VARCHAR(500)`（最近一次失败原因）、`next_retry_at TIMESTAMP`（指数退避的下次可投递时间，避免故障期打爆 ERP）。
+同步更新 `yichen-mes-admin/src/test/resources/schema.sql`。
+
+### 8.6 本期不做
+
+- **领料出库回写**：MES 尚无领料/发料单据，等执行域补「物料消耗」再复用同一投递器；
+- **ERP → MES 生产订单下发**：ERP 侧无生产订单模块，继续 `sourceType=MANUAL`；
+- **主数据拉取**：物料缓存表 `mes_material_cache` 属独立组件，单独一期做。
