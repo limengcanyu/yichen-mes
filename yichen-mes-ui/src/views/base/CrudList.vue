@@ -100,6 +100,7 @@ async function load(page = 1) {
     const data = await props.api.list({ pageNum, pageSize }) as any
     records.value = data.records
     total.value = Number(data.total)
+  } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 
   } finally {
     loading.value = false
   }
@@ -132,6 +133,7 @@ async function save() {
     ElMessage.success('保存成功')
     formVisible.value = false
     await load(pageNum.value)
+  } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 
   } finally {
     saving.value = false
   }

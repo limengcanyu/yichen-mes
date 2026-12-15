@@ -11,7 +11,7 @@
           <el-menu-item v-if="hasPermission('sys:role')" index="/system/roles">角色管理</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="hasPermission('base:manage')" index="base">
-          <template #title><el-icon><Factory /></el-icon><span>基础建模</span></template>
+          <template #title><el-icon><OfficeBuilding /></el-icon><span>基础建模</span></template>
           <el-menu-item v-if="hasPermission('base:factory')" index="/base/factory">厂区管理</el-menu-item>
           <el-menu-item v-if="hasPermission('base:routing')" index="/base/routing">工艺路线</el-menu-item>
         </el-sub-menu>
@@ -52,6 +52,7 @@
 </template>
 
 <script setup lang="ts">
+import { OfficeBuilding } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/store/user'
 

@@ -211,6 +211,7 @@ async function load(page = 1) {
     })
     records.value = data.records
     total.value = Number(data.total)
+  } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 
   } finally {
     loading.value = false
   }
@@ -271,6 +272,7 @@ async function loadTasks() {
       ops.push({ ...t, operationName: op?.name || op?.code || '' })
     }
     tasks.value = ops
+  } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 
   } finally {
     taskLoading.value = false
   }

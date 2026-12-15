@@ -98,6 +98,8 @@ class HttpE2ETest {
                 .andReturn();
         JsonNode created = json(r);
         assertEquals(0, created.get("code").asInt());
+        // 雪花 ID 必须以字符串下发，否则前端 JS 丢精度后按 ID 查改会命中错误记录
+        assertTrue(created.get("data").get("id").isTextual(), "id 应序列化为字符串");
         factoryId = created.get("data").get("id").asLong();
         assertNotNull(factoryId);
 

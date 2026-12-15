@@ -108,6 +108,9 @@ mvn test    # H2 内存库，无需 Docker
 9. **测试共享同一个 H2 内存库**：投递器用例要先清空 `sys_outbox`，否则会捡到其他用例写入的完工事件，`dispatchOnce()` 返回多条导致断言失败；领料用例同理要清 `wo_material_issue(_line)`
 10. **模块依赖方向固定为 trace → execution**：执行域要用批次台账时不能反向依赖，只能声明端口接口（`execution.trace.MaterialConsumePort`）由 trace 实现，否则 cyclic dependency 编译期就挂
 11. **macOS 没有 `setsid`**：后台起服务用 `nohup ... &` 或工具的后台执行；`kill` 优雅停机可能拖很久，端口还在就用 `lsof -t` 拿 PID 后 `kill -9`
+12. **雪花 ID 按值域决定是否转字符串**：`JacksonConfig` 只在 |值| > 2^53-1 时输出字符串，安全范围内仍是数字。**不要图省事全部转字符串**——`IPage.total`、`version` 会变成 `"3"`，Element Plus 的 `:total` 收到 string 直接告警且翻页算错。改这段配置必须同时跑 `HttpE2ETest`（断言 id 是字符串）
+13. **前端 ID 一律用 `el-input`，不能用 `el-input-number`**：数字控件会把 19 位 ID 转成 JS Number，静默截断成 `9007199254740991`，后端报"物料/工单不存在"，现场极难定位。数量、优先级等真数值字段才用数字控件
+14. **页面里的 `try` 必须有 `catch`**：只有 `try/finally` 时后端业务错误会冒成 `unhandledrejection`（控制台 `pageerror: Object`），浏览器回归会判为前端异常。统一写法 `catch { /* 请求拦截器已统一提示 */ }`
 
 ## 7. 当前进度（2026-12-15，M7-B 完成）
 
@@ -124,6 +127,10 @@ mvn test    # H2 内存库，无需 Docker
 - **前端 13 个页面**：登录、主框架、工作台、角色、厂区、工艺路线、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
 **测试**：61 个 `@Test`，12 个测试类——报表计算 12、HTTP 端到端 8、领料发料 8、Outbox 投递 7、报表接口 5、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
+
+**前端质量**：13 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
+
+**真实浏览器回归（M7-B）**：Playwright + 系统 Edge 逐页点，覆盖登录→菜单→新建→三级校验→保存→详情→发料→状态流转→筛选共 23 条断言，全绿。脚本 `/tmp/pw/browser-m7b.cjs`（临时文件，未入库）。
 
 **空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
 

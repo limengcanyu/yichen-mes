@@ -62,7 +62,7 @@
         <el-form-item label="产出数量" required>
           <el-input-number v-model="produceForm.qty" :min="0.0001" :precision="4" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="工单ID"><el-input-number v-model="produceForm.workOrderId" :min="1" /></el-form-item>
+        <el-form-item label="工单ID"><el-input v-model="produceForm.workOrderId"  placeholder="填 ID" /></el-form-item>
         <el-form-item label="投入批次">
           <el-select v-model="produceForm.inputBatchIds" multiple filterable style="width: 100%">
             <el-option v-for="b in allBatches" :key="b.id" :label="b.batchNo" :value="b.id" />
@@ -86,7 +86,7 @@
         <el-form-item label="消耗数量" required>
           <el-input-number v-model="consumeForm.qty" :min="0.0001" :precision="4" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="工单ID"><el-input-number v-model="consumeForm.workOrderId" :min="1" /></el-form-item>
+        <el-form-item label="工单ID"><el-input v-model="consumeForm.workOrderId"  placeholder="填 ID" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="consumeVisible = false">取消</el-button>
@@ -173,6 +173,7 @@ async function load(page = 1) {
     records.value = data.records as Batch[]
     total.value = Number(data.total)
     allBatches.value = records.value.filter(b => b.status === 'AVAILABLE' || b.status === 'LOCKED')
+  } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 
   } finally {
     loading.value = false
   }

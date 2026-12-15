@@ -53,7 +53,7 @@
       <el-table :data="form.lines" border size="small">
         <el-table-column label="物料 ID" width="140">
           <template #default="{ row }">
-            <el-input-number v-model="row.materialId" :min="1" :controls="false" style="width: 100%" placeholder="ERP 物料 ID" />
+            <el-input v-model="row.materialId" style="width: 100%" placeholder="ERP 物料 ID" />
           </template>
         </el-table-column>
         <el-table-column label="物料编码" width="130">
@@ -74,7 +74,7 @@
         <el-table-column label="批次（可空）" min-width="220">
           <template #default="{ row }">
             <el-select v-model="row.batchId" clearable filterable placeholder="不做批次管理可留空"
-              style="width: 100%" @change="(id: number) => onBatchChange(row, id)">
+              style="width: 100%" @change="(id: string) => onBatchChange(row, id)">
               <el-option v-for="b in batchOptions(row)" :key="b.id"
                 :label="`${b.batchNo}（剩 ${b.remainingQty}）`" :value="b.id" />
             </el-select>
@@ -137,7 +137,7 @@ const pageSize = ref(20)
 const loading = ref(false)
 const statusFilter = ref('')
 const keyword = ref('')
-const actingId = ref<number | null>(null)
+const actingId = ref<string | null>(null)
 
 const workOrders = ref<any[]>([])
 const batches = ref<any[]>([])
@@ -160,6 +160,7 @@ async function load(page = pageNum.value) {
     records.value = data.records
     total.value = data.total
     pageNum.value = page
+  } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 
   } finally {
     loading.value = false
   }
@@ -173,7 +174,7 @@ async function loadRefs() {
 }
 
 function newLine() {
-  return { materialId: null, materialCode: '', requiredQty: null, issueQty: null, batchId: null }
+  return { materialId: '', materialCode: '', requiredQty: null, issueQty: null, batchId: null }
 }
 
 function addLine() {
@@ -195,11 +196,11 @@ async function openEdit(row: any) {
   form.workOrderId = data.header.workOrderId
   form.remark = data.header.remark
   form.lines = data.lines.map((l: any) => ({
-    materialId: l.materialId,
+    materialId: l.materialId == null ? '' : String(l.materialId),
     materialCode: l.materialCode,
     requiredQty: l.requiredQty == null ? null : Number(l.requiredQty),
     issueQty: Number(l.issueQty),
-    batchId: l.batchId
+    batchId: l.batchId == null ? null : String(l.batchId)
   }))
   formVisible.value = true
   loadRefs()
@@ -219,8 +220,8 @@ function batchOptions(line: any) {
   return batches.value.filter((b: any) => b.materialCode === line.materialCode)
 }
 
-function onBatchChange(line: any, id: number) {
-  const batch = batches.value.find((b: any) => b.id === id)
+function onBatchChange(line: any, id: string) {
+  const batch = batches.value.find((b: any) => String(b.id) === String(id))
   if (batch) {
     if (!line.materialCode) line.materialCode = batch.materialCode
   }
@@ -235,11 +236,13 @@ async function save() {
       workOrderId: form.workOrderId,
       remark: form.remark,
       lines: form.lines.map((l: any) => ({
-        materialId: l.materialId,
+        // ID 一律按字符串传输：雪花 ID 超出 JS 安全整数，转 Number 会静默丢精度
+        materialId: l.materialId ? String(l.materialId) : null,
         materialCode: l.materialCode || undefined,
         requiredQty: l.requiredQty == null ? null : l.requiredQty,
         issueQty: l.issueQty,
-        batchId: l.batchId || null
+        batchId: l.batchId ? String(l.batchId) : null,
+        operationTaskId: l.operationTaskId ? String(l.operationTaskId) : null
       }))
     }
     if (form.id) {
@@ -250,6 +253,7 @@ async function save() {
     ElMessage.success('已保存草稿')
     formVisible.value = false
     load(1)
+  } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 
   } finally {
     saving.value = false
   }

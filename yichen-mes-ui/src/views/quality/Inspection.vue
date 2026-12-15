@@ -73,13 +73,13 @@
             <el-option v-for="p in plans" :key="p.id" :label="`${p.code} ${p.name}`" :value="p.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="工单ID"><el-input-number v-model="createForm.workOrderId" :min="1" /></el-form-item>
-        <el-form-item label="工序任务ID"><el-input-number v-model="createForm.operationTaskId" :min="1" /></el-form-item>
+        <el-form-item label="工单ID"><el-input v-model="createForm.workOrderId"  placeholder="填 ID" /></el-form-item>
+        <el-form-item label="工序任务ID"><el-input v-model="createForm.operationTaskId"  placeholder="填 ID" /></el-form-item>
         <el-form-item label="受检批次"><el-input v-model="createForm.batchNo" /></el-form-item>
         <el-form-item label="抽样数" required>
           <el-input-number v-model="createForm.sampleQty" :min="0.0001" :precision="4" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="检验员ID"><el-input-number v-model="createForm.inspectorId" :min="1" /></el-form-item>
+        <el-form-item label="检验员ID"><el-input v-model="createForm.inspectorId"  placeholder="填 ID" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
@@ -118,7 +118,7 @@
           </el-select>
         </el-form-item>
         <template v-if="judgeForm.result === 'CONCESSION'">
-          <el-form-item label="审批人ID"><el-input-number v-model="judgeForm.concessionApproverId" :min="1" /></el-form-item>
+          <el-form-item label="审批人ID"><el-input v-model="judgeForm.concessionApproverId"  placeholder="填 ID" /></el-form-item>
           <el-form-item label="让步原因"><el-input v-model="judgeForm.concessionReason" /></el-form-item>
         </template>
       </el-form>
@@ -147,7 +147,7 @@
           <el-input v-model="ncrForm.opinion" type="textarea" />
         </el-form-item>
         <el-form-item v-else-if="ncrDialog === 'reinspect'" label="复检单ID">
-          <el-input-number v-model="ncrForm.inspectionOrderId" :min="1" />
+          <el-input v-model="ncrForm.inspectionOrderId"  placeholder="填 ID" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -210,7 +210,7 @@ async function loadOrders(page = 1) {
     const data: any = await inspectionApi.orders({ pageNum, pageSize })
     orders.value = data.records as Order[]
     orderTotal.value = Number(data.total)
-  } finally { loading.value = false }
+  } catch { /* 请求拦截器已统一提示 */ } finally { loading.value = false }
 }
 
 async function loadNcrs(page = 1) {
