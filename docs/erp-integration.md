@@ -340,3 +340,15 @@ GET /api/v1/openapi/production-orders?status=RELEASED&updatedTimeAfter={ts}&page
 - MES 批次 40 → 28，谱系边类型 `CONSUME`；
 - 重复发料：MES 侧 30025 拦截，批次不再扣减；
 - 重投验证：把 Outbox 置回 `NEW` 重推，ERP 返回 `idempotent=true`、结存仍 88、MR 流水仍 1 条。
+
+## 10. 实现方案：物料主数据拉取（M7-C）
+
+此前 MES 完全没有物料表，领料页让用户手填 19 位 ERP 物料 ID，现场不可用；ERP 侧 `GET /api/v1/open/v1/base/materials`（scope `base:read`）一直无人消费。
+
+**方向**：单向拉取，ERP 是唯一权威，MES 只落只读快照 `md_material`（`erp_material_id` 为业务唯一键），单据仍引用 ERP 物料 ID，不改写主数据。
+
+**同步**：`updatedTimeAfter` 水位增量（首次全量），一页 200 条一个事务，翻页使用固定水位，ERP 逻辑删除的记录本地同步删除；定时 10 分钟 + 手动 `POST /api/v1/base/materials/sync`，失败只记日志不影响主业务。
+
+**联调结果**：定时与手动同步均通过，MES 缓存条数与 ERP 存活物料一致（10 条，13 条已删除被接口过滤）；领料页改为远程搜索下拉，发料后 ERP 流水 `biz_no=MR202612150008`、`quantity=-3` 正常生成。
+
+细节见 `docs/material-cache-design.md` 第 9 章。

@@ -51,6 +51,10 @@ yichen:
       app-secret: ${YICHEN_MES_ERP_APP_SECRET:}
       default-issue-warehouse-id: ${YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID:}
       dispatch-interval-ms: 5000
+      material-sync-enabled: ${YICHEN_MES_ERP_MATERIAL_SYNC_ENABLED:true}
+      material-sync-interval-ms: 600000
+      material-sync-initial-delay-ms: 20000
+      sync-tenant-id: 1
       max-retry: 5
       timeout-ms: 5000
 

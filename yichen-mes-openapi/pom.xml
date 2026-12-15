@@ -22,6 +22,11 @@
         <!-- Outbox 实体与 Mapper 在 execution 模块 -->
         <dependency>
             <groupId>com.yichen</groupId>
+            <artifactId>yichen-mes-base</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.yichen</groupId>
             <artifactId>yichen-mes-execution</artifactId>
         </dependency>
         <dependency>

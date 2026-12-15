@@ -34,6 +34,18 @@ public class ErpIntegrationProperties {
     /** 成品入库成本单价；为空时由 ERP 按 0 成本记账 */
     private BigDecimal defaultInboundPrice;
 
+    /** 是否开启物料主数据同步 */
+    private boolean materialSyncEnabled = true;
+
+    /** 物料同步间隔（毫秒），默认 10 分钟 */
+    private long materialSyncIntervalMs = 600000;
+
+    /** 物料同步首次延迟（毫秒），避免与启动争抢 */
+    private long materialSyncInitialDelayMs = 20000;
+
+    /** 物料缓存归属租户：定时任务线程无租户上下文，同步时显式设置 */
+    private Long syncTenantId = 1L;
+
     /** 轮询间隔（毫秒） */
     private long dispatchIntervalMs = 5000;
 

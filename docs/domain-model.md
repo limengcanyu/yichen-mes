@@ -326,6 +326,24 @@
 
 ---
 
+## Material 物料缓存（M7-C）
+
+ERP `base_material` 的只读快照，**不是聚合根**：MES 侧没有创建/修改入口，只能由同步任务写入。
+
+| 字段 | 说明 |
+|---|---|
+| `erp_material_id` | 唯一业务键，所有 MES 单据引用这个值（不是本地 id） |
+| `code / name / category / unit / spec` | 主数据快照 |
+| `purchase_price / sale_price` | 价格快照 |
+| `erp_updated_time` | 增量水位 |
+| `sync_time` | 上次落库时间 |
+
+不变量：
+
+1. 同一租户下 `erp_material_id` 唯一（部分唯一索引，`deleted = FALSE`）；
+2. ERP 逻辑删除后本地缓存同步删除，历史单据只保留 `material_code` 文本快照，不回填；
+3. 同步失败不阻塞业务：领料页在缓存缺失时提示"先点同步物料"，而不是允许空 ID 提交。
+
 ## 跨聚合不变量
 
 | 规则 | 说明 |

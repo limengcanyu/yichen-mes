@@ -111,6 +111,9 @@ mvn test    # H2 内存库，无需 Docker
 12. **雪花 ID 按值域决定是否转字符串**：`JacksonConfig` 只在 |值| > 2^53-1 时输出字符串，安全范围内仍是数字。**不要图省事全部转字符串**——`IPage.total`、`version` 会变成 `"3"`，Element Plus 的 `:total` 收到 string 直接告警且翻页算错。改这段配置必须同时跑 `HttpE2ETest`（断言 id 是字符串）
 13. **前端 ID 一律用 `el-input`，不能用 `el-input-number`**：数字控件会把 19 位 ID 转成 JS Number，静默截断成 `9007199254740991`，后端报"物料/工单不存在"，现场极难定位。数量、优先级等真数值字段才用数字控件
 14. **页面里的 `try` 必须有 `catch`**：只有 `try/finally` 时后端业务错误会冒成 `unhandledrejection`（控制台 `pageerror: Object`），浏览器回归会判为前端异常。统一写法 `catch { /* 请求拦截器已统一提示 */ }`
+15. **继承 `BaseEntity` 的实体，DDL 必须逐列对齐**：`doc_no`、`status` 这类"看起来用不到"的基类字段如果没有建列，MyBatis-Plus 生成的 SELECT 会直接报 `Column "DOC_NO" not found`。`md_material` 就踩了这个坑（V13 补列 + 测试 schema 同步）
+16. **测试库里清表不要用逻辑删除**：`mapper.delete(wrapper)` 只把 `deleted` 置 true，已删行再次置 true 会撞测试库的唯一索引（生产是 `WHERE deleted=FALSE` 的部分索引，所以只在测试里暴露）。统一用 `JdbcTemplate` 物理 `DELETE`
+17. **PostgreSQL `LIKE` 区分大小写**：`like(Material::getCode, kw)` 生成的 `LIKE '%mes%'` 查不到 `MES-E2E-001`。现场习惯小写搜索，统一用 `LOWER(col) LIKE LOWER(?)`
 
 ## 7. 当前进度（2026-12-15，M7-B 完成）
 
@@ -124,23 +127,24 @@ mvn test    # H2 内存库，无需 Docker
 - **M6 报表看板（V10）**：车间看板（产量/良率/在制/达成率/检验合格率/未关 NCR）、产量趋势、OEE 三率、SPC 单值控制图与 Cp/Cpk、深色大屏
 - **M7-A ERP 完工回写（V11）**：`yichen-mes-openapi` 落地 HMAC 签名客户端 + Outbox 投递器；工单完工自动入库 ERP（`POST /api/v1/open/v1/inventory/inbound`），幂等键 `WO:<单号>:FIN`，失败按指数退避重试、不可恢复错误置 DEAD
 - **M7-B 领料发料出库（V12）**：`wo_material_issue` 头行单据（`MR` 单号、DRAFT→ISSUED/CANCELED）、发料确认同事务扣批次+写谱系+写 Outbox、`MATERIAL_ISSUED` 逐行推 ERP `inventory/outbound`（幂等键 `MR:<单号>:<行号>`）、前端「领料发料」页
+- **M7-C 物料主数据缓存（V13）**：`md_material` 只读快照（`erp_material_id` 业务唯一键）、带签名的 GET 拉 ERP `base/materials`、`updatedTimeAfter` 水位增量 + 分页合并 + 逻辑删除同步、定时 10 分钟与手动 `POST /base/materials/sync`、领料页物料列改远程搜索下拉并自动回填编码
 - **前端 13 个页面**：登录、主框架、工作台、角色、厂区、工艺路线、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
-**测试**：61 个 `@Test`，12 个测试类——报表计算 12、HTTP 端到端 8、领料发料 8、Outbox 投递 7、报表接口 5、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
+**测试**：68 个 `@Test`，13 个测试类——报表计算 12、HTTP 端到端 8、领料发料 8、物料同步 7、Outbox 投递 7、报表接口 5、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
 
 **前端质量**：13 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
-**真实浏览器回归（M7-B）**：Playwright + 系统 Edge 逐页点，覆盖登录→菜单→新建→三级校验→保存→详情→发料→状态流转→筛选共 23 条断言，全绿。脚本 `/tmp/pw/browser-m7b.cjs`（临时文件，未入库）。
+**真实浏览器回归（M7-B + M7-C）**：Playwright + 系统 Edge 逐页点，覆盖登录→菜单→新建→三级校验→物料下拉搜索→自动回填编码→保存→详情→发料→状态流转→筛选共 26 条断言，全绿。脚本 `/tmp/pw/browser-m7b.cjs`（临时文件，未入库）。
 
 **空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
 
 **下一步（按顺序）：**
 1. **退料/冲销**：`REVERSED` 状态已留位，补领料红冲推 ERP 反向入库（`inventory/inbound`）
 2. **Outbox 运维页**：失败事件查询 + 手动重投（目前只能改库重投）
-3. 制造 BOM 与 ERP 物料主数据本地缓存表（落地后领料改 BOM 带出、可校验超领）
+3. 制造 BOM（物料缓存已就绪，BOM 落地后领料按工单 BOM 带出并校验超领）
 4. 设备采集网关（collector）与工位数据自动上报
 
-**验收标准**：`mvn test` 通过（61 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（68 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

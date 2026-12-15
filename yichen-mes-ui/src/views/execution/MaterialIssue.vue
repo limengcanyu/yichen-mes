@@ -8,6 +8,7 @@
       <el-input v-model="keyword" placeholder="单号 / 工单号" clearable style="width: 200px; margin-left: 12px"
         @keyup.enter="load(1)" @clear="load(1)" />
       <el-button style="margin-left: 8px" @click="load(1)">查询</el-button>
+      <el-button style="margin-left: 8px" :loading="syncLoading" @click="syncMaterials">同步物料</el-button>
     </div>
 
     <el-table :data="records" v-loading="loading" border>
@@ -51,16 +52,19 @@
       </el-form>
 
       <el-table :data="form.lines" border size="small">
-        <el-table-column label="物料 ID" width="140">
+        <el-table-column label="物料" min-width="240">
           <template #default="{ row }">
-            <el-input v-model="row.materialId" style="width: 100%" placeholder="ERP 物料 ID" />
+            <el-select v-model="row.materialId" filterable remote clearable :remote-method="searchMaterials"
+              :loading="matLoading" placeholder="搜编码 / 名称" style="width: 100%"
+              no-match-text="没有匹配的物料，先点上方「同步物料」"
+              @change="(id: string) => onMaterialChange(row, id)">
+              <el-option v-for="m in materialOptions" :key="m.erpMaterialId || m.id"
+                :label="`${m.code} ${m.name}${m.spec ? '（' + m.spec + '）' : ''}`"
+                :value="String(m.erpMaterialId || m.id)" />
+            </el-select>
           </template>
         </el-table-column>
-        <el-table-column label="物料编码" width="130">
-          <template #default="{ row }">
-            <el-input v-model="row.materialCode" placeholder="可空" />
-          </template>
-        </el-table-column>
+        <el-table-column prop="materialCode" label="物料编码" width="130" />
         <el-table-column label="需求量" width="120">
           <template #default="{ row }">
             <el-input-number v-model="row.requiredQty" :min="0" :precision="4" :controls="false" style="width: 100%" />
@@ -123,6 +127,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { materialIssueApi } from '@/api/issue'
 import { workOrderApi } from '@/api/execution'
 import { batchApi } from '@/api/trace'
+import { materialApi } from '@/api/material'
 
 const statuses = [
   { value: 'DRAFT', label: '草稿' },
@@ -141,6 +146,9 @@ const actingId = ref<string | null>(null)
 
 const workOrders = ref<any[]>([])
 const batches = ref<any[]>([])
+const materialOptions = ref<any[]>([])
+const matLoading = ref(false)
+const syncLoading = ref(false)
 
 const formVisible = ref(false)
 const saving = ref(false)
@@ -171,6 +179,48 @@ async function loadRefs() {
   workOrders.value = orders.records
   const bs: any = await batchApi.list({ pageNum: 1, pageSize: 200 })
   batches.value = bs.records
+  loadMaterials('')
+}
+
+/** 物料远程搜索：缓存表只读，数据来自 ERP 同步 */
+async function loadMaterials(kw: string) {
+  matLoading.value = true
+  try {
+    const data: any = await materialApi.list({ keyword: kw || undefined, pageNum: 1, pageSize: 50 })
+    materialOptions.value = data.records || []
+  } catch {
+    /* 请求拦截器已统一提示 */
+  } finally {
+    matLoading.value = false
+  }
+}
+
+let materialSearchTimer: any = null
+function searchMaterials(kw: string) {
+  if (materialSearchTimer) clearTimeout(materialSearchTimer)
+  materialSearchTimer = setTimeout(() => loadMaterials(kw), 300)
+}
+
+function onMaterialChange(line: any, id: string) {
+  const hit = materialOptions.value.find((m: any) => String(m.erpMaterialId || m.id) === String(id))
+  line.materialCode = hit ? hit.code : ''
+}
+
+async function syncMaterials() {
+  syncLoading.value = true
+  try {
+    const r: any = await materialApi.sync()
+    if (r && r.skipped) {
+      ElMessage.warning(r.message || 'ERP 未启用，未执行同步')
+    } else {
+      ElMessage.success(`物料同步完成：拉取 ${r.fetched}，新增 ${r.inserted}，更新 ${r.updated}`)
+      loadMaterials('')
+    }
+  } catch {
+    /* 请求拦截器已统一提示 */
+  } finally {
+    syncLoading.value = false
+  }
 }
 
 function newLine() {

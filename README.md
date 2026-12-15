@@ -45,7 +45,7 @@ YICHEN_MES_ADMIN_PASSWORD='Your@Pass123' \
 ### 4. 跑测试（无需 Docker，H2 内存库）
 
 ```bash
-mvn test        # 61 个测试全绿
+mvn test        # 68 个测试全绿
 ```
 
 完整部署说明（环境变量、PDA、生产提示、FAQ）见 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
@@ -56,7 +56,7 @@ mvn test        # 61 个测试全绿
 - [x] Maven 多模块骨架（11 个模块）
 - [x] 通用基础：Result / ErrorCode / BusinessException / BaseEntity
 - [x] 框架底座：JWT、Security、多租户拦截、全局异常、MyBatis-Plus 配置
-- [x] 启动模块：application.yml、Flyway V1~V12、健康检查接口
+- [x] 启动模块：application.yml、Flyway V1~V13、健康检查接口
 - [x] docker-compose（PG 15433 / Redis 16380）、CI
 - [x] 平台底座：用户/角色/权限、JWT 登录、`/auth/me` 权限码
 - [x] 工厂建模：厂区/车间/产线/工位/设备 CRUD
@@ -77,6 +77,7 @@ mvn test        # 61 个测试全绿
       产量趋势、OEE 三率（可用性/性能/质量）、SPC 单值控制图与 Cp/Cpk（Flyway V10）；
       前端深色大屏看板 + OEE/SPC 分析页（ECharts 按需引入）
 - [x] Demo 数据扩展：7 天历史工单 + 停机事件 + 检验实测值序列，看板/OEE/SPC 开箱即有真实曲线
+- [x] **M7-C 物料主数据缓存**：`md_material` 只读快照 + 增量水位同步（ERP `base/materials`）+ 领料页物料远程搜索下拉与「同步物料」入口
 - [x] **M7-B 领料发料出库**：领料单（`MR` 单号，DRAFT→ISSUED）+ 发料确认扣批次写谱系 + `MATERIAL_ISSUED` 逐行推 ERP `inventory/outbound` + 「领料发料」页面
 - [x] **M7-A ERP 完工回写**：HMAC 签名客户端 + Outbox 投递器（指数退避、不可恢复错误置 DEAD），
       工单完工自动入库 ERP（幂等键按工单号，重投不重复入库）；见 `docs/erp-integration.md` 第 8 章

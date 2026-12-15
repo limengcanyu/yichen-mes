@@ -3,6 +3,8 @@ package com.yichen.mes.openapi.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
+import com.yichen.mes.openapi.dto.ErpMaterialDto;
+import com.yichen.mes.openapi.dto.ErpPage;
 import com.yichen.mes.openapi.dto.StockWriteRequest;
 import com.yichen.mes.openapi.dto.StockWriteResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -16,6 +18,14 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -33,6 +43,9 @@ public class ErpOpenApiClient {
 
     /** 领料出库（ERP V16 写接口） */
     static final String OUTBOUND_PATH = "/api/v1/open/v1/inventory/outbound";
+
+    /** 物料主数据（ERP 读接口，scope base:read） */
+    static final String MATERIALS_PATH = "/api/v1/open/v1/base/materials";
 
     private final ErpIntegrationProperties properties;
     private final ObjectMapper objectMapper;
@@ -71,6 +84,83 @@ public class ErpOpenApiClient {
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 响应解析失败：" + e.getMessage(), false);
         }
+    }
+
+    /**
+     * 拉取物料主数据（增量）：updatedAfter 为空表示全量首拉。
+     * ERP 把 Long 序列化成字符串（含 total），这里统一转回数值，避免精度问题。
+     */
+    public ErpPage<ErpMaterialDto> fetchMaterials(long pageNum, long pageSize, LocalDateTime updatedAfter) {
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("pageNum", String.valueOf(pageNum));
+        query.put("pageSize", String.valueOf(pageSize));
+        if (updatedAfter != null) {
+            query.put("updatedTimeAfter", updatedAfter.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME));
+        }
+        JsonNode data = get(MATERIALS_PATH, query);
+        if (data == null || data.isNull()) {
+            return new ErpPage<>();
+        }
+        try {
+            return objectMapper.convertValue(data,
+                    objectMapper.getTypeFactory().constructParametricType(ErpPage.class, ErpMaterialDto.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 物料响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    private JsonNode get(String path, Map<String, String> query) {
+        if (!StringUtils.hasText(properties.getAppKey()) || !StringUtils.hasText(properties.getAppSecret())) {
+            throw new ErpCallException(-1, "未配置 ERP 开放平台凭据（YICHEN_MES_ERP_APP_KEY/SECRET）", false);
+        }
+        String canonicalQuery = canonicalQuery(query);
+        String timestamp = String.valueOf(System.currentTimeMillis());
+        String nonce = UUID.randomUUID().toString().replace("-", "");
+        String signature = ErpSignatures.sign(properties.getAppSecret(), "GET", path, canonicalQuery,
+                timestamp, nonce, new byte[0]);
+        String url = baseUrl() + path + (canonicalQuery.isEmpty() ? "" : "?" + canonicalQuery);
+
+        try {
+            ResponseEntity<String> response = restClient.get()
+                    .uri(URI.create(url))
+                    .header("X-App-Key", properties.getAppKey())
+                    .header("X-Timestamp", timestamp)
+                    .header("X-Nonce", nonce)
+                    .header("X-Signature", signature)
+                    .retrieve()
+                    .toEntity(String.class);
+            return unwrap(response.getBody());
+        } catch (RestClientResponseException e) {
+            JsonNode node = tryParse(e.getResponseBodyAsString());
+            int code = node != null && node.hasNonNull("code") ? node.get("code").asInt() : e.getStatusCode().value();
+            String message = node != null && node.hasNonNull("message")
+                    ? node.get("message").asText()
+                    : e.getStatusText();
+            throw new ErpCallException(code, "ERP 返回错误：" + message,
+                    e.getStatusCode().is5xxServerError() || retryableCode(code));
+        } catch (ResourceAccessException e) {
+            throw new ErpCallException(-1, "无法连接 ERP（" + url + "）：" + e.getMessage(), true);
+        } catch (RestClientException e) {
+            throw new ErpCallException(-1, "调用 ERP 失败：" + e.getMessage(), true);
+        }
+    }
+
+    /** 与 ERP OpenApiSignatureFilter 保持一致：键值分别 UTF-8 编码后按键排序，& 拼接 */
+    private String canonicalQuery(Map<String, String> query) {
+        TreeMap<String, String> sorted = new TreeMap<>(query);
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : sorted.entrySet()) {
+            if (e.getValue() == null) {
+                continue;
+            }
+            if (!sb.isEmpty()) {
+                sb.append('&');
+            }
+            sb.append(URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8))
+                    .append('=')
+                    .append(URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8));
+        }
+        return sb.toString();
     }
 
     private JsonNode post(String path, Object body) {

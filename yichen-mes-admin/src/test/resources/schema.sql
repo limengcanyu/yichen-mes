@@ -259,3 +259,17 @@ CREATE TABLE IF NOT EXISTS wo_material_issue_line (
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
     status VARCHAR(16) DEFAULT 'DRAFT'
 );
+
+-- V13 物料主数据缓存
+CREATE TABLE IF NOT EXISTS md_material (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0,
+    erp_material_id BIGINT NOT NULL, code VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL,
+    category VARCHAR(64), unit VARCHAR(32), spec VARCHAR(255),
+    purchase_price DECIMAL(18,4), sale_price DECIMAL(18,4),
+    erp_updated_time TIMESTAMP, sync_time TIMESTAMP,
+    doc_no VARCHAR(32), status VARCHAR(16), version INT DEFAULT 0,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_md_material_erp_test ON md_material (tenant_id, erp_material_id, deleted);
