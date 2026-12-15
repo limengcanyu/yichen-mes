@@ -20,4 +20,12 @@ public interface MaterialConsumePort {
      */
     String consumeForIssue(Long batchId, Long materialId, BigDecimal qty,
                            Long workOrderId, Long operationTaskId);
+
+    /**
+     * 领料红冲回补批次数量（写 RETURN 谱系边）。实现方负责批次存在、物料匹配校验。
+     *
+     * @return 批次号（回写行上，便于列表展示）
+     */
+    String restoreForIssue(Long batchId, Long materialId, BigDecimal qty,
+                           Long workOrderId, Long operationTaskId, String reason);
 }

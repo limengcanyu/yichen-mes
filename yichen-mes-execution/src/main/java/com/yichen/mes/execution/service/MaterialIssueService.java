@@ -22,4 +22,7 @@ public interface MaterialIssueService extends IService<MaterialIssue> {
     void issue(Long id);
 
     void cancel(Long id);
+
+    /** 红冲（退料）：ISSUED → REVERSED，回补批次、写 RETURN 谱系、推 ERP 反向入库 */
+    void reverse(Long id);
 }

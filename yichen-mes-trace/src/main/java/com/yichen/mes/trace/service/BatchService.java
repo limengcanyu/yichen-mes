@@ -3,6 +3,7 @@ package com.yichen.mes.trace.service;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.yichen.mes.trace.dto.BatchCreateRequest;
 import com.yichen.mes.trace.dto.ConsumeRequest;
+import com.yichen.mes.trace.dto.RestoreRequest;
 import com.yichen.mes.trace.entity.Batch;
 import com.yichen.mes.trace.entity.GenealogyEdge;
 
@@ -27,6 +28,12 @@ public interface BatchService extends IService<Batch> {
 
     /** 投料消耗：扣减 remainingQty、写谱系边。消耗完则 LOCKED → CONSUMED */
     GenealogyEdge consume(ConsumeRequest request);
+
+    /**
+     * 数量回补（领料红冲）：加回 remainingQty 并写 RETURN 谱系边。
+     * CONSUMED 批次回补后回到 AVAILABLE；EXPIRED 只回补数量、状态不变（过期料不可复用）。
+     */
+    GenealogyEdge restore(RestoreRequest request);
 
     /** 产出成品批次：创建 PRODUCT 批次 + 写谱系边（投入批次 → 产出批次） */
     Batch produce(String materialCode, BigDecimal qty, Long workOrderId, List<Long> inputBatchIds);

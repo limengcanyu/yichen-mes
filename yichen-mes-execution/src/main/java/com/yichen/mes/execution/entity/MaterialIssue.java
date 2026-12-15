@@ -9,7 +9,7 @@ import java.time.LocalDateTime;
 
 /**
  * 领料发料单头：挂在工单上，记载一次领料行为。
- * 状态见 States.MATERIAL_ISSUE：DRAFT / ISSUED（终态）/ CANCELED。
+ * 状态见 States.MATERIAL_ISSUE：DRAFT / ISSUED / CANCELED / REVERSED（红冲终态）。
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
@@ -27,4 +27,10 @@ public class MaterialIssue extends BaseEntity {
 
     /** 发料人 */
     private Long issuedBy;
+
+    /** 红冲时间（ISSUED → REVERSED 时写入） */
+    private LocalDateTime reverseTime;
+
+    /** 红冲操作人 */
+    private Long reversedBy;
 }

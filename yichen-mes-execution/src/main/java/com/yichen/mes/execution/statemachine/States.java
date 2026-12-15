@@ -63,14 +63,16 @@ public final class States {
     public static final Map<String, Set<String>> BATCH = Map.of(
             "AVAILABLE", Set.of("LOCKED", "EXPIRED", "CONSUMED"),
             "LOCKED", Set.of("AVAILABLE", "CONSUMED"),
-            "CONSUMED", Set.of(),
+            // 红冲回补：批次数量复原后要能重新投料，否则数量不为 0 却是终态
+            "CONSUMED", Set.of("AVAILABLE"),
             "EXPIRED", Set.of());
 
     /** 领料发料单状态迁移白名单 */
     public static final Map<String, Set<String>> MATERIAL_ISSUE = Map.of(
             "DRAFT", Set.of("ISSUED", "CANCELED"),
-            "ISSUED", Set.of(),
-            "CANCELED", Set.of());
+            "ISSUED", Set.of("REVERSED"),
+            "CANCELED", Set.of(),
+            "REVERSED", Set.of());
 
     /** 异常事件状态迁移白名单 */
     public static final Map<String, Set<String>> EXCEPTION_EVENT = Map.of(

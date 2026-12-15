@@ -105,7 +105,8 @@ mvn test    # H2 内存库，无需 Docker
 6. **测试库同步**：新增 Flyway 迁移后必须同步 `src/test/resources/schema.sql`，否则 H2 测试找不到表
 7. **业务错误码是五位数字，不能和 HTTP 状态码比大小**：`code >= 500` 会把 40001/30001 判成 5xx 可重试，导致幂等冲突/库存不足被反复重投；HTTP 5xx 用 `statusCode.is5xxServerError()` 判断，业务码只认白名单（40002、10005）
 8. **定时任务没有租户上下文**：Outbox 投递器必须先用 `InterceptorIgnoreHelper` 跨租户扫描，再逐条 `TenantContext.setTenantId(event.tenantId)`，最后 `clear()`；否则查不到事件或写错租户
-9. **测试共享同一个 H2 内存库**：投递器用例要先清空 `sys_outbox`，否则会捡到其他用例写入的完工事件，`dispatchOnce()` 返回多条导致断言失败；领料用例同理要清 `wo_material_issue(_line)`
+9. **新增迁移前必须 `ls | sort -V` 看最大版本**：`ls` 的字典序会把 V6 排在 V13 后面，肉眼容易误判；本轮 `V13__material_return.sql` 就和已存在的 `V13__material_cache.sql` 撞号（已改 V14）。Flyway 遇到同版本两个脚本会启动失败
+10. **测试共享同一个 H2 内存库**：投递器用例要先清空 `sys_outbox`，否则会捡到其他用例写入的完工事件，`dispatchOnce()` 返回多条导致断言失败；领料用例同理要清 `wo_material_issue(_line)`
 10. **模块依赖方向固定为 trace → execution**：执行域要用批次台账时不能反向依赖，只能声明端口接口（`execution.trace.MaterialConsumePort`）由 trace 实现，否则 cyclic dependency 编译期就挂
 11. **macOS 没有 `setsid`**：后台起服务用 `nohup ... &` 或工具的后台执行；`kill` 优雅停机可能拖很久，端口还在就用 `lsof -t` 拿 PID 后 `kill -9`
 12. **雪花 ID 按值域决定是否转字符串**：`JacksonConfig` 只在 |值| > 2^53-1 时输出字符串，安全范围内仍是数字。**不要图省事全部转字符串**——`IPage.total`、`version` 会变成 `"3"`，Element Plus 的 `:total` 收到 string 直接告警且翻页算错。改这段配置必须同时跑 `HttpE2ETest`（断言 id 是字符串）
@@ -128,20 +129,23 @@ mvn test    # H2 内存库，无需 Docker
 - **M7-A ERP 完工回写（V11）**：`yichen-mes-openapi` 落地 HMAC 签名客户端 + Outbox 投递器；工单完工自动入库 ERP（`POST /api/v1/open/v1/inventory/inbound`），幂等键 `WO:<单号>:FIN`，失败按指数退避重试、不可恢复错误置 DEAD
 - **M7-B 领料发料出库（V12）**：`wo_material_issue` 头行单据（`MR` 单号、DRAFT→ISSUED/CANCELED）、发料确认同事务扣批次+写谱系+写 Outbox、`MATERIAL_ISSUED` 逐行推 ERP `inventory/outbound`（幂等键 `MR:<单号>:<行号>`）、前端「领料发料」页
 - **M7-C 物料主数据缓存（V13）**：`md_material` 只读快照（`erp_material_id` 业务唯一键）、带签名的 GET 拉 ERP `base/materials`、`updatedTimeAfter` 水位增量 + 分页合并 + 逻辑删除同步、定时 10 分钟与手动 `POST /base/materials/sync`、领料页物料列改远程搜索下拉并自动回填编码
+- **M7-D 领料红冲/退料（V14）**：`wo_material_issue` 增 `reverse_time/reversed_by`，`ISSUED → REVERSED`；红冲同事务回补批次（`CONSUMED → AVAILABLE`，`EXPIRED` 只补数量不改状态）+ 写 `RETURN` 谱系边 + 写 Outbox `MATERIAL_RETURNED`，`MaterialReturnHandler` 逐行推 ERP `inventory/inbound`（幂等键 `MR:<单号>:<行号>:RET`，不传 price）；前端 `ISSUED` 行「红冲」按钮；整单红冲，部分退料留到 BOM 之后
 - **前端 13 个页面**：登录、主框架、工作台、角色、厂区、工艺路线、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
-**测试**：68 个 `@Test`，13 个测试类——报表计算 12、HTTP 端到端 8、领料发料 8、物料同步 7、Outbox 投递 7、报表接口 5、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
+**测试**：72 个 `@Test`，13 个测试类——报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、报表接口 5、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
 
 **前端质量**：13 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
 **真实浏览器回归（M7-B + M7-C）**：Playwright + 系统 Edge 逐页点，覆盖登录→菜单→新建→三级校验→物料下拉搜索→自动回填编码→保存→详情→发料→状态流转→筛选共 26 条断言，全绿。脚本 `/tmp/pw/browser-m7b.cjs`（临时文件，未入库）。
 
+**真机验收（M7-D 红冲）**：ERP 18080 + MES 18081 实跑，发料 5 → ERP 库存 70→65、批次 20→15、`MATERIAL_ISSUED` SENT；红冲 → 单据 REVERSED、批次回 20、`RETURN` 谱系边、`MATERIAL_RETURNED` SENT（`MI20261215-004`）、ERP 65→70 且 `cost_price` 仍 10（未传 price 未稀释成本）；重复红冲 30025。浏览器 13 条断言全绿（脚本 `/tmp/pw/browser-m12.cjs`）。
+
 **空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
 
 **下一步（按顺序）：**
-1. **退料/冲销**：`REVERSED` 状态已留位，补领料红冲推 ERP 反向入库（`inventory/inbound`）
-2. **Outbox 运维页**：失败事件查询 + 手动重投（目前只能改库重投）
-3. 制造 BOM（物料缓存已就绪，BOM 落地后领料按工单 BOM 带出并校验超领）
+1. **Outbox 运维页**：失败事件查询 + 手动重投（目前只能改库重投）
+2. 制造 BOM（物料缓存已就绪，BOM 落地后领料按工单 BOM 带出并校验超领）
+3. 部分退料（按行退）：需新单据类型，等 BOM 落地后有"批领批退"的真实需求再做
 4. 设备采集网关（collector）与工位数据自动上报
 
 **验收标准**：`mvn test` 通过（68 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。

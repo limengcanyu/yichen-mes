@@ -55,6 +55,8 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
     private static final String ISSUED = "ISSUED";
     private static final String CANCELED = "CANCELED";
     private static final String TOPIC_MATERIAL_ISSUED = "MATERIAL_ISSUED";
+    private static final String TOPIC_MATERIAL_RETURNED = "MATERIAL_RETURNED";
+    private static final String REVERSED = "REVERSED";
 
     private final MaterialIssueLineMapper lineMapper;
     private final WorkOrderMapper workOrderMapper;
@@ -142,7 +144,7 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         header.setIssuedBy(SecurityUtils.currentUserId());
         updateById(header);
 
-        writeOutbox(header, lines);
+        writeOutbox(header, lines, TOPIC_MATERIAL_ISSUED);
     }
 
     @Override
@@ -155,6 +157,39 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         lineMapper.update(null, Wrappers.<MaterialIssueLine>lambdaUpdate()
                 .eq(MaterialIssueLine::getIssueId, id)
                 .set(MaterialIssueLine::getStatus, CANCELED));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void reverse(Long id) {
+        MaterialIssue header = mustGet(id);
+        if (!ISSUED.equals(header.getStatus())) {
+            throw new BusinessException(ErrorCode.MATERIAL_ISSUE_STATUS_ERROR,
+                    "领料单 " + header.getDocNo() + " 当前状态 " + header.getStatus() + "，只有已发料才能红冲");
+        }
+        List<MaterialIssueLine> lines = lineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
+                .eq(MaterialIssueLine::getIssueId, id).orderByAsc(MaterialIssueLine::getLineNo));
+        if (lines.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "领料单没有明细行，无法红冲");
+        }
+
+        for (MaterialIssueLine line : lines) {
+            if (line.getBatchId() != null) {
+                String batchNo = consumePort.restoreForIssue(line.getBatchId(), line.getMaterialId(),
+                        line.getIssueQty(), header.getWorkOrderId(), line.getOperationTaskId(),
+                        "领料红冲 " + header.getDocNo());
+                line.setBatchNo(batchNo);
+            }
+            line.setStatus(REVERSED);
+            lineMapper.updateById(line);
+        }
+
+        header.setStatus(REVERSED);
+        header.setReverseTime(LocalDateTime.now());
+        header.setReversedBy(SecurityUtils.currentUserId());
+        updateById(header);
+
+        writeOutbox(header, lines, TOPIC_MATERIAL_RETURNED);
     }
 
     // ---------------------------------------------------------------- 内部
@@ -285,7 +320,7 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         }
     }
 
-    private void writeOutbox(MaterialIssue header, List<MaterialIssueLine> lines) {
+    private void writeOutbox(MaterialIssue header, List<MaterialIssueLine> lines, String topic) {
         try {
             // LinkedHashMap：batchNo 可空，Map.of 不接受 null
             Map<String, Object> payload = new LinkedHashMap<>();
@@ -303,7 +338,7 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
             payload.put("lines", linePayloads);
 
             OutboxEvent event = new OutboxEvent();
-            event.setTopic(TOPIC_MATERIAL_ISSUED);
+            event.setTopic(topic);
             event.setPayload(objectMapper.writeValueAsString(payload));
             event.setSendStatus("NEW");
             event.setRetryCount(0);

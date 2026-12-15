@@ -26,6 +26,8 @@ import com.yichen.mes.execution.service.WorkOrderService;
 import com.yichen.mes.framework.config.TenantContext;
 import com.yichen.mes.trace.dto.BatchCreateRequest;
 import com.yichen.mes.trace.entity.Batch;
+import com.yichen.mes.trace.entity.GenealogyEdge;
+import com.yichen.mes.trace.mapper.GenealogyEdgeMapper;
 import com.yichen.mes.trace.service.BatchService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,6 +63,7 @@ class MaterialIssueFlowTest {
     @Autowired private OutboxEventMapper outboxMapper;
     @Autowired private RoutingMapper routingMapper;
     @Autowired private OperationMapper operationMapper;
+    @Autowired private GenealogyEdgeMapper edgeMapper;
     @Autowired private ObjectMapper objectMapper;
 
     @BeforeEach
@@ -222,6 +225,85 @@ class MaterialIssueFlowTest {
 
     // ---------------------------------------------------------------- 辅助
 
+    @Test
+    @DisplayName("红冲：单据与行 REVERSED、批次回补、写 RETURN 谱系与 MATERIAL_RETURNED 事件")
+    void reverseRestoresBatchAndWritesOutbox() throws Exception {
+        WorkOrder order = createWorkOrder("100");
+        Batch batch = createBatch(MATERIAL_A, "50");
+        Long issueId = issueService.create(request(order.getId(),
+                line(MATERIAL_A, "10", "8", batch.getId()))).getHeader().getId();
+        issueService.issue(issueId);
+        assertEquals(0, batchService.getById(batch.getId()).getRemainingQty()
+                .compareTo(new BigDecimal("42")));
+
+        issueService.reverse(issueId);
+
+        MaterialIssueDetail reversed = issueService.detail(issueId);
+        assertEquals("REVERSED", reversed.getHeader().getStatus());
+        assertNotNull(reversed.getHeader().getReverseTime(), "红冲时间应落库");
+        // 红冲人依赖登录态（SecurityUtils），测试线程无认证用户为 null，真机验收覆盖
+        assertEquals("REVERSED", reversed.getLines().get(0).getStatus());
+
+        Batch reloaded = batchService.getById(batch.getId());
+        assertEquals(0, reloaded.getRemainingQty().compareTo(new BigDecimal("50")), "批次数量应复原");
+        assertEquals("AVAILABLE", reloaded.getStatus());
+
+        List<GenealogyEdge> returns = edgeMapper.selectList(new LambdaQueryWrapper<GenealogyEdge>()
+                .eq(GenealogyEdge::getEdgeType, "RETURN").eq(GenealogyEdge::getInputBatchId, batch.getId()));
+        assertEquals(1, returns.size(), "应有一条 RETURN 谱系边");
+        assertEquals(0, returns.get(0).getQty().compareTo(new BigDecimal("8")));
+
+        OutboxEvent event = outboxByTopic("MATERIAL_RETURNED");
+        assertEquals("NEW", event.getSendStatus());
+        JsonNode payload = objectMapper.readTree(event.getPayload());
+        assertEquals(reversed.getHeader().getDocNo(), payload.path("issueDocNo").asText());
+        assertEquals(1, payload.path("lines").size());
+        assertEquals(8, payload.path("lines").get(0).path("quantity").asInt());
+        assertEquals(batch.getBatchNo(), payload.path("lines").get(0).path("batchNo").asText());
+
+        // 红冲后不可再发料
+        assertBiz(() -> issueService.issue(issueId), ErrorCode.MATERIAL_ISSUE_STATUS_ERROR);
+        assertBiz(() -> issueService.reverse(issueId), ErrorCode.MATERIAL_ISSUE_STATUS_ERROR);
+        assertEquals(0, batchService.getById(batch.getId()).getRemainingQty()
+                .compareTo(new BigDecimal("50")), "重复红冲不应二次回补");
+    }
+
+    @Test
+    @DisplayName("红冲已发空批次：CONSUMED 回到 AVAILABLE，数量复原可再投料")
+    void reverseConsumedBatchBackToAvailable() {
+        WorkOrder order = createWorkOrder("100");
+        Batch batch = createBatch(MATERIAL_A, "8");
+        Long issueId = issueService.create(request(order.getId(),
+                line(MATERIAL_A, "10", "8", batch.getId()))).getHeader().getId();
+        issueService.issue(issueId);
+
+        Batch consumed = batchService.getById(batch.getId());
+        assertEquals("CONSUMED", consumed.getStatus());
+        assertEquals(0, consumed.getRemainingQty().compareTo(BigDecimal.ZERO));
+
+        issueService.reverse(issueId);
+
+        Batch restored = batchService.getById(batch.getId());
+        assertEquals("AVAILABLE", restored.getStatus(), "发空的批次红冲后必须回到可用态");
+        assertEquals(0, restored.getRemainingQty().compareTo(new BigDecimal("8")));
+    }
+
+    @Test
+    @DisplayName("草稿红冲被拒，批次与单据均不变")
+    void reverseDraftRejected() {
+        WorkOrder order = createWorkOrder("100");
+        Batch batch = createBatch(MATERIAL_A, "50");
+        Long issueId = issueService.create(request(order.getId(),
+                line(MATERIAL_A, "10", "8", batch.getId()))).getHeader().getId();
+
+        assertBiz(() -> issueService.reverse(issueId), ErrorCode.MATERIAL_ISSUE_STATUS_ERROR);
+
+        assertEquals("DRAFT", issueService.detail(issueId).getHeader().getStatus());
+        assertEquals(0, batchService.getById(batch.getId()).getRemainingQty()
+                .compareTo(new BigDecimal("50")));
+        assertNull(outboxByTopicOrNull("MATERIAL_RETURNED"));
+    }
+
     private BusinessException assertBiz(Runnable action, ErrorCode code) {
         BusinessException ex = assertThrows(BusinessException.class, action::run);
         assertEquals(code.getCode(), ex.getCode(), "错误码不符: " + ex.getCode() + " " + ex.getMessage());
@@ -281,6 +363,19 @@ class MaterialIssueFlowTest {
         List<OutboxEvent> events = outboxMapper.selectList(new LambdaQueryWrapper<>());
         assertEquals(1, events.size(), "应恰好一条 Outbox 事件");
         return events.get(0);
+    }
+
+    private OutboxEvent outboxByTopic(String topic) {
+        OutboxEvent event = outboxByTopicOrNull(topic);
+        assertNotNull(event, "应存在主题 " + topic + " 的 Outbox 事件");
+        return event;
+    }
+
+    private OutboxEvent outboxByTopicOrNull(String topic) {
+        List<OutboxEvent> events = outboxMapper.selectList(new LambdaQueryWrapper<OutboxEvent>()
+                .eq(OutboxEvent::getTopic, topic));
+        assertTrue(events.size() <= 1, "主题 " + topic + " 应至多一条事件");
+        return events.isEmpty() ? null : events.get(0);
     }
 
     private OutboxEvent singleOutboxOrNull() {

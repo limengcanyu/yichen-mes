@@ -324,6 +324,21 @@ GET /api/v1/openapi/production-orders?status=RELEASED&updatedTimeAfter={ts}&page
 - 部分成功：整条事件标 `FAILED` 重试，已成功行被 ERP 幂等拦下，最终一致；
 - 出库不传 `price`，成本按 ERP 移动加权。
 
+### 9.5 红冲（退料）→ ERP 反向入库（M7-D）
+
+设计与规则见 `docs/material-return-design.md`。
+
+```
+领料单 ISSUED --reverse--> 同一事务：回补来料批次(写 RETURN 边) + sys_outbox(MATERIAL_RETURNED)
+                                ↓ 轮询
+                      MaterialReturnHandler 逐行 POST /api/v1/open/v1/inventory/inbound
+```
+
+- 主题 `MATERIAL_RETURNED`，载荷与 `MATERIAL_ISSUED` 同构；
+- 幂等键 `MR:<issueDocNo>:<lineNo>:RET`（与出库键区分，重投不会互相顶掉）；
+- 仓库仍取 `default-issue-warehouse-id`：从哪个仓出就从哪个仓回；
+- **不传 `price`**：MES 不知道 ERP 成本。ERP 侧 `inventory/inbound` 的语义是"未传价格则沿用该物料在该仓库的当前结存成本"，避免按 0 入账稀释移动加权成本。
+
 ### 9.2 模块边界
 
 `execution` 不能依赖 `trace`（trace 已依赖 execution），因此执行域只声明 `MaterialConsumePort`，由 trace 的 `MaterialConsumePortImpl` 实现：校验批次属于该物料（30027）后调用 `BatchService.consume`。

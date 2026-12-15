@@ -53,4 +53,11 @@ public class MaterialIssueController {
         service.cancel(id);
         return Result.ok();
     }
+
+    /** 红冲（退料）：回补批次、写 RETURN 谱系、推 ERP 反向入库 */
+    @PostMapping("/{id}/reverse")
+    public Result<Void> reverse(@PathVariable Long id) {
+        service.reverse(id);
+        return Result.ok();
+    }
 }

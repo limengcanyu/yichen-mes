@@ -7,6 +7,7 @@ import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.statemachine.States;
 import com.yichen.mes.trace.dto.BatchCreateRequest;
 import com.yichen.mes.trace.dto.ConsumeRequest;
+import com.yichen.mes.trace.dto.RestoreRequest;
 import com.yichen.mes.trace.entity.Batch;
 import com.yichen.mes.trace.entity.GenealogyEdge;
 import com.yichen.mes.trace.mapper.BatchMapper;
@@ -109,6 +110,29 @@ public class BatchServiceImpl extends ServiceImpl<BatchMapper, Batch> implements
 
         GenealogyEdge edge = newEdge(request.getBatchId(), null, request.getQty(),
                 request.getWorkOrderId(), request.getOperationTaskId(), "CONSUME");
+        edgeMapper.insert(edge);
+        return edge;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public GenealogyEdge restore(RestoreRequest request) {
+        Batch batch = mustGet(request.getBatchId());
+        if (request.getQty() == null || request.getQty().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "回补数量必须大于 0");
+        }
+        batch.setRemainingQty(batch.getRemainingQty().add(request.getQty()));
+        if ("CONSUMED".equals(batch.getStatus())) {
+            // 发空后又被红冲：数量回来了，状态必须跟着回来，否则批次永远不可再投料
+            States.assertTransition(States.BATCH, "批次", batch.getStatus(), "AVAILABLE");
+            batch.setStatus("AVAILABLE");
+        }
+        // EXPIRED 只回补数量不改状态：账面要一致，但过期料不能被红冲"洗白"复用
+        updateById(batch);
+
+        GenealogyEdge edge = newEdge(request.getBatchId(), null, request.getQty(),
+                request.getWorkOrderId(), request.getOperationTaskId(), "RETURN");
+        edge.setRemark(request.getReason());
         edgeMapper.insert(edge);
         return edge;
     }

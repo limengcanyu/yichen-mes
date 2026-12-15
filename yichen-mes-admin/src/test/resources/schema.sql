@@ -246,6 +246,7 @@ CREATE TABLE IF NOT EXISTS qa_ncr (
 CREATE TABLE IF NOT EXISTS wo_material_issue (
     id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
     work_order_id BIGINT NOT NULL, work_order_doc_no VARCHAR(32), issue_time TIMESTAMP, issued_by BIGINT,
+    reverse_time TIMESTAMP, reversed_by BIGINT,
     created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
     status VARCHAR(16) DEFAULT 'DRAFT'

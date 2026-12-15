@@ -28,6 +28,7 @@
           <el-button v-if="row.status === 'DRAFT'" link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button v-if="row.status === 'DRAFT'" link type="success" :loading="actingId === row.id" @click="act(row, 'issue')">发料</el-button>
           <el-button v-if="row.status === 'DRAFT'" link type="danger" @click="act(row, 'cancel')">取消</el-button>
+          <el-button v-if="row.status === 'ISSUED'" link type="warning" :loading="actingId === row.id" @click="act(row, 'reverse')">红冲</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -132,7 +133,8 @@ import { materialApi } from '@/api/material'
 const statuses = [
   { value: 'DRAFT', label: '草稿' },
   { value: 'ISSUED', label: '已发料' },
-  { value: 'CANCELED', label: '已取消' }
+  { value: 'CANCELED', label: '已取消' },
+  { value: 'REVERSED', label: '已红冲' }
 ]
 
 const records = ref<any[]>([])
@@ -309,15 +311,28 @@ async function save() {
   }
 }
 
-async function act(row: any, action: 'issue' | 'cancel') {
-  const text = action === 'issue'
-    ? `确认发料 ${row.docNo}？将扣减批次并推送到 ERP 出库，确认后不可修改。`
-    : `取消领料单 ${row.docNo}？`
-  await ElMessageBox.confirm(text, action === 'issue' ? '发料确认' : '取消确认', { type: 'warning' })
+const actionText = {
+  issue: '发料确认',
+  cancel: '取消确认',
+  reverse: '红冲确认'
+}
+
+async function act(row: any, action: 'issue' | 'cancel' | 'reverse') {
+  const describe = {
+    issue: `确认发料 ${row.docNo}？将扣减批次并推送到 ERP 出库，确认后不可修改。`,
+    cancel: `取消领料单 ${row.docNo}？`,
+    reverse: `确认红冲 ${row.docNo}？将回补批次并推送 ERP 反向入库，红冲后单据终态不可再发料。`
+  } as Record<string, string>
+  // 取消确认框是 reject，必须吞掉，否则冒成 unhandledrejection（pageerror）
+  try {
+    await ElMessageBox.confirm(describe[action], actionText[action], { type: 'warning' })
+  } catch {
+    return
+  }
   actingId.value = row.id
   try {
     await (materialIssueApi as any)[action](row.id)
-    ElMessage.success(action === 'issue' ? '已发料' : '已取消')
+    ElMessage.success({ issue: '已发料', cancel: '已取消', reverse: '已红冲' }[action])
     load()
   } finally {
     actingId.value = null
@@ -325,7 +340,7 @@ async function act(row: any, action: 'issue' | 'cancel') {
 }
 
 function statusType(status: string) {
-  return ({ DRAFT: 'info', ISSUED: 'success', CANCELED: 'danger' } as any)[status] || 'info'
+  return ({ DRAFT: 'info', ISSUED: 'success', CANCELED: 'danger', REVERSED: 'warning' } as any)[status] || 'info'
 }
 
 function statusLabel(status: string) {

@@ -300,6 +300,42 @@ class OutboxDispatchTest {
         assertEquals("SENT", outboxMapper.selectById(event.getId()).getSendStatus());
     }
 
+    @Test
+    @DisplayName("红冲事件：走入库接口，幂等键带 :RET 后缀，不传 price")
+    void dispatchMaterialReturnedPerLine() throws Exception {
+        OutboxEvent event = insertMaterialReturnEvent("MR202612150003", "WO202612150012");
+
+        int sent = dispatcher.dispatchOnce();
+
+        assertEquals(1, sent);
+        assertEquals(INBOUND_PATH, CAPTURED_PATH.get(), "红冲应调用反向入库接口");
+        assertEquals(2, REQUEST_LOG.size(), "两行应调用两次入库接口");
+        JsonNode first = objectMapper.readTree(REQUEST_LOG.get(0));
+        JsonNode second = objectMapper.readTree(REQUEST_LOG.get(1));
+        assertEquals("MR:MR202612150003:1:RET", first.path("idempotencyKey").asText());
+        assertEquals("MR:MR202612150003:2:RET", second.path("idempotencyKey").asText());
+        assertEquals(9002L, first.path("warehouseId").asLong(), "从哪个仓出就从哪个仓回");
+        assertEquals("MR202612150003", first.path("externalNo").asText());
+        assertEquals(0, first.path("quantity").decimalValue().compareTo(new java.math.BigDecimal("12.5")));
+        assertTrue(first.path("price").isMissingNode() || first.path("price").isNull(),
+                "不传 price，由 ERP 沿用当前结存成本");
+
+        TenantContext.setTenantId(1L);
+        assertEquals("SENT", outboxMapper.selectById(event.getId()).getSendStatus());
+    }
+
+    private OutboxEvent insertMaterialReturnEvent(String issueDocNo, String workOrderDocNo) {
+        OutboxEvent event = new OutboxEvent();
+        event.setTopic("MATERIAL_RETURNED");
+        event.setPayload("{\"issueDocNo\":\"" + issueDocNo + "\",\"workOrderDocNo\":\"" + workOrderDocNo + "\","
+                + "\"lines\":[{\"lineNo\":1,\"materialId\":5001,\"quantity\":12.5,\"batchNo\":\"STEEL-001\"},"
+                + "{\"lineNo\":2,\"materialId\":5002,\"quantity\":3,\"batchNo\":null}]}");
+        event.setSendStatus("NEW");
+        event.setRetryCount(0);
+        outboxMapper.insert(event);
+        return event;
+    }
+
     private OutboxEvent insertMaterialIssueEvent(String issueDocNo, String workOrderDocNo) {
         OutboxEvent event = new OutboxEvent();
         event.setTopic("MATERIAL_ISSUED");

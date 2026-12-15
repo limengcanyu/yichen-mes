@@ -136,8 +136,9 @@ CREATED ─┬─→ SCHEDULED ─┬─→ RELEASED ─┬─→ IN_PROGRESS �
 | `LOCKED` | `AVAILABLE` | 解锁 | 工单取消/异常 |
 | `LOCKED` | `CONSUMED` | 投料/报工消耗 | 消耗数 ≤ 锁定数 |
 | `AVAILABLE` | `EXPIRED` | 过期 | 超过有效期 |
+| `CONSUMED` | `AVAILABLE` | 领料红冲回补 | 回补后数量 > 0；EXPIRED 只回补数量不改状态 |
 
-终态：`CONSUMED`、`EXPIRED`。
+终态：`EXPIRED`；`CONSUMED` 仅能经红冲回到 `AVAILABLE`。
 
 ---
 
@@ -147,9 +148,9 @@ CREATED ─┬─→ SCHEDULED ─┬─→ RELEASED ─┬─→ IN_PROGRESS �
 |---|---|---|---|
 | `DRAFT` | `ISSUED` | 发料确认 | 有明细行；实发 ≤ 需求；同工单同物料累计发放 ≤ 累计需求；绑定批次时批次属该物料且数量充足 |
 | `DRAFT` | `CANCELED` | 取消 | 无 |
-| `ISSUED` | — | 终态 | 已扣批次、已写 Outbox，不可改不可删 |
+| `ISSUED` | `REVERSED` | 红冲（退料） | 有明细行；逐行回补批次 + 写 `RETURN` 谱系边 + 写 `MATERIAL_RETURNED` 事件 |
 
-终态：`ISSUED`、`CANCELED`。发料确认 = 状态迁移 + 逐行扣批次（写谱系边）+ 写 `MATERIAL_ISSUED` 事件，同一本地事务，任一行失败整单回滚。
+终态：`REVERSED`、`CANCELED`。发料确认 = 状态迁移 + 逐行扣批次（写谱系边）+ 写 `MATERIAL_ISSUED` 事件；红冲与之对称：状态迁移 + 逐行回补批次（写 `RETURN` 边）+ 写 `MATERIAL_RETURNED` 事件，均同一本地事务，任一行失败整单回滚。
 
 ---
 
@@ -160,6 +161,7 @@ CREATED ─┬─→ SCHEDULED ─┬─→ RELEASED ─┬─→ IN_PROGRESS �
 | 工序任务 `COMPLETED` | 生成谱系边、更新工单进度 | 本地事务 |
 | 工单 `COMPLETED` | 生成成品批次、触发入库 Outbox 事件 | 本地事务 + Outbox |
 | 领料单 `ISSUED` | 扣减来料批次、写谱系边、触发出库 Outbox 事件 | 本地事务 + Outbox |
+| 领料单 `REVERSED` | 回补来料批次、写 RETURN 谱系边、触发退料入库 Outbox 事件 | 本地事务 + Outbox |
 | 检验单 `CONFIRMED` 且 `FAIL` | 自动创建 NCR | 本地事务 |
 | NCR `CLOSED` 且 `REWORK` | 生成返工工序任务 | 本地事务 |
 | 入库 Outbox 事件 | 回写 ERP 库存 | 最终一致，失败重试 + 告警 |

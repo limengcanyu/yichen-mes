@@ -9,5 +9,6 @@ export const materialIssueApi = {
   create: (data: any) => request.post(base, data),
   update: (id: number, data: any) => request.put(`${base}/${id}`, data),
   issue: (id: number) => request.post(`${base}/${id}/issue`),
-  cancel: (id: number) => request.post(`${base}/${id}/cancel`)
+  cancel: (id: number) => request.post(`${base}/${id}/cancel`),
+  reverse: (id: number) => request.post(`${base}/${id}/reverse`)
 }
