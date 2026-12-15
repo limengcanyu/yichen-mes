@@ -141,12 +141,25 @@ CREATED ─┬─→ SCHEDULED ─┬─→ RELEASED ─┬─→ IN_PROGRESS �
 
 ---
 
+## MaterialIssue 领料发料单
+
+| 当前状态 | 目标状态 | 触发 | 守卫条件 |
+|---|---|---|---|
+| `DRAFT` | `ISSUED` | 发料确认 | 有明细行；实发 ≤ 需求；同工单同物料累计发放 ≤ 累计需求；绑定批次时批次属该物料且数量充足 |
+| `DRAFT` | `CANCELED` | 取消 | 无 |
+| `ISSUED` | — | 终态 | 已扣批次、已写 Outbox，不可改不可删 |
+
+终态：`ISSUED`、`CANCELED`。发料确认 = 状态迁移 + 逐行扣批次（写谱系边）+ 写 `MATERIAL_ISSUED` 事件，同一本地事务，任一行失败整单回滚。
+
+---
+
 ## 跨聚合联动
 
 | 触发事件 | 联动 | 一致性 |
 |---|---|---|
 | 工序任务 `COMPLETED` | 生成谱系边、更新工单进度 | 本地事务 |
 | 工单 `COMPLETED` | 生成成品批次、触发入库 Outbox 事件 | 本地事务 + Outbox |
+| 领料单 `ISSUED` | 扣减来料批次、写谱系边、触发出库 Outbox 事件 | 本地事务 + Outbox |
 | 检验单 `CONFIRMED` 且 `FAIL` | 自动创建 NCR | 本地事务 |
 | NCR `CLOSED` 且 `REWORK` | 生成返工工序任务 | 本地事务 |
 | 入库 Outbox 事件 | 回写 ERP 库存 | 最终一致，失败重试 + 告警 |

@@ -1,6 +1,6 @@
 # 领料发料单设计（M7-B：物料消耗 → ERP 出库回写）
 
-> 状态：设计待评审（尚未开发）
+> 状态：已实现（2026-12-15，V12）；实现与联调记录见 `docs/erp-integration.md` 第 9 章
 > 关联：`docs/erp-integration.md` §8（完工入库已上线）、`docs/state-machine.md`、`docs/domain-model.md`
 > 目标：补齐 MES 执行域缺失的「物料消耗」单据，并把发料结果通过 Outbox 推送到 ERP `inventory/outbound`。
 
@@ -54,7 +54,7 @@
 | material_code | VARCHAR(64) | 冗余，批次号与展示需要 |
 | required_qty | DECIMAL(18,4) | 需求量（手工填，BOM 落地后由 BOM 带出） |
 | issue_qty | DECIMAL(18,4) | 实发量，> 0 |
-| batch_id / batch_no | BIGINT / VARCHAR(64) | 可空；空表示该物料不做批次管理 |
+| batch_id / batch_no | BIGINT / VARCHAR(64) | 可空；batch_no 由发料确认时从批次台账回填，供展示与 ERP 备注 |
 | operation_task_id | BIGINT | 可空，领料归属到具体工序 |
 | status | VARCHAR(16) | 跟随头，冗余便于行级排查 |
 

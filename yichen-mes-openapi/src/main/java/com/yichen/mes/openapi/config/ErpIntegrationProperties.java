@@ -28,6 +28,9 @@ public class ErpIntegrationProperties {
     /** 成品入库仓库 ID（ERP 仓库主键）；为空时投递直接失败 */
     private Long defaultWarehouseId;
 
+    /** 原料出库仓库 ID（领料发料用）；为空时领料投递直接失败 */
+    private Long defaultIssueWarehouseId;
+
     /** 成品入库成本单价；为空时由 ERP 按 0 成本记账 */
     private BigDecimal defaultInboundPrice;
 

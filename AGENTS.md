@@ -105,9 +105,11 @@ mvn test    # H2 内存库，无需 Docker
 6. **测试库同步**：新增 Flyway 迁移后必须同步 `src/test/resources/schema.sql`，否则 H2 测试找不到表
 7. **业务错误码是五位数字，不能和 HTTP 状态码比大小**：`code >= 500` 会把 40001/30001 判成 5xx 可重试，导致幂等冲突/库存不足被反复重投；HTTP 5xx 用 `statusCode.is5xxServerError()` 判断，业务码只认白名单（40002、10005）
 8. **定时任务没有租户上下文**：Outbox 投递器必须先用 `InterceptorIgnoreHelper` 跨租户扫描，再逐条 `TenantContext.setTenantId(event.tenantId)`，最后 `clear()`；否则查不到事件或写错租户
-9. **测试共享同一个 H2 内存库**：投递器用例要先清空 `sys_outbox`，否则会捡到其他用例写入的完工事件，`dispatchOnce()` 返回多条导致断言失败
+9. **测试共享同一个 H2 内存库**：投递器用例要先清空 `sys_outbox`，否则会捡到其他用例写入的完工事件，`dispatchOnce()` 返回多条导致断言失败；领料用例同理要清 `wo_material_issue(_line)`
+10. **模块依赖方向固定为 trace → execution**：执行域要用批次台账时不能反向依赖，只能声明端口接口（`execution.trace.MaterialConsumePort`）由 trace 实现，否则 cyclic dependency 编译期就挂
+11. **macOS 没有 `setsid`**：后台起服务用 `nohup ... &` 或工具的后台执行；`kill` 优雅停机可能拖很久，端口还在就用 `lsof -t` 拿 PID 后 `kill -9`
 
-## 7. 当前进度（2026-12-15，M6 完成）
+## 7. 当前进度（2026-12-15，M7-B 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -118,18 +120,20 @@ mvn test    # H2 内存库，无需 Docker
 - **M5 MVP（V9）**：Demo 播种器（走真实 Service、幂等、开关控制）、PDA 工位端（扫码追溯 + 待办 + 报工）、工作台真实统计、部署文档
 - **M6 报表看板（V10）**：车间看板（产量/良率/在制/达成率/检验合格率/未关 NCR）、产量趋势、OEE 三率、SPC 单值控制图与 Cp/Cpk、深色大屏
 - **M7-A ERP 完工回写（V11）**：`yichen-mes-openapi` 落地 HMAC 签名客户端 + Outbox 投递器；工单完工自动入库 ERP（`POST /api/v1/open/v1/inventory/inbound`），幂等键 `WO:<单号>:FIN`，失败按指数退避重试、不可恢复错误置 DEAD
-- **前端 12 个页面**：登录、主框架、工作台、角色、厂区、工艺路线、工单、批次追溯、检验、PDA、看板、分析
+- **M7-B 领料发料出库（V12）**：`wo_material_issue` 头行单据（`MR` 单号、DRAFT→ISSUED/CANCELED）、发料确认同事务扣批次+写谱系+写 Outbox、`MATERIAL_ISSUED` 逐行推 ERP `inventory/outbound`（幂等键 `MR:<单号>:<行号>`）、前端「领料发料」页
+- **前端 13 个页面**：登录、主框架、工作台、角色、厂区、工艺路线、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
-**测试**：51 个 `@Test`，11 个测试类——报表计算 12、HTTP 端到端 8、报表接口 5、Outbox 投递 5、签名 3、质量流程 4、Demo 4、M1 集成 2、工单流程 3、追溯流程 3、冒烟 2。
+**测试**：61 个 `@Test`，12 个测试类——报表计算 12、HTTP 端到端 8、领料发料 8、Outbox 投递 7、报表接口 5、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
 
-**空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库回写，领料出库待 MES 补发料单据。
+**空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
 
 **下一步（按顺序）：**
-1. **M7-B 领料出库回写**：执行域补「物料消耗/发料」单据，复用同一投递器推 ERP `inventory/outbound`（设计见 `docs/material-issue-design.md`，待评审）
-2. 设备采集网关（collector）与工位数据自动上报
-3. 制造 BOM 与 ERP 物料主数据本地缓存表
+1. **退料/冲销**：`REVERSED` 状态已留位，补领料红冲推 ERP 反向入库（`inventory/inbound`）
+2. **Outbox 运维页**：失败事件查询 + 手动重投（目前只能改库重投）
+3. 制造 BOM 与 ERP 物料主数据本地缓存表（落地后领料改 BOM 带出、可校验超领）
+4. 设备采集网关（collector）与工位数据自动上报
 
-**验收标准**：`mvn test` 通过（55 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（61 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

@@ -1,0 +1,23 @@
+package com.yichen.mes.execution.trace;
+
+import java.math.BigDecimal;
+
+/**
+ * 批次消耗端口：执行域只声明契约，实现放在追溯模块（trace 依赖 execution，反向不可依赖）。
+ * 实现方负责：批次存在、批次与物料匹配（否则 30027）、数量不变量（30014）、写谱系边。
+ */
+public interface MaterialConsumePort {
+
+    /**
+     * 领料发料扣减批次。
+     *
+     * @param batchId          批次 ID
+     * @param materialId       领料行物料 ID，用于校验批次归属
+     * @param qty              扣减数量
+     * @param workOrderId      关联工单
+     * @param operationTaskId  关联工序任务，可空
+     * @return 批次号（用于回写载荷与展示）
+     */
+    String consumeForIssue(Long batchId, Long materialId, BigDecimal qty,
+                           Long workOrderId, Long operationTaskId);
+}

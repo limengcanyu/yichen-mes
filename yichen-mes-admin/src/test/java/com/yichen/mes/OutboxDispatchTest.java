@@ -29,8 +29,12 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -48,6 +52,8 @@ class OutboxDispatchTest {
 
     private static final String SECRET = "mes-test-secret-0123456789abcdef";
     private static final String INBOUND_PATH = "/api/v1/open/v1/inventory/inbound";
+    private static final String OUTBOUND_PATH = "/api/v1/open/v1/inventory/outbound";
+    private static final String ERROR_BODY = "{\"code\":500,\"message\":\"ERP 暂时不可用\"}";
 
     private static final HttpServer STUB;
     private static final int PORT;
@@ -56,6 +62,10 @@ class OutboxDispatchTest {
     private static final AtomicReference<String> CAPTURED_PATH = new AtomicReference<>();
     private static final AtomicReference<byte[]> CAPTURED_BODY = new AtomicReference<>();
     private static final Map<String, String> CAPTURED_HEADERS = new ConcurrentHashMap<>();
+    private static final List<String> REQUEST_LOG = Collections.synchronizedList(new ArrayList<>());
+    private static final AtomicInteger CALLS = new AtomicInteger();
+    /** 第 N 次调用强制返回 500（0 表示不注入故障） */
+    private static final AtomicInteger FAIL_ON_CALL = new AtomicInteger();
 
     static {
         try {
@@ -75,9 +85,17 @@ class OutboxDispatchTest {
         try (InputStream in = exchange.getRequestBody()) {
             CAPTURED_BODY.set(in.readAllBytes());
         }
-        byte[] out = STUB_BODY.get().getBytes(StandardCharsets.UTF_8);
+        String body = STUB_BODY.get();
+        int status = STUB_STATUS.get();
+        int call = CALLS.incrementAndGet();
+        if (FAIL_ON_CALL.get() > 0 && call == FAIL_ON_CALL.get()) {
+            status = 500;
+            body = ERROR_BODY;
+        }
+        REQUEST_LOG.add(new String(CAPTURED_BODY.get(), StandardCharsets.UTF_8));
+        byte[] out = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json;charset=UTF-8");
-        exchange.sendResponseHeaders(STUB_STATUS.get(), out.length);
+        exchange.sendResponseHeaders(status, out.length);
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(out);
         }
@@ -90,6 +108,7 @@ class OutboxDispatchTest {
         registry.add("yichen.mes.erp.app-key", () -> "mes-test-app");
         registry.add("yichen.mes.erp.app-secret", () -> SECRET);
         registry.add("yichen.mes.erp.default-warehouse-id", () -> 9001L);
+        registry.add("yichen.mes.erp.default-issue-warehouse-id", () -> 9002L);
         registry.add("yichen.mes.erp.default-inbound-price", () -> "12.5");
         registry.add("yichen.mes.erp.max-retry", () -> 5);
         registry.add("yichen.mes.erp.retry-backoff-ms", () -> 60000L);
@@ -119,6 +138,9 @@ class OutboxDispatchTest {
         CAPTURED_PATH.set(null);
         CAPTURED_BODY.set(null);
         CAPTURED_HEADERS.clear();
+        REQUEST_LOG.clear();
+        CALLS.set(0);
+        FAIL_ON_CALL.set(0);
     }
 
     @AfterAll
@@ -228,6 +250,66 @@ class OutboxDispatchTest {
         OutboxEvent reloaded = outboxMapper.selectById(event.getId());
         assertEquals("SENT", reloaded.getSendStatus());
         assertTrue(reloaded.getLastError().contains("数量为 0"));
+    }
+
+    @Test
+    @DisplayName("领料事件：按行推送出库，幂等键带行号，仓库用原料仓")
+    void dispatchMaterialIssuedPerLine() throws Exception {
+        OutboxEvent event = insertMaterialIssueEvent("MR202612150001", "WO202612150010");
+
+        int sent = dispatcher.dispatchOnce();
+
+        assertEquals(1, sent);
+        assertEquals(OUTBOUND_PATH, CAPTURED_PATH.get());
+        assertEquals(2, REQUEST_LOG.size(), "两行应调用两次出库接口");
+        JsonNode first = objectMapper.readTree(REQUEST_LOG.get(0));
+        JsonNode second = objectMapper.readTree(REQUEST_LOG.get(1));
+        assertEquals("MR:MR202612150001:1", first.path("idempotencyKey").asText());
+        assertEquals("MR:MR202612150001:2", second.path("idempotencyKey").asText());
+        assertEquals(9002L, first.path("warehouseId").asLong());
+        assertEquals("MR202612150001", first.path("externalNo").asText());
+        assertEquals(0, first.path("quantity").decimalValue().compareTo(new java.math.BigDecimal("12.5")));
+        assertTrue(first.path("remark").asText().contains("STEEL-001"), "批次号应进备注");
+
+        TenantContext.setTenantId(1L);
+        OutboxEvent reloaded = outboxMapper.selectById(event.getId());
+        assertEquals("SENT", reloaded.getSendStatus());
+        assertEquals(2, REQUEST_LOG.size(), "成功后不应再重发");
+    }
+
+    @Test
+    @DisplayName("领料事件部分成功：整条 FAILED 重试，重试后全部成功置 SENT")
+    void dispatchMaterialIssuedPartialFailure() {
+        FAIL_ON_CALL.set(2);
+        OutboxEvent event = insertMaterialIssueEvent("MR202612150002", "WO202612150011");
+
+        assertEquals(0, dispatcher.dispatchOnce());
+        TenantContext.setTenantId(1L);
+        OutboxEvent failed = outboxMapper.selectById(event.getId());
+        assertEquals("FAILED", failed.getSendStatus());
+        assertEquals(1, failed.getRetryCount().intValue());
+        assertNotNull(failed.getNextRetryAt());
+
+        // 清空退避时间模拟到点，下一轮应整条重发（已成功行由 ERP 幂等拦住）
+        outboxMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<OutboxEvent>()
+                .eq(OutboxEvent::getId, event.getId())
+                .set(OutboxEvent::getNextRetryAt, null));
+
+        assertEquals(1, dispatcher.dispatchOnce());
+        TenantContext.setTenantId(1L);
+        assertEquals("SENT", outboxMapper.selectById(event.getId()).getSendStatus());
+    }
+
+    private OutboxEvent insertMaterialIssueEvent(String issueDocNo, String workOrderDocNo) {
+        OutboxEvent event = new OutboxEvent();
+        event.setTopic("MATERIAL_ISSUED");
+        event.setPayload("{\"issueDocNo\":\"" + issueDocNo + "\",\"workOrderDocNo\":\"" + workOrderDocNo + "\","
+                + "\"lines\":[{\"lineNo\":1,\"materialId\":5001,\"quantity\":12.5,\"batchNo\":\"STEEL-001\"},"
+                + "{\"lineNo\":2,\"materialId\":5002,\"quantity\":3,\"batchNo\":null}]}");
+        event.setSendStatus("NEW");
+        event.setRetryCount(0);
+        outboxMapper.insert(event);
+        return event;
     }
 
     private OutboxEvent insertEvent(String topic, String docNo, String producedQty) {

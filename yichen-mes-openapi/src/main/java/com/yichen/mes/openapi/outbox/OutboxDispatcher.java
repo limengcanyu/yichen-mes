@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class OutboxDispatcher {
 
     public static final String TOPIC_WO_COMPLETED = "WO_COMPLETED";
+    public static final String TOPIC_MATERIAL_ISSUED = "MATERIAL_ISSUED";
     public static final String STATUS_NEW = "NEW";
     public static final String STATUS_SENT = "SENT";
     public static final String STATUS_FAILED = "FAILED";
@@ -44,6 +45,7 @@ public class OutboxDispatcher {
 
     private final OutboxEventMapper outboxMapper;
     private final WorkOrderCompletedHandler workOrderCompletedHandler;
+    private final MaterialIssueHandler materialIssueHandler;
     private final ErpIntegrationProperties properties;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -104,12 +106,15 @@ public class OutboxDispatcher {
             return 0;
         }
         // 其它主题留给后续消费者，避免被误标 SENT
-        if (!TOPIC_WO_COMPLETED.equals(event.getTopic())) {
+        if (!TOPIC_WO_COMPLETED.equals(event.getTopic())
+                && !TOPIC_MATERIAL_ISSUED.equals(event.getTopic())) {
             return 0;
         }
         TenantContext.setTenantId(event.getTenantId() == null ? 0L : event.getTenantId());
         try {
-            String note = workOrderCompletedHandler.handle(event);
+            String note = TOPIC_MATERIAL_ISSUED.equals(event.getTopic())
+                    ? materialIssueHandler.handle(event)
+                    : workOrderCompletedHandler.handle(event);
             markSent(event, note);
             return 1;
         } catch (ErpCallException e) {

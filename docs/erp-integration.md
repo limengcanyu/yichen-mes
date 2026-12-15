@@ -300,6 +300,43 @@ GET /api/v1/openapi/production-orders?status=RELEASED&updatedTimeAfter={ts}&page
 
 ### 8.6 本期不做
 
-- **领料出库回写**：MES 尚无领料/发料单据；设计与字段映射见 `docs/material-issue-design.md`（M7-B，待评审），实现后复用同一投递器推 `inventory/outbound`；
+- ~~领料出库回写~~：已实现（M7-B），见第 9 章；
 - **ERP → MES 生产订单下发**：ERP 侧无生产订单模块，继续 `sourceType=MANUAL`；
 - **主数据拉取**：物料缓存表 `mes_material_cache` 属独立组件，单独一期做。
+
+---
+
+## 9. 实现方案：MES 领料发料 → ERP 出库（M7-B）
+
+设计与业务规则见 `docs/material-issue-design.md`，本节只记实现与运行口径。
+
+### 9.1 链路
+
+```
+领料单 DRAFT --issue--> 同一事务：扣来料批次(写谱系边) + sys_outbox(MATERIAL_ISSUED)
+                              ↓ 轮询
+                     MaterialIssueHandler 逐行 POST /api/v1/open/v1/inventory/outbound
+```
+
+- 主题 `MATERIAL_ISSUED`，载荷 `{issueDocNo, workOrderDocNo, lines:[{lineNo, materialId, quantity, batchNo}]}`；
+- 一行一次调用：幂等键 `MR:<issueDocNo>:<lineNo>`，`externalNo` = 领料单号，备注带工单号与批次号；
+- 仓库取 `default-issue-warehouse-id`（原料仓），与成品仓 `default-warehouse-id` 分开；
+- 部分成功：整条事件标 `FAILED` 重试，已成功行被 ERP 幂等拦下，最终一致；
+- 出库不传 `price`，成本按 ERP 移动加权。
+
+### 9.2 模块边界
+
+`execution` 不能依赖 `trace`（trace 已依赖 execution），因此执行域只声明 `MaterialConsumePort`，由 trace 的 `MaterialConsumePortImpl` 实现：校验批次属于该物料（30027）后调用 `BatchService.consume`。
+
+### 9.3 配置新增
+
+| 配置 | 环境变量 | 说明 |
+|---|---|---|
+| `default-issue-warehouse-id` | `YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID` | 原料仓 ID；为空时领料投递直接失败 |
+
+### 9.4 联调证据（2026-12-15）
+
+- ERP 原料仓 `WH-MES-RAW` 播种 100 → MES 发料 12 → ERP 结存 88，流水 `biz_type=MES_ISSUE`、`biz_no=MR202612150001`、`quantity=-12`；
+- MES 批次 40 → 28，谱系边类型 `CONSUME`；
+- 重复发料：MES 侧 30025 拦截，批次不再扣减；
+- 重投验证：把 Outbox 置回 `NEW` 重推，ERP 返回 `idempotent=true`、结存仍 88、MR 流水仍 1 条。

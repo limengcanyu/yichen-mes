@@ -1,0 +1,306 @@
+<template>
+  <el-card>
+    <div class="toolbar">
+      <el-button type="primary" @click="openCreate">新建领料单</el-button>
+      <el-select v-model="statusFilter" placeholder="状态筛选" clearable style="width: 150px; margin-left: 12px" @change="load(1)">
+        <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
+      </el-select>
+      <el-input v-model="keyword" placeholder="单号 / 工单号" clearable style="width: 200px; margin-left: 12px"
+        @keyup.enter="load(1)" @clear="load(1)" />
+      <el-button style="margin-left: 8px" @click="load(1)">查询</el-button>
+    </div>
+
+    <el-table :data="records" v-loading="loading" border>
+      <el-table-column prop="docNo" label="领料单号" min-width="170" />
+      <el-table-column prop="workOrderDocNo" label="工单号" min-width="170" />
+      <el-table-column prop="status" label="状态" width="110">
+        <template #default="{ row }">
+          <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="issueTime" label="发料时间" min-width="170" />
+      <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
+      <el-table-column prop="createdTime" label="创建时间" min-width="170" />
+      <el-table-column label="操作" width="250" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+          <el-button v-if="row.status === 'DRAFT'" link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button v-if="row.status === 'DRAFT'" link type="success" :loading="actingId === row.id" @click="act(row, 'issue')">发料</el-button>
+          <el-button v-if="row.status === 'DRAFT'" link type="danger" @click="act(row, 'cancel')">取消</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <el-pagination class="pager" layout="total, prev, pager, next" :total="total" :page-size="pageSize"
+      :current-page="pageNum" @current-change="load" />
+
+    <!-- 新建 / 编辑 -->
+    <el-drawer v-model="formVisible" :title="form.id ? '编辑领料单' : '新建领料单'" size="70%">
+      <el-form :model="form" label-width="100px">
+        <el-form-item label="工单" required>
+          <el-select v-model="form.workOrderId" filterable placeholder="请选择工单" style="width: 320px"
+            :disabled="!!form.id" @change="onOrderChange">
+            <el-option v-for="o in workOrders" :key="o.id"
+              :label="`${o.docNo}（计划 ${o.planQty}，${o.status}）`" :value="o.id" />
+          </el-select>
+          <span class="unit-tip">发料确认后不可修改，整单推送到 ERP 原料仓出库</span>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="form.remark" placeholder="可空" style="width: 480px" />
+        </el-form-item>
+      </el-form>
+
+      <el-table :data="form.lines" border size="small">
+        <el-table-column label="物料 ID" width="140">
+          <template #default="{ row }">
+            <el-input-number v-model="row.materialId" :min="1" :controls="false" style="width: 100%" placeholder="ERP 物料 ID" />
+          </template>
+        </el-table-column>
+        <el-table-column label="物料编码" width="130">
+          <template #default="{ row }">
+            <el-input v-model="row.materialCode" placeholder="可空" />
+          </template>
+        </el-table-column>
+        <el-table-column label="需求量" width="120">
+          <template #default="{ row }">
+            <el-input-number v-model="row.requiredQty" :min="0" :precision="4" :controls="false" style="width: 100%" />
+          </template>
+        </el-table-column>
+        <el-table-column label="实发量" width="120">
+          <template #default="{ row }">
+            <el-input-number v-model="row.issueQty" :min="0.0001" :precision="4" :controls="false" style="width: 100%" />
+          </template>
+        </el-table-column>
+        <el-table-column label="批次（可空）" min-width="220">
+          <template #default="{ row }">
+            <el-select v-model="row.batchId" clearable filterable placeholder="不做批次管理可留空"
+              style="width: 100%" @change="(id: number) => onBatchChange(row, id)">
+              <el-option v-for="b in batchOptions(row)" :key="b.id"
+                :label="`${b.batchNo}（剩 ${b.remainingQty}）`" :value="b.id" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="" width="60">
+          <template #default="{ $index }">
+            <el-button link type="danger" @click="form.lines.splice($index, 1)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-button class="add-line" plain @click="addLine">+ 添加明细行</el-button>
+
+      <template #footer>
+        <el-button @click="formVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="save">保存草稿</el-button>
+      </template>
+    </el-drawer>
+
+    <!-- 详情 -->
+    <el-drawer v-model="detailVisible" :title="`领料单 - ${detail?.header?.docNo || ''}`" size="60%">
+      <el-descriptions :column="2" border v-if="detail">
+        <el-descriptions-item label="状态">
+          <el-tag :type="statusType(detail.header.status)" size="small">{{ statusLabel(detail.header.status) }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="工单号">{{ detail.header.workOrderDocNo }}</el-descriptions-item>
+        <el-descriptions-item label="发料时间">{{ detail.header.issueTime || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="备注">{{ detail.header.remark || '-' }}</el-descriptions-item>
+      </el-descriptions>
+      <el-table :data="detail?.lines || []" border size="small" class="detail-table">
+        <el-table-column prop="lineNo" label="行号" width="70" />
+        <el-table-column prop="materialId" label="物料 ID" width="150" />
+        <el-table-column prop="materialCode" label="物料编码" width="130" />
+        <el-table-column prop="requiredQty" label="需求量" width="110" />
+        <el-table-column prop="issueQty" label="实发量" width="110" />
+        <el-table-column prop="batchNo" label="批次号" min-width="180" />
+        <el-table-column prop="status" label="行状态" width="100" />
+      </el-table>
+    </el-drawer>
+  </el-card>
+</template>
+
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { materialIssueApi } from '@/api/issue'
+import { workOrderApi } from '@/api/execution'
+import { batchApi } from '@/api/trace'
+
+const statuses = [
+  { value: 'DRAFT', label: '草稿' },
+  { value: 'ISSUED', label: '已发料' },
+  { value: 'CANCELED', label: '已取消' }
+]
+
+const records = ref<any[]>([])
+const total = ref(0)
+const pageNum = ref(1)
+const pageSize = ref(20)
+const loading = ref(false)
+const statusFilter = ref('')
+const keyword = ref('')
+const actingId = ref<number | null>(null)
+
+const workOrders = ref<any[]>([])
+const batches = ref<any[]>([])
+
+const formVisible = ref(false)
+const saving = ref(false)
+const form = reactive<any>({ id: null, workOrderId: null, remark: '', lines: [] })
+
+const detailVisible = ref(false)
+const detail = ref<any>(null)
+
+async function load(page = pageNum.value) {
+  loading.value = true
+  try {
+    const data: any = await materialIssueApi.list({
+      pageNum: page, pageSize: pageSize.value,
+      status: statusFilter.value || undefined,
+      keyword: keyword.value || undefined
+    })
+    records.value = data.records
+    total.value = data.total
+    pageNum.value = page
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadRefs() {
+  const orders: any = await workOrderApi.list({ pageNum: 1, pageSize: 200 })
+  workOrders.value = orders.records
+  const bs: any = await batchApi.list({ pageNum: 1, pageSize: 200 })
+  batches.value = bs.records
+}
+
+function newLine() {
+  return { materialId: null, materialCode: '', requiredQty: null, issueQty: null, batchId: null }
+}
+
+function addLine() {
+  form.lines.push(newLine())
+}
+
+function openCreate() {
+  form.id = null
+  form.workOrderId = null
+  form.remark = ''
+  form.lines = [newLine()]
+  formVisible.value = true
+  loadRefs()
+}
+
+async function openEdit(row: any) {
+  const data: any = await materialIssueApi.detail(row.id)
+  form.id = row.id
+  form.workOrderId = data.header.workOrderId
+  form.remark = data.header.remark
+  form.lines = data.lines.map((l: any) => ({
+    materialId: l.materialId,
+    materialCode: l.materialCode,
+    requiredQty: l.requiredQty == null ? null : Number(l.requiredQty),
+    issueQty: Number(l.issueQty),
+    batchId: l.batchId
+  }))
+  formVisible.value = true
+  loadRefs()
+}
+
+async function openDetail(row: any) {
+  detail.value = await materialIssueApi.detail(row.id)
+  detailVisible.value = true
+}
+
+function onOrderChange() {
+  // 工单切换不自动带行（暂无 BOM），仅保留手填
+}
+
+function batchOptions(line: any) {
+  if (!line.materialCode) return batches.value
+  return batches.value.filter((b: any) => b.materialCode === line.materialCode)
+}
+
+function onBatchChange(line: any, id: number) {
+  const batch = batches.value.find((b: any) => b.id === id)
+  if (batch) {
+    if (!line.materialCode) line.materialCode = batch.materialCode
+  }
+}
+
+async function save() {
+  if (!form.workOrderId) return ElMessage.warning('请选择工单')
+  if (!form.lines.length) return ElMessage.warning('至少一行领料明细')
+  saving.value = true
+  try {
+    const payload = {
+      workOrderId: form.workOrderId,
+      remark: form.remark,
+      lines: form.lines.map((l: any) => ({
+        materialId: l.materialId,
+        materialCode: l.materialCode || undefined,
+        requiredQty: l.requiredQty == null ? null : l.requiredQty,
+        issueQty: l.issueQty,
+        batchId: l.batchId || null
+      }))
+    }
+    if (form.id) {
+      await materialIssueApi.update(form.id, payload)
+    } else {
+      await materialIssueApi.create(payload)
+    }
+    ElMessage.success('已保存草稿')
+    formVisible.value = false
+    load(1)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function act(row: any, action: 'issue' | 'cancel') {
+  const text = action === 'issue'
+    ? `确认发料 ${row.docNo}？将扣减批次并推送到 ERP 出库，确认后不可修改。`
+    : `取消领料单 ${row.docNo}？`
+  await ElMessageBox.confirm(text, action === 'issue' ? '发料确认' : '取消确认', { type: 'warning' })
+  actingId.value = row.id
+  try {
+    await (materialIssueApi as any)[action](row.id)
+    ElMessage.success(action === 'issue' ? '已发料' : '已取消')
+    load()
+  } finally {
+    actingId.value = null
+  }
+}
+
+function statusType(status: string) {
+  return ({ DRAFT: 'info', ISSUED: 'success', CANCELED: 'danger' } as any)[status] || 'info'
+}
+
+function statusLabel(status: string) {
+  return statuses.find((s) => s.value === status)?.label || status
+}
+
+onMounted(() => load(1))
+</script>
+
+<style scoped>
+.toolbar {
+  display: flex;
+  align-items: center;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.pager {
+  margin-top: 12px;
+  justify-content: flex-end;
+}
+.unit-tip {
+  margin-left: 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.add-line {
+  margin-top: 12px;
+}
+.detail-table {
+  margin-top: 12px;
+}
+</style>

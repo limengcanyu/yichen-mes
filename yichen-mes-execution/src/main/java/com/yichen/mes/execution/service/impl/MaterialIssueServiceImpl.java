@@ -1,0 +1,332 @@
+package com.yichen.mes.execution.service.impl;
+
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yichen.mes.common.BaseEntity;
+import com.yichen.mes.common.BusinessException;
+import com.yichen.mes.common.ErrorCode;
+import com.yichen.mes.execution.dto.MaterialIssueCreateRequest;
+import com.yichen.mes.execution.dto.MaterialIssueDetail;
+import com.yichen.mes.execution.dto.MaterialIssueLineRequest;
+import com.yichen.mes.execution.entity.MaterialIssue;
+import com.yichen.mes.execution.entity.MaterialIssueLine;
+import com.yichen.mes.execution.entity.OutboxEvent;
+import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.mapper.MaterialIssueLineMapper;
+import com.yichen.mes.execution.mapper.MaterialIssueMapper;
+import com.yichen.mes.execution.mapper.OutboxEventMapper;
+import com.yichen.mes.execution.mapper.WorkOrderMapper;
+import com.yichen.mes.execution.service.MaterialIssueService;
+import com.yichen.mes.execution.trace.MaterialConsumePort;
+import com.yichen.mes.framework.security.SecurityUtils;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 领料发料单服务实现。
+ * 事务约定：发料确认 = 状态迁移 + 扣批次（写谱系边）+ 写 Outbox，全部同一本地事务，任一行失败整单回滚。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, MaterialIssue>
+        implements MaterialIssueService {
+
+    private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
+    private static final String DRAFT = "DRAFT";
+    private static final String ISSUED = "ISSUED";
+    private static final String CANCELED = "CANCELED";
+    private static final String TOPIC_MATERIAL_ISSUED = "MATERIAL_ISSUED";
+
+    private final MaterialIssueLineMapper lineMapper;
+    private final WorkOrderMapper workOrderMapper;
+    private final MaterialConsumePort consumePort;
+    private final OutboxEventMapper outboxMapper;
+    private final ObjectMapper objectMapper;
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public MaterialIssueDetail create(MaterialIssueCreateRequest request) {
+        WorkOrder order = mustWorkOrder(request.getWorkOrderId());
+        List<MaterialIssueLineRequest> lines = validateLines(request.getLines());
+
+        MaterialIssue header = new MaterialIssue();
+        header.setDocNo(nextDocNo());
+        header.setWorkOrderId(order.getId());
+        header.setWorkOrderDocNo(order.getDocNo());
+        header.setStatus(DRAFT);
+        header.setRemark(request.getRemark());
+        save(header);
+
+        saveLines(header, lines);
+        return detail(header.getId());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public MaterialIssueDetail update(Long id, MaterialIssueCreateRequest request) {
+        MaterialIssue header = mustGet(id);
+        assertDraft(header);
+        List<MaterialIssueLineRequest> lines = validateLines(request.getLines());
+
+        header.setRemark(request.getRemark());
+        updateById(header);
+
+        lineMapper.delete(Wrappers.<MaterialIssueLine>lambdaQuery()
+                .eq(MaterialIssueLine::getIssueId, id));
+        saveLines(header, lines);
+        return detail(id);
+    }
+
+    @Override
+    public MaterialIssueDetail detail(Long id) {
+        MaterialIssue header = mustGet(id);
+        List<MaterialIssueLine> lines = lineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
+                .eq(MaterialIssueLine::getIssueId, id).orderByAsc(MaterialIssueLine::getLineNo));
+        return new MaterialIssueDetail(header, lines);
+    }
+
+    @Override
+    public IPage<MaterialIssue> page(long pageNum, long pageSize, String status, String keyword) {
+        return page(new Page<>(pageNum, pageSize), Wrappers.<MaterialIssue>lambdaQuery()
+                .eq(StringUtils.hasText(status), MaterialIssue::getStatus, status)
+                .and(StringUtils.hasText(keyword), w -> w
+                        .like(MaterialIssue::getDocNo, keyword)
+                        .or().like(MaterialIssue::getWorkOrderDocNo, keyword))
+                .orderByDesc(MaterialIssue::getId));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void issue(Long id) {
+        MaterialIssue header = mustGet(id);
+        assertDraft(header);
+        List<MaterialIssueLine> lines = lineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
+                .eq(MaterialIssueLine::getIssueId, id).orderByAsc(MaterialIssueLine::getLineNo));
+        if (lines.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "领料单没有明细行，无法发料");
+        }
+        // 先校验累计需求，再扣批次：失败时不产生任何副作用
+        assertCumulative(header, lines);
+
+        for (MaterialIssueLine line : lines) {
+            if (line.getBatchId() != null) {
+                String batchNo = consumePort.consumeForIssue(line.getBatchId(), line.getMaterialId(),
+                        line.getIssueQty(), header.getWorkOrderId(), line.getOperationTaskId());
+                line.setBatchNo(batchNo);
+            }
+            line.setStatus(ISSUED);
+            lineMapper.updateById(line);
+        }
+
+        header.setStatus(ISSUED);
+        header.setIssueTime(LocalDateTime.now());
+        header.setIssuedBy(SecurityUtils.currentUserId());
+        updateById(header);
+
+        writeOutbox(header, lines);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void cancel(Long id) {
+        MaterialIssue header = mustGet(id);
+        assertDraft(header);
+        header.setStatus(CANCELED);
+        updateById(header);
+        lineMapper.update(null, Wrappers.<MaterialIssueLine>lambdaUpdate()
+                .eq(MaterialIssueLine::getIssueId, id)
+                .set(MaterialIssueLine::getStatus, CANCELED));
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    private void assertDraft(MaterialIssue header) {
+        if (!DRAFT.equals(header.getStatus())) {
+            throw new BusinessException(ErrorCode.MATERIAL_ISSUE_STATUS_ERROR,
+                    "领料单 " + header.getDocNo() + " 当前状态 " + header.getStatus() + "，不可操作");
+        }
+    }
+
+    private WorkOrder mustWorkOrder(Long workOrderId) {
+        if (workOrderId == null) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "必须归属工单");
+        }
+        WorkOrder order = workOrderMapper.selectById(workOrderId);
+        if (order == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "工单不存在");
+        }
+        if (CANCELED.equals(order.getStatus())) {
+            throw new BusinessException(ErrorCode.WORK_ORDER_STATUS_ERROR, "工单已取消，不可领料");
+        }
+        return order;
+    }
+
+    private List<MaterialIssueLineRequest> validateLines(List<MaterialIssueLineRequest> lines) {
+        if (lines == null || lines.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "至少需要一行领料明细");
+        }
+        Map<Long, BigDecimal> requiredByMaterial = new HashMap<>();
+        Map<Long, BigDecimal> issueByMaterial = new HashMap<>();
+        for (MaterialIssueLineRequest line : lines) {
+            if (line.getMaterialId() == null) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR, "领料行必须指定物料");
+            }
+            if (line.getIssueQty() == null || line.getIssueQty().compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR, "实发数量必须大于 0");
+            }
+            if (line.getRequiredQty() != null
+                    && line.getRequiredQty().compareTo(BigDecimal.ZERO) < 0) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR, "需求数量不可为负");
+            }
+            requiredByMaterial.merge(line.getMaterialId(),
+                    line.getRequiredQty() == null ? BigDecimal.ZERO : line.getRequiredQty(), BigDecimal::add);
+            issueByMaterial.merge(line.getMaterialId(), line.getIssueQty(), BigDecimal::add);
+        }
+        // 单内同物料合计实发不得超合计需求（只对登记了需求的物料生效）
+        for (Map.Entry<Long, BigDecimal> entry : requiredByMaterial.entrySet()) {
+            BigDecimal required = entry.getValue();
+            if (required.compareTo(BigDecimal.ZERO) > 0
+                    && issueByMaterial.get(entry.getKey()).compareTo(required) > 0) {
+                throw new BusinessException(ErrorCode.MATERIAL_ISSUE_OVER_REQUIRED,
+                        "物料 " + entry.getKey() + " 实发合计超出需求合计");
+            }
+        }
+        return lines;
+    }
+
+    /**
+     * 累计校验：同一工单同一物料的累计发放量 ≤ 累计登记需求量（不含已取消单据）。
+     * 没有登记需求的物料不参与校验（BOM 落地后由 BOM 提供需求基线）。
+     */
+    private void assertCumulative(MaterialIssue header, List<MaterialIssueLine> currentLines) {
+        List<MaterialIssue> docs = list(Wrappers.<MaterialIssue>lambdaQuery()
+                .eq(MaterialIssue::getWorkOrderId, header.getWorkOrderId())
+                .ne(MaterialIssue::getStatus, CANCELED));
+        Set<Long> docIds = docs.stream().map(BaseEntity::getId).collect(Collectors.toSet());
+        if (docIds.isEmpty()) {
+            return;
+        }
+        Set<Long> issuedDocIds = docs.stream()
+                .filter(d -> ISSUED.equals(d.getStatus()))
+                .map(BaseEntity::getId).collect(Collectors.toSet());
+
+        List<MaterialIssueLine> allLines = lineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
+                .in(MaterialIssueLine::getIssueId, docIds));
+
+        Map<Long, BigDecimal> required = new HashMap<>();
+        Map<Long, BigDecimal> issued = new HashMap<>();
+        for (MaterialIssueLine line : allLines) {
+            if (line.getRequiredQty() != null) {
+                required.merge(line.getMaterialId(), line.getRequiredQty(), BigDecimal::add);
+            }
+            if (issuedDocIds.contains(line.getIssueId())) {
+                issued.merge(line.getMaterialId(), line.getIssueQty(), BigDecimal::add);
+            }
+        }
+        // 本单即将发放的量
+        for (MaterialIssueLine line : currentLines) {
+            issued.merge(line.getMaterialId(), line.getIssueQty(), BigDecimal::add);
+        }
+
+        for (MaterialIssueLine line : currentLines) {
+            BigDecimal requiredQty = required.get(line.getMaterialId());
+            if (requiredQty == null || requiredQty.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            BigDecimal issuedQty = issued.get(line.getMaterialId());
+            if (issuedQty.compareTo(requiredQty) > 0) {
+                throw new BusinessException(ErrorCode.MATERIAL_ISSUE_OVER_REQUIRED,
+                        "物料 " + materialLabel(line) + " 累计发料 " + issuedQty.stripTrailingZeros().toPlainString()
+                                + " 超出需求 " + requiredQty.stripTrailingZeros().toPlainString());
+            }
+        }
+    }
+
+    private String materialLabel(MaterialIssueLine line) {
+        return StringUtils.hasText(line.getMaterialCode())
+                ? line.getMaterialCode() : String.valueOf(line.getMaterialId());
+    }
+
+    private void saveLines(MaterialIssue header, List<MaterialIssueLineRequest> requests) {
+        int no = 1;
+        for (MaterialIssueLineRequest req : requests) {
+            MaterialIssueLine line = new MaterialIssueLine();
+            line.setIssueId(header.getId());
+            line.setDocNo(header.getDocNo());
+            line.setLineNo(no++);
+            line.setMaterialId(req.getMaterialId());
+            line.setMaterialCode(req.getMaterialCode());
+            line.setRequiredQty(req.getRequiredQty());
+            line.setIssueQty(req.getIssueQty());
+            line.setBatchId(req.getBatchId());
+            line.setOperationTaskId(req.getOperationTaskId());
+            line.setRemark(req.getRemark());
+            line.setStatus(DRAFT);
+            lineMapper.insert(line);
+        }
+    }
+
+    private void writeOutbox(MaterialIssue header, List<MaterialIssueLine> lines) {
+        try {
+            // LinkedHashMap：batchNo 可空，Map.of 不接受 null
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("issueDocNo", header.getDocNo());
+            payload.put("workOrderDocNo", header.getWorkOrderDocNo());
+            List<Map<String, Object>> linePayloads = new ArrayList<>();
+            for (MaterialIssueLine line : lines) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("lineNo", line.getLineNo());
+                item.put("materialId", line.getMaterialId());
+                item.put("quantity", line.getIssueQty());
+                item.put("batchNo", line.getBatchNo());
+                linePayloads.add(item);
+            }
+            payload.put("lines", linePayloads);
+
+            OutboxEvent event = new OutboxEvent();
+            event.setTopic(TOPIC_MATERIAL_ISSUED);
+            event.setPayload(objectMapper.writeValueAsString(payload));
+            event.setSendStatus("NEW");
+            event.setRetryCount(0);
+            outboxMapper.insert(event);
+        } catch (Exception e) {
+            log.error("Outbox 事件序列化失败, issueDocNo={}", header.getDocNo(), e);
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "Outbox 事件写入失败");
+        }
+    }
+
+    /** 单号：MR + yyyyMMdd + 4 位当日序号（并发重号由 (tenant_id, doc_no) 唯一索引兜底） */
+    private String nextDocNo() {
+        String head = "MR" + LocalDate.now().format(DATE);
+        long count = count(Wrappers.<MaterialIssue>lambdaQuery()
+                .likeRight(MaterialIssue::getDocNo, head));
+        return head + String.format("%04d", count + 1);
+    }
+
+    private MaterialIssue mustGet(Long id) {
+        MaterialIssue header = getById(id);
+        if (header == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "领料单不存在");
+        }
+        return header;
+    }
+}

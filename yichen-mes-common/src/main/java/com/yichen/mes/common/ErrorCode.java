@@ -45,6 +45,9 @@ public enum ErrorCode {
     NCR_REWORK_REINSPECT_REQUIRED(30022, "返工品必须有复检合格单才可关闭"),
     NCR_STATUS_ERROR(30023, "NCR 状态不允许该操作"),
     NCR_NOT_FOUND(30024, "NCR 不存在"),
+    MATERIAL_ISSUE_STATUS_ERROR(30025, "领料单状态不允许该操作"),
+    MATERIAL_ISSUE_OVER_REQUIRED(30026, "累计发料超出需求量"),
+    MATERIAL_BATCH_MISMATCH(30027, "批次与物料不匹配"),
 
     ERP_UNAVAILABLE(40001, "ERP 不可用"),
     ERP_AUTH_FAILED(40002, "ERP 认证失败"),

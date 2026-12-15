@@ -1,0 +1,28 @@
+package com.yichen.mes.openapi.dto;
+
+import lombok.Data;
+
+import java.math.BigDecimal;
+import java.util.List;
+
+/**
+ * Outbox 主题 MATERIAL_ISSUED 的载荷（由 execution 模块 MaterialIssueServiceImpl 写入）。
+ * 一行对应一次 ERP 出库调用，行号参与幂等键，新增字段需两处同步。
+ */
+@Data
+public class MaterialIssuedPayload {
+
+    private String issueDocNo;
+
+    private String workOrderDocNo;
+
+    private List<Line> lines;
+
+    @Data
+    public static class Line {
+        private Integer lineNo;
+        private Long materialId;
+        private BigDecimal quantity;
+        private String batchNo;
+    }
+}

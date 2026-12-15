@@ -303,6 +303,29 @@
 
 ---
 
+## MaterialIssue 领料发料单（M7-B）
+
+挂在工单上的物料消耗单据，头 `wo_material_issue` + 行 `wo_material_issue_line`。
+
+| 字段 | 说明 |
+|---|---|
+| `doc_no` | `MR` + yyyyMMdd + 4 位序号 |
+| `work_order_id` / `work_order_doc_no` | 必填，领料必须归属工单（工单已取消不可领料） |
+| `issue_time` / `issued_by` | 发料确认时写入 |
+| 行 `material_id` / `material_code` | 引用 ERP 物料；无本地物料缓存，编码为冗余展示 |
+| 行 `required_qty` / `issue_qty` | 需求量可空；实发必须 > 0 |
+| 行 `batch_id` / `batch_no` | 可空；空表示不做批次管理，只扣数量不碰台账 |
+
+不变量：
+
+1. 单内同物料合计实发 ≤ 合计需求（登记了需求时）；
+2. 同工单同物料累计发放 ≤ 累计登记需求（不含已取消单据）——BOM 落地前的兜底；
+3. 绑定批次必须属于该物料（30027），扣减走 `BatchService.consume`（数量不足 30014）；
+4. 发料确认后不可改，退料/冲销未启用（`REVERSED` 留位）；
+5. 每行生成一次 ERP 出库调用，幂等键 `MR:<单号>:<行号>`。
+
+---
+
 ## 跨聚合不变量
 
 | 规则 | 说明 |
@@ -322,6 +345,6 @@
 | `productMaterialId` / `materialId` | `base_material.id` / `.code` | ERP → MES（同步） |
 | `supplierId` | `base_supplier.id` | ERP → MES（同步） |
 | `sourceOrderNo`（生产订单） | 待 ERP `生产订单` 模块落地 | ERP → MES |
-| 完工入库、物料消耗 | 待 ERP `库存` 模块落地 | MES → ERP |
+| 完工入库 / 领料出库 | ERP `inventory/inbound` / `inventory/outbound`（V16 开放接口） | MES → ERP（Outbox） |
 
 详见 [ERP 对接契约](erp-integration.md)。

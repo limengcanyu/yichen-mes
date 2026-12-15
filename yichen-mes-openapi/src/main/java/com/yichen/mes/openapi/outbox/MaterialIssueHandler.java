@@ -1,0 +1,95 @@
+package com.yichen.mes.openapi.outbox;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yichen.mes.execution.entity.OutboxEvent;
+import com.yichen.mes.openapi.client.ErpCallException;
+import com.yichen.mes.openapi.client.ErpOpenApiClient;
+import com.yichen.mes.openapi.config.ErpIntegrationProperties;
+import com.yichen.mes.openapi.dto.MaterialIssuedPayload;
+import com.yichen.mes.openapi.dto.StockWriteRequest;
+import com.yichen.mes.openapi.dto.StockWriteResponse;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * MATERIAL_ISSUED → ERP 领料出库。
+ *
+ * 按行推送（ERP 写接口一次只能一个物料），幂等键 MR:单号:行号。
+ * 部分成功时整条事件仍标 FAILED 重试，已成功的行会被 ERP 幂等拦下，最终一致。
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class MaterialIssueHandler {
+
+    private final ObjectMapper objectMapper;
+    private final ErpOpenApiClient client;
+    private final ErpIntegrationProperties properties;
+
+    /**
+     * @return 投递结果说明，用于日志追溯
+     * @throws ErpCallException 失败时抛出，retryable 决定是否重试
+     */
+    public String handle(OutboxEvent event) {
+        MaterialIssuedPayload payload = parse(event.getPayload());
+        if (!StringUtils.hasText(payload.getIssueDocNo())) {
+            throw new ErpCallException(-1, "Outbox 载荷缺少 issueDocNo", false);
+        }
+        if (payload.getLines() == null || payload.getLines().isEmpty()) {
+            throw new ErpCallException(-1, "领料单 " + payload.getIssueDocNo() + " 没有明细行", false);
+        }
+        Long warehouseId = properties.getDefaultIssueWarehouseId();
+        if (warehouseId == null) {
+            throw new ErpCallException(-1, "未配置 yichen.mes.erp.default-issue-warehouse-id，无法出库", false);
+        }
+
+        List<String> bizNos = new ArrayList<>();
+        int idempotentHits = 0;
+        for (MaterialIssuedPayload.Line line : payload.getLines()) {
+            if (line.getMaterialId() == null || line.getLineNo() == null) {
+                throw new ErpCallException(-1, "领料单 " + payload.getIssueDocNo() + " 存在缺少物料或行号的明细", false);
+            }
+            BigDecimal quantity = line.getQuantity() == null ? BigDecimal.ZERO : line.getQuantity();
+            if (quantity.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new ErpCallException(-1, "领料单 " + payload.getIssueDocNo() + " 行 " + line.getLineNo()
+                        + " 数量必须大于 0", false);
+            }
+
+            StockWriteRequest request = new StockWriteRequest();
+            request.setIdempotencyKey("MR:" + payload.getIssueDocNo() + ":" + line.getLineNo());
+            request.setMaterialId(line.getMaterialId());
+            request.setWarehouseId(warehouseId);
+            request.setQuantity(quantity);
+            request.setExternalNo(payload.getIssueDocNo());
+            request.setRemark("MES 领料出库，工单 " + defaultString(payload.getWorkOrderDocNo())
+                    + (StringUtils.hasText(line.getBatchNo()) ? "，批次 " + line.getBatchNo() : ""));
+
+            StockWriteResponse response = client.outbound(request);
+            bizNos.add(response.getBizNo());
+            if (response.isIdempotent()) {
+                idempotentHits++;
+            }
+        }
+        log.info("领料单 {} 出库成功：{} 行，bizNos={}，幂等命中 {} 行",
+                payload.getIssueDocNo(), payload.getLines().size(), bizNos, idempotentHits);
+        return "bizNos=" + bizNos + (idempotentHits > 0 ? "（幂等命中 " + idempotentHits + " 行）" : "");
+    }
+
+    private String defaultString(String value) {
+        return value == null ? "-" : value;
+    }
+
+    private MaterialIssuedPayload parse(String raw) {
+        try {
+            return objectMapper.readValue(raw, MaterialIssuedPayload.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "Outbox 载荷解析失败：" + e.getMessage(), false);
+        }
+    }
+}

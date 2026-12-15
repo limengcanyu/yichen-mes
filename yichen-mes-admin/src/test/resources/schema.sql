@@ -241,3 +241,21 @@ CREATE TABLE IF NOT EXISTS qa_ncr (
     status VARCHAR(16) DEFAULT 'OPEN',
     CONSTRAINT uk_qa_ncr_doc_no UNIQUE (tenant_id, doc_no)
 );
+
+-- V12 领料发料单
+CREATE TABLE IF NOT EXISTS wo_material_issue (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    work_order_id BIGINT NOT NULL, work_order_doc_no VARCHAR(32), issue_time TIMESTAMP, issued_by BIGINT,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'DRAFT'
+);
+CREATE TABLE IF NOT EXISTS wo_material_issue_line (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    issue_id BIGINT NOT NULL, line_no INT NOT NULL, material_id BIGINT NOT NULL, material_code VARCHAR(64),
+    required_qty DECIMAL(18,4), issue_qty DECIMAL(18,4) NOT NULL, batch_id BIGINT, batch_no VARCHAR(64),
+    operation_task_id BIGINT,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
+    status VARCHAR(16) DEFAULT 'DRAFT'
+);

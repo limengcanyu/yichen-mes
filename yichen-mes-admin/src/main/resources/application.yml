@@ -43,11 +43,13 @@ yichen:
     # M7 ERP 对接：未配置凭据时保持关闭，MES 可独立运行。
     # 仓库/成本价等数值项不写死默认值，按需用环境变量注入：
     #   YICHEN_MES_ERP_DEFAULT_WAREHOUSE_ID / YICHEN_MES_ERP_DEFAULT_INBOUND_PRICE
+    #   YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID（领料出库原料仓，与成品仓分开）
     erp:
       enabled: ${YICHEN_MES_ERP_ENABLED:false}
       base-url: ${YICHEN_MES_ERP_BASE_URL:http://127.0.0.1:18080}
       app-key: ${YICHEN_MES_ERP_APP_KEY:}
       app-secret: ${YICHEN_MES_ERP_APP_SECRET:}
+      default-issue-warehouse-id: ${YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID:}
       dispatch-interval-ms: 5000
       max-retry: 5
       timeout-ms: 5000

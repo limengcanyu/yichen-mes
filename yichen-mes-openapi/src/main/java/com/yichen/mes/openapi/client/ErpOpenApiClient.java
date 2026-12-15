@@ -31,6 +31,9 @@ public class ErpOpenApiClient {
     /** 完工入库（ERP V16 写接口） */
     static final String INBOUND_PATH = "/api/v1/open/v1/inventory/inbound";
 
+    /** 领料出库（ERP V16 写接口） */
+    static final String OUTBOUND_PATH = "/api/v1/open/v1/inventory/outbound";
+
     private final ErpIntegrationProperties properties;
     private final ObjectMapper objectMapper;
     private final RestClient restClient;
@@ -47,6 +50,19 @@ public class ErpOpenApiClient {
     /** 工单完工入库 */
     public StockWriteResponse inbound(StockWriteRequest request) {
         JsonNode data = post(INBOUND_PATH, request);
+        if (data == null || data.isNull()) {
+            return new StockWriteResponse();
+        }
+        try {
+            return objectMapper.treeToValue(data, StockWriteResponse.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /** 领料出库 */
+    public StockWriteResponse outbound(StockWriteRequest request) {
+        JsonNode data = post(OUTBOUND_PATH, request);
         if (data == null || data.isNull()) {
             return new StockWriteResponse();
         }

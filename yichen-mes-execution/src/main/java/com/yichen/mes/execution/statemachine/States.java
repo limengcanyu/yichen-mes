@@ -66,6 +66,12 @@ public final class States {
             "CONSUMED", Set.of(),
             "EXPIRED", Set.of());
 
+    /** 领料发料单状态迁移白名单 */
+    public static final Map<String, Set<String>> MATERIAL_ISSUE = Map.of(
+            "DRAFT", Set.of("ISSUED", "CANCELED"),
+            "ISSUED", Set.of(),
+            "CANCELED", Set.of());
+
     /** 异常事件状态迁移白名单 */
     public static final Map<String, Set<String>> EXCEPTION_EVENT = Map.of(
             "OPEN", Set.of("PROCESSING"),
