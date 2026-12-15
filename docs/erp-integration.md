@@ -300,6 +300,6 @@ GET /api/v1/openapi/production-orders?status=RELEASED&updatedTimeAfter={ts}&page
 
 ### 8.6 本期不做
 
-- **领料出库回写**：MES 尚无领料/发料单据，等执行域补「物料消耗」再复用同一投递器；
+- **领料出库回写**：MES 尚无领料/发料单据；设计与字段映射见 `docs/material-issue-design.md`（M7-B，待评审），实现后复用同一投递器推 `inventory/outbound`；
 - **ERP → MES 生产订单下发**：ERP 侧无生产订单模块，继续 `sourceType=MANUAL`；
 - **主数据拉取**：物料缓存表 `mes_material_cache` 属独立组件，单独一期做。

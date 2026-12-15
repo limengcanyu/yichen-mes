@@ -125,7 +125,7 @@ mvn test    # H2 内存库，无需 Docker
 **空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库回写，领料出库待 MES 补发料单据。
 
 **下一步（按顺序）：**
-1. **M7-B 领料出库回写**：执行域补「物料消耗/发料」单据，复用同一投递器推 ERP `inventory/outbound`
+1. **M7-B 领料出库回写**：执行域补「物料消耗/发料」单据，复用同一投递器推 ERP `inventory/outbound`（设计见 `docs/material-issue-design.md`，待评审）
 2. 设备采集网关（collector）与工位数据自动上报
 3. 制造 BOM 与 ERP 物料主数据本地缓存表
 
