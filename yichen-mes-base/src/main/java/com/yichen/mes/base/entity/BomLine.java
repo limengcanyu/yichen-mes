@@ -35,6 +35,9 @@ public class BomLine extends BaseEntity {
     /** 是否倒冲：末工序报工后按产出自动扣料（默认 false，显式开启才动库存） */
     private Boolean backflush;
 
+    /** 组件投入工序序号（base_operation.seq）；空 = 末工序投入 */
+    private Integer operationSeq;
+
     /** 冗余单位，来自物料缓存 */
     private String unit;
 }

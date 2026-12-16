@@ -22,8 +22,15 @@ public class OperationController {
 
     @GetMapping
     public Result<IPage<Operation>> list(@RequestParam(defaultValue = "1") long pageNum,
-                                      @RequestParam(defaultValue = "20") long pageSize) {
-        return Result.ok(service.page(new Page<>(pageNum, pageSize)));
+                                      @RequestParam(defaultValue = "20") long pageSize,
+                                      @RequestParam(required = false) Long routingId) {
+        // routingId 可选：BOM 编辑页按路线取工序做「投入工序」下拉
+        var query = service.lambdaQuery();
+        if (routingId != null) {
+            query.eq(Operation::getRoutingId, routingId);
+        }
+        query.orderByAsc(Operation::getSeq);
+        return Result.ok(service.page(new Page<>(pageNum, pageSize), query));
     }
 
     @GetMapping("/{id}")

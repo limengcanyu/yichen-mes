@@ -293,7 +293,7 @@ CREATE TABLE IF NOT EXISTS base_bom_line (
     id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
     bom_id BIGINT NOT NULL, line_no INT NOT NULL, component_material_id BIGINT NOT NULL,
     qty_per DECIMAL(18,4) NOT NULL, loss_rate DECIMAL(6,4) DEFAULT 0, is_key BOOLEAN DEFAULT FALSE,
-    backflush BOOLEAN DEFAULT FALSE,
+    backflush BOOLEAN DEFAULT FALSE, operation_seq INT,
     unit VARCHAR(32), status VARCHAR(16) DEFAULT 'DRAFT',
     created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

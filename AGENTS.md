@@ -135,8 +135,10 @@ mvn test    # H2 内存库，无需 Docker
 32. **PG 不接受「参数为 NULL 的类型推断」**：`AND (:equipmentId IS NULL OR col = :equipmentId)` 在 H2 里跑得通，PG 会报 `could not determine data type of parameter $N`。可选筛选参数必须 `addValue("equipmentId", equipmentId, java.sql.Types.BIGINT)` 显式给类型——这类问题只在真机暴露，H2 测试永远绿
 33. **开区间不要「顺延」**：`dev_state_span` 的 `end_time IS NULL` 本身就是开区间，同状态重复上报写 `end_time` 等于闭合，下一次同状态又会新开，切出碎片。同状态信号一律 no-op
 34. **闲置不计入可用性是 ISO 口径，但要另给时间利用率**：`planned = 运行 + 停机`，设备一天只跑 8 分钟可用性仍是 100%，因此 `EquipmentOeeRow` 额外输出 `utilization = run / 窗口`，页面单独一列，否则报表会给出乐观假象
+35. **测试夹具编号必须独占号段**：`BomOperationBackflushTest` 首版沿用 `8_940_001/8_950_001`，与 `BackflushSupplementTest`、`MaterialVarianceTest` 撞号——H2 是同一个库，`findOne` 命中别人那行，`run` 拿到 null 直接 NPE，全量跑才炸、单跑全绿。新测试类先 `grep -r "8_9[0-9]0_" src/test` 认领空段（当前 `9_900_*` 已归 M10-A），并在类注释写明归属
+36. **BOM 行挂工序依赖路线，且倒冲是「谁报工扣谁」**：BOM 没有 `routingId` 时指定 `operationSeq` 会被 10001 拒（前端选择器也 disabled）；倒冲匹配按 `seq` 相等，未挂的组件只在末工序扣，已挂中间工序的组件**不会**在末工序被再扣一遍（靠 `matchesOperation` 的 equal 判断，不是「最后一道扣全部」）
 
-## 7. 当前进度（2026-12-16，M9-B 完成）
+## 7. 当前进度（2026-12-16，M10-A 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -164,8 +166,9 @@ mvn test    # H2 内存库，无需 Docker
 - **前端 16 个页面**：登录、主框架、工作台、角色、事件投递、厂区、工艺路线、制造 BOM、设备接入、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
 - **M9-B 设备实时 OEE（V22，采集口径）**：新增 `dev_state_span`（状态变化关旧开新，`end_time IS NULL` = 进行中；同状态信号 no-op 不切碎片；PG 部分唯一索引保证「一设备一开区间」）。`STATE` 信号在 `handleState` 写完设备状态后落区间。报表新增 `GET /api/v1/report/equipment-oee`（`summary` + `rows` + `note`）与 `GET /api/v1/report/equipment-spans`（明细抽屉），口径按 ISO 22400：`planned = run + down`、`A = run/planned`、`ideal = Σ(合格数 × 工序标准工时)`、`P = min(1, ideal/run)`（另给 `performanceRaw`）、`Q = 合格/(合格+报废)`、`OEE = A×P×Q`（任一为 null 则 null）；无采集覆盖的时间计 IDLE；另给 `utilization = run/窗口` 暴露长期空转；`dataSource` 区分 `COLLECTOR` / `REPORT_ONLY`。纯函数 `EquipmentOeeCalculator` 单测 6 例。前端 `/report/oee` 加「工单口径 / 设备口径（采集）」切换 + 设备表 + 明细抽屉，复用 `rpt:oee` 权限。设计见 `docs/equipment-oee-design.md`
+- **M10-A 组件投入工序 + 按工序倒冲（V23）**：`base_bom_line` 增 `operation_seq`（空＝末工序投入）。保存规则：未引用路线不允许指定工序（10001）；指定工序必须属于该路线的工序集合；同一 BOM 同一工序只能挂一次；换路线由前端清空各行。倒冲从「末工序一次性扣全部组件」改为**按报工工序匹配**：`BackflushServiceImpl.matchesOperation(operationSeq, taskSeq, lastOperation)` —— 空挂到末工序、非空只扣 `seq` 相等的行，匹配集合为空直接返回（不建空单、不落流水）；`triggerBackflush` 去掉末工序限定，任何工序报工合格数 > 0 都触发。这样中间工序的组件在中间扣、工序成本不再全压末道，中间工序报废也不会让组件永不扣。BOM 编辑页行内「投入工序」下拉（未选路线 disabled + 提示「先选路线」、换路线清空并重载选项）、详情列显示工序名（空显「末工序」）。设计见 `docs/bom-operation-backflush-design.md`
 
-**测试**：138 个 `@Test`，25 个测试类——采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 5、倒冲差异补领 5、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
+**测试**：144 个 `@Test`，26 个测试类——BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 5、倒冲差异补领 5、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
 
 **前端质量**：16 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
@@ -178,6 +181,8 @@ mvn test    # H2 内存库，无需 Docker
 **真机验收（M8-B3 齐套校验）**：V17 迁移成功（`sys_role` 补 `doc_no`）；探针工单（计划 50）`shortage-check` 返回 `ready=false`、`MAT-001` 需求 105 / 结存 100 / 缺口 5、`unknownCount=1`；直接下达返回 `30032 物料不齐套：MAT-001 缺 5` 且状态仍 `SCHEDULED` 无任务；`force=true` 下达成功、生成 1 个任务并落 `wo_exception_event`（`MATERIAL_SHORTAGE / OPEN / 强制下达（缺料）：MAT-001 缺 5`）；计划 20 的工单 `ready=true` 正常下达。浏览器 14 条断言全绿（缺料标记、明细缺口、库存未知提示、仅强制下达、二次确认含异常提示、强制下达后已下达、齐套正常下达、0 pageerror），脚本 `/tmp/pw/browser-m16.cjs`；6 路由冒烟 `/tmp/pw/smoke-pages.cjs` 全 PASS。回归中顺带修掉 5 个页面「ref 直接塞进请求参数」导致列表 500（踩坑 23）。
 
 **真机验收（M8-D 倒冲差异补领）**：V20 迁移成功。历史 `BF202612160002`（`WO202612160012`，需 84 实扣 79 差 5）补领 → 新单 `MB202612160003`（`BACKFLUSH/ISSUED`，remark「倒冲差异补领：BF202612160002」）、批次 49→44、累计倒冲 84 = 需求、流水 `DONE`/`supplementedQty=5`；ERP `MES_OUT -5`。再演一轮完整缺料：`WO202612160014`（计划 40，需求 84）报工 → `BF202612160003 PARTIAL`（实扣 44 差 40），补批次 50 后**浏览器点「补领」** → `MB202612160005` 扣 40、状态变「已扣料」、补领量 40、累计仍 84；ERP 侧因结存只有 2 被拒成 `DEAD`，用 ERP 盘点（`CK20261216-001` 调到 200）+ MES Outbox 重投把 `MB...004/005` 补投成功，ERP 台账余额链 200→192→148→108 自洽。浏览器 12 条断言全绿（列表定位、部分扣料标签、补领按钮、确认框口径、成功提示、状态转已扣料、补领量 40、DONE 无补领按钮、0 pageerror），脚本 `/tmp/pw/browser-m19.cjs`
+
+**真机验收（M10-A 按工序倒冲）**：V23 迁移成功（`base_bom_line.operation_seq` 已建列）。路线 `RT-…001` 原本只有 seq 10，先补 seq 20「包装入库」；`BOM-MES-E2E 1.1 → 1.2`：无 `routing_id` 时指定工序被 **10001** 拒，补 `routing_id` 后 `MAT-001` 挂 seq 10（2/件）、`MAT-002` 留空（末工序），归档 1.1 → 发布 1.2。工单 `WO202612160018`（10 台，工序 10/20）：**seq 10 报工 10 → 批次 MAT-001 100→80、MAT-002 不动，生成 `MB202612160007` 只含 MAT-001×20**；**seq 20 报工 10 → MAT-002 100→90、MAT-001 仍 80，`MB202612160008` 只含 MAT-002×10**，两张 `BF` 单 `DONE`。浏览器 13 条断言全绿（列表、详情「投入工序」列显示「总装」/空显「末工序」、新建弹窗未选路线时「先选路线」且 disabled、选路线后变「末工序」可编辑、0 pageerror），脚本 `/tmp/pw/browser-m25.cjs`
 
 **真机验收（M8-E 用料差异）**：`WO202612160014`（计划 40）差异视图返回 `MAT-001 需求 84 / 已领 84 / 已退 0 / 净耗 84 / 差异 0 / MATCH`，`MAT-002`（非倒冲件未领）`差异 -40 / UNDER`。对倒冲单 `MB202612160005` 退 1（`RT202612160009`，备注「负差异验收：实际少耗 1」）后：差异行变 `已退 1 / 净耗 83 / 差异 -1 / UNDER`，倒冲记录 `BF202612160003` 显示 `已扣 40 / 已退 1 / 净耗 39`，再点补领返回 **30036**（缺口未重开）；ERP 入库行 `cost_amount=10`（该 MB 出库时成本 10，现结存 13.3058，仍按原价回冲）。浏览器 17 条断言全绿（用料差异区块/BOM 编号/差异列/倒冲记录三列/倒冲标签/退料弹窗负差异提示/0 pageerror），脚本 `/tmp/pw/browser-m21.cjs`。踩坑：工单页路由是 `/execution/wo`（不是 `/execution/orders`），行按钮是「工序」不是「任务」
 
@@ -198,7 +203,7 @@ mvn test    # H2 内存库，无需 Docker
 2. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲，需与 ERP 成本口径一起定
 3. 质检库存维度（`inv_stock` 加库存状态：非限制/质检/冻结），把「不合格品照常入账」升级为 SAP 式质检库存
 
-**验收标准**：`mvn test` 通过（138 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（144 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

@@ -166,8 +166,9 @@ public class OperationTaskServiceImpl extends ServiceImpl<OperationTaskMapper, O
         }
         workOrderService.updateById(order);
 
-        // 末工序有产出 → 提交后倒冲（独立事务，失败只落流水与异常，不影响本次报工）
-        if (task.getSeq() == maxSeq && qualified.compareTo(BigDecimal.ZERO) > 0) {
+        // 有产出 → 提交后倒冲（独立事务，失败只落流水与异常，不影响本次报工）。
+        // 具体扣哪些组件由 BackflushService 按「组件挂的工序」决定，这里不再限定末工序。
+        if (qualified.compareTo(BigDecimal.ZERO) > 0) {
             triggerBackflush(report.getId());
         }
         return report;

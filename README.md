@@ -88,6 +88,7 @@ mvn test        # 129 个测试全绿
 - [x] **M8-D 倒冲差异补领**：缺料倒冲只扣到能扣的量，库存到位后按工单累计缺口补扣（`POST /execution/backflush/{id}/supplement`），生成新 `MB` 单、补齐置 `DONE`、累计不超 BOM 总需求
 - [x] **M7-D 补全 按行部分退料**：`RT` 退料单一次过账，累计退量封顶实发、回补原批次并写 RETURN 谱系，ERP 按 `MATERIAL_RETURNED` 入库；已有退料的领料单禁止整单红冲（30035）
 - [x] **M7-D 领料红冲**：`ISSUED → REVERSED`，同事务回补批次（写 RETURN 谱系边）+ `MATERIAL_RETURNED` 反向入库，幂等键 `MR:<单号>:<行号>:RET`
+- [x] **M10-A 组件投入工序 + 按工序倒冲**：BOM 行可指定「投入工序」（未引用路线不允许指定），倒冲从「末工序一次扣全部组件」改为**谁报工扣谁**——中间工序的组件在中间扣、没挂工序的仍归末工序，任何工序报工达标都触发；BOM 页行内下拉 + 详情工序列，中间工序报废不再让组件永不扣
 - [x] **M9-B 设备实时 OEE（采集口径）**：采集 `STATE` 信号落 `dev_state_span` 区间（同状态不切碎片、状态变化首尾相接），报表新增 `/report/equipment-oee` 与 `/report/equipment-spans`——按 ISO 22400 用真实运行/停机时间算可用性，另有时间利用率暴露长期空转，OEE 页可切「工单口径 / 设备口径」对照
 - [x] **M9-A 工位数据采集网关**：`/api/v1/openapi/collector/signals` 设备 HMAC 签名推 `COUNT/SCRAP/STATE` 信号 → 原始流水幂等落库 → 按设备/工位匹配在制任务聚合成桶 → 达批量或超时**自动生报工单**（超产拒绝不死循环）；`STATE=DOWN` 自动开停机异常、恢复自动关；「设备接入」页管理密钥（明文只显示一次）与信号流水
 - [x] **M7-A ERP 完工回写**：HMAC 签名客户端 + Outbox 投递器（指数退避、不可恢复错误置 DEAD），

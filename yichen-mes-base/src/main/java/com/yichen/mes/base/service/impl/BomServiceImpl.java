@@ -12,9 +12,11 @@ import com.yichen.mes.base.dto.BomView;
 import com.yichen.mes.base.entity.Bom;
 import com.yichen.mes.base.entity.BomLine;
 import com.yichen.mes.base.entity.Material;
+import com.yichen.mes.base.entity.Operation;
 import com.yichen.mes.base.mapper.BomLineMapper;
 import com.yichen.mes.base.mapper.BomMapper;
 import com.yichen.mes.base.mapper.MaterialMapper;
+import com.yichen.mes.base.mapper.OperationMapper;
 import com.yichen.mes.base.service.BomService;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
@@ -34,6 +36,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -57,6 +60,7 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
 
     private final BomLineMapper lineMapper;
     private final MaterialMapper materialMapper;
+    private final OperationMapper operationMapper;
 
     @Override
     public IPage<BomView> page(long pageNum, long pageSize, String status, String keyword) {
@@ -126,6 +130,17 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
         ids.add(header.getProductMaterialId());
         Map<Long, Material> materialMap = loadMaterials(ids);
 
+        // 工序名：一次取路线全部工序，按 seq 建映射（BOM 行数少，内存分组足够）
+        Map<Integer, String> operationNames = new HashMap<>();
+        if (header.getRoutingId() != null) {
+            for (Operation op : operationMapper.selectList(Wrappers.<Operation>lambdaQuery()
+                    .eq(Operation::getRoutingId, header.getRoutingId()))) {
+                if (op.getSeq() != null) {
+                    operationNames.put(op.getSeq(), op.getName());
+                }
+            }
+        }
+
         List<BomLineView> views = new ArrayList<>(lines.size());
         for (BomLine line : lines) {
             BomLineView v = new BomLineView();
@@ -136,6 +151,10 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
             v.setLossRate(line.getLossRate());
             v.setIsKey(line.getIsKey());
             v.setBackflush(Boolean.TRUE.equals(line.getBackflush()));
+            v.setOperationSeq(line.getOperationSeq());
+            if (line.getOperationSeq() != null) {
+                v.setOperationName(operationNames.get(line.getOperationSeq()));
+            }
             v.setStatus(line.getStatus());
             v.setUnit(line.getUnit());
             v.setRemark(line.getRemark());
@@ -364,6 +383,7 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
         if (items == null || items.isEmpty()) {
             return; // 草稿允许先存头，发布时才校验非空
         }
+        Set<Integer> routeSeqs = routeOperationSeqs(bom.getRoutingId());
         Set<Long> seen = new LinkedHashSet<>();
         int lineNo = 10;
         for (BomLineRequest item : items) {
@@ -384,6 +404,17 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
             if (lossRate.compareTo(BigDecimal.ZERO) < 0 || lossRate.compareTo(BigDecimal.ONE) >= 0) {
                 throw new BusinessException(ErrorCode.PARAM_ERROR, "损耗率必须在 0（含）到 1（不含）之间");
             }
+            Integer operationSeq = item.getOperationSeq();
+            if (operationSeq != null) {
+                if (bom.getRoutingId() == null) {
+                    throw new BusinessException(ErrorCode.PARAM_ERROR,
+                            "BOM 未引用工艺路线，不能指定投入工序（留空表示末工序投入）");
+                }
+                if (!routeSeqs.contains(operationSeq)) {
+                    throw new BusinessException(ErrorCode.PARAM_ERROR,
+                            "投入工序 " + operationSeq + " 不在该 BOM 引用的工艺路线中");
+                }
+            }
             Material material = mustMaterial(item.getComponentMaterialId());
 
             BomLine line = new BomLine();
@@ -395,6 +426,7 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
             line.setLossRate(lossRate);
             line.setIsKey(Boolean.TRUE.equals(item.getIsKey()));
             line.setBackflush(Boolean.TRUE.equals(item.getBackflush()));
+            line.setOperationSeq(operationSeq);
             line.setUnit(material.getUnit());
             line.setStatus(status);
             line.setRemark(item.getRemark());
@@ -430,6 +462,19 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
             }
         }
         path.remove(componentId);
+    }
+
+    /** 路线已有的工序序号集合；无路线返回空集（调用方据此拒绝指定工序） */
+    private Set<Integer> routeOperationSeqs(Long routingId) {
+        if (routingId == null) {
+            return Set.of();
+        }
+        return operationMapper.selectList(Wrappers.<Operation>lambdaQuery()
+                        .eq(Operation::getRoutingId, routingId))
+                .stream()
+                .map(Operation::getSeq)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
     }
 
     private List<BomLine> linesOf(Long bomId) {

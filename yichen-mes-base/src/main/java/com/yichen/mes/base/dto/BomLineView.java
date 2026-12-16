@@ -28,6 +28,12 @@ public class BomLineView {
 
     private Boolean backflush;
 
+    /** 投入工序序号；空 = 末工序 */
+    private Integer operationSeq;
+
+    /** 投入工序名称（页面直接显示，不用二次查路线） */
+    private String operationName;
+
     private String status;
 
     private String remark;

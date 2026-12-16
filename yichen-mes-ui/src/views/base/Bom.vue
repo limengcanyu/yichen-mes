@@ -91,7 +91,13 @@
           </el-col>
           <el-col :span="12">
             <el-form-item label="工艺路线">
-              <el-select v-model="form.routingId" clearable placeholder="可空" style="width: 100%">
+              <el-select
+                v-model="form.routingId"
+                clearable
+                placeholder="可空"
+                style="width: 100%"
+                @change="onRoutingChange"
+              >
                 <el-option
                   v-for="r in routingOptions"
                   :key="r.id"
@@ -176,6 +182,24 @@
               <el-switch v-model="row.backflush" />
             </template>
           </el-table-column>
+          <el-table-column label="投入工序" width="150">
+            <template #default="{ row }">
+              <el-select
+                v-model="row.operationSeq"
+                clearable
+                :disabled="!form.routingId"
+                :placeholder="form.routingId ? '末工序' : '先选路线'"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="op in operationOptions"
+                  :key="op.seq"
+                  :label="`${op.seq} ${op.name}`"
+                  :value="op.seq"
+                />
+              </el-select>
+            </template>
+          </el-table-column>
           <el-table-column label="操作" width="70">
             <template #default="{ $index }">
               <el-button link type="danger" @click="form.items.splice($index, 1)">删除</el-button>
@@ -184,7 +208,8 @@
         </el-table>
         <div class="hint">
           用量口径：每个基准产出的组件用量；发布后不可修改，需复制新版本。
-          倒冲开启后，末工序报工会按产出自动扣该组件，不需要人工领料。
+          「投入工序」留空表示末工序投入（旧口径）；指定工序后，倒冲在该工序报工时按产出自动扣料，
+          不需要人工领料。先选工艺路线才能指定工序。
         </div>
       </el-form>
       <template #footer>
@@ -227,6 +252,12 @@
               <span v-else>-</span>
             </template>
           </el-table-column>
+          <el-table-column label="投入工序" width="120">
+            <template #default="{ row }">
+              <span v-if="row.operationSeq">{{ row.operationSeq }} {{ row.operationName || '' }}</span>
+              <el-tag v-else type="info" size="small">末工序</el-tag>
+            </template>
+          </el-table-column>
         </el-table>
       </template>
     </el-drawer>
@@ -238,7 +269,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { bomApi } from '@/api/bom'
 import { materialApi } from '@/api/material'
-import { routingApi } from '@/api/base'
+import { operationApi, routingApi } from '@/api/base'
 
 const status = ref('')
 const keyword = ref('')
@@ -254,6 +285,7 @@ const detail = ref<any>(null)
 const materialOptions = ref<any[]>([])
 const materialLoading = ref(false)
 const routingOptions = ref<any[]>([])
+const operationOptions = ref<any[]>([])
 
 const emptyForm = () => ({
   id: null,
@@ -359,6 +391,7 @@ async function openEdit(row: any) {
       lossRate: Number(l.lossRate ?? 0),
       isKey: !!l.isKey,
       backflush: !!l.backflush,
+      operationSeq: l.operationSeq ?? null,
       unit: l.unit
     }))
   }
@@ -368,7 +401,15 @@ async function openEdit(row: any) {
   ].concat(data.lines.map((l: any) => ({
     erpMaterialId: l.componentMaterialId, code: l.materialCode, name: l.materialName, unit: l.unit
   })))
+  // 回填投入工序下拉：工序名来自行数据，选项按当前路线拉
+  await loadOperations(data.header.routingId)
   formVisible.value = true
+}
+
+/** 换路线：工序选项重载，已选的工序序号可能不属于新路线，统一清空 */
+async function onRoutingChange(val: any) {
+  form.value.items.forEach((i: any) => { i.operationSeq = null })
+  await loadOperations(val)
 }
 
 async function openDetail(row: any) {
@@ -401,7 +442,8 @@ async function save() {
       qtyPer: i.qtyPer,
       lossRate: i.lossRate,
       isKey: i.isKey,
-      backflush: i.backflush
+      backflush: i.backflush,
+      operationSeq: i.operationSeq ?? null
     }))
   }
   saving.value = true
@@ -489,6 +531,19 @@ async function handleDelete(row: any) {
     load()
   } catch {
     /* 请求拦截器已统一提示 */
+  }
+}
+
+async function loadOperations(routingId: any) {
+  if (!routingId) {
+    operationOptions.value = []
+    return
+  }
+  try {
+    const data = (await operationApi.list({ pageNum: 1, pageSize: 200, routingId })) as any
+    operationOptions.value = (data.records || []).filter((o: any) => o.seq != null)
+  } catch {
+    operationOptions.value = []
   }
 }
 

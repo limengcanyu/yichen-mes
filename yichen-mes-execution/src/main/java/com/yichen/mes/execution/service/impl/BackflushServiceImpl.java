@@ -100,13 +100,10 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
             log.debug("倒冲跳过：报工 {} 的工序任务或工单不存在", reportId);
             return existing;
         }
-        // 只认末工序：一期单层 BOM，组件在成品形成时才真正被消耗
+        // 组件挂在哪道工序就在哪道工序扣；operation_seq 为空表示末工序投入（一期口径）
         int maxSeq = workOrderService.tasks(order.getId()).stream()
                 .mapToInt(OperationTask::getSeq).max().orElse(task.getSeq());
-        if (task.getSeq() != maxSeq) {
-            log.debug("倒冲跳过：工序 {} 不是末工序（maxSeq={}）", task.getSeq(), maxSeq);
-            return existing;
-        }
+        boolean lastOperation = task.getSeq() == maxSeq;
 
         Bom bom = resolveBom(order);
         if (bom == null) {
@@ -119,9 +116,12 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
         }
         List<BomLineView> backflushLines = bomService.detail(bom.getId()).getLines().stream()
                 .filter(l -> ACTIVE.equals(l.getStatus()) && Boolean.TRUE.equals(l.getBackflush()))
+                .filter(l -> matchesOperation(l.getOperationSeq(), task.getSeq(), lastOperation))
                 .toList();
         if (backflushLines.isEmpty()) {
-            log.debug("倒冲跳过：BOM {} 没有开启倒冲的组件", bom.getCode());
+            // 正常路径：中间工序没有挂组件，或 BOM 没开倒冲——不建单也不落流水
+            log.debug("倒冲跳过：工序 {}（末工序={}）在 BOM {} 上没有需要倒冲的组件",
+                    task.getSeq(), lastOperation, bom.getCode());
             return existing;
         }
 
@@ -410,6 +410,16 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
     }
 
     /** 失败也要留痕：流水 FAILED + 异常事件，报工本身不受影响 */
+    /**
+     * 组件是否在本道工序投入：挂工序的看序号是否相等；不挂的归末工序（一期口径，保证存量 BOM 行为不变）。
+     */
+    private static boolean matchesOperation(Integer operationSeq, int taskSeq, boolean lastOperation) {
+        if (operationSeq == null) {
+            return lastOperation;
+        }
+        return operationSeq == taskSeq;
+    }
+
     private BackflushRecord fail(BackflushRecord existing, WorkOrder order, OperationTask task,
                                  WorkReport report, String type, String message) {
         BackflushRecord record = saveRecord(existing, order, task, report, null, FAILED, message);
