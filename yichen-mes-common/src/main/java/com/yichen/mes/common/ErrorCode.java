@@ -49,6 +49,9 @@ public enum ErrorCode {
     MATERIAL_ISSUE_OVER_REQUIRED(30026, "累计发料超出需求量"),
     MATERIAL_BATCH_MISMATCH(30027, "批次与物料不匹配"),
     OUTBOX_RETRY_REJECTED(30028, "该事件状态不允许重投"),
+    BOM_ALREADY_ACTIVE(30029, "该产品已有生效 BOM，请先归档旧版本"),
+    BOM_CYCLE(30030, "BOM 结构成环"),
+    BOM_STATUS_ERROR(30031, "BOM 状态不允许该操作"),
 
     ERP_UNAVAILABLE(40001, "ERP 不可用"),
     ERP_AUTH_FAILED(40002, "ERP 认证失败"),

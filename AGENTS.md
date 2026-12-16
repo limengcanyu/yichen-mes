@@ -42,7 +42,7 @@ yichen-mes/
 ├── yichen-mes-common/         # Result/ErrorCode/BusinessException/BaseEntity
 ├── yichen-mes-framework/      # JWT、Security、MyBatis-Plus、多租户、全局异常
 ├── yichen-mes-system/         # 平台底座：用户、角色权限（已实现）
-├── yichen-mes-base/           # 工厂建模、工艺路线（已实现；制造 BOM 未做）
+├── yichen-mes-base/           # 工厂建模、工艺路线、制造 BOM（已实现）
 ├── yichen-mes-execution/      # 工单、派工、报工、异常、Outbox（已实现）
 ├── yichen-mes-quality/        # 检验计划、检验单、NCR（已实现）
 ├── yichen-mes-trace/          # 批次、谱系、追溯（已实现）
@@ -134,24 +134,28 @@ mvn test    # H2 内存库，无需 Docker
 - **M7-C 物料主数据缓存（V13）**：`md_material` 只读快照（`erp_material_id` 业务唯一键）、带签名的 GET 拉 ERP `base/materials`、`updatedTimeAfter` 水位增量 + 分页合并 + 逻辑删除同步、定时 10 分钟与手动 `POST /base/materials/sync`、领料页物料列改远程搜索下拉并自动回填编码
 - **M7-D 领料红冲/退料（V14）**：`wo_material_issue` 增 `reverse_time/reversed_by`，`ISSUED → REVERSED`；红冲同事务回补批次（`CONSUMED → AVAILABLE`，`EXPIRED` 只补数量不改状态）+ 写 `RETURN` 谱系边 + 写 Outbox `MATERIAL_RETURNED`，`MaterialReturnHandler` 逐行推 ERP `inventory/inbound`（幂等键 `MR:<单号>:<行号>:RET`，不传 price）；前端 `ISSUED` 行「红冲」按钮；整单红冲，部分退料留到 BOM 之后
 - **M8-A Outbox 运维页（V15）**：`/system/outbox`「事件投递」——按状态/主题/关键词查失败事件、看完整载荷、单条与批量重投（仅 FAILED/DEAD 可重置为 NEW，SENT/NEW 返回 30028）；运维只改状态，投递仍只走 `OutboxDispatcher`
-- **前端 14 个页面**：登录、主框架、工作台、角色、事件投递、厂区、工艺路线、工单、领料发料、批次追溯、检验、PDA、看板、分析
+- **M8-B1 制造 BOM 主数据（V16）**：`/base/bom`「制造 BOM」——头行同表单编辑、DRAFT→ACTIVE→ARCHIVED 版本状态机、复制新版本（末位 +1）、发布校验（组件非自身/不重复/用量>0/损耗率 0≤x<1）、**环检测按通用递归写**（一期单层，为多级留口）、同产品 ACTIVE 唯一（库层部分唯一索引 + 30029）、Active 只读只能归档（30031）、成环 30030
+- **前端 15 个页面**：登录、主框架、工作台、角色、事件投递、厂区、工艺路线、制造 BOM、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
-**测试**：77 个 `@Test`，14 个测试类——报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、Outbox 运维 5、报表接口 5、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
+**测试**：84 个 `@Test`，15 个测试类——报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
 
-**前端质量**：14 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
+**前端质量**：15 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
 **真实浏览器回归（M7-B + M7-C）**：Playwright + 系统 Edge 逐页点，覆盖登录→菜单→新建→三级校验→物料下拉搜索→自动回填编码→保存→详情→发料→状态流转→筛选共 26 条断言，全绿。脚本 `/tmp/pw/browser-m7b.cjs`（临时文件，未入库）。
+
+**真机验收（M8-B1 BOM）**：V16 迁移成功；curl 建 2 行 BOM（关键件 + 5% 损耗）→ 发布 → 同产品再发布 30029 → 复制得 1.1 DRAFT → 组件填自身 30030；浏览器 19 条断言全绿（菜单、列表、远程选物料自动带名称/单位、保存、详情、发布、ACTIVE 只读、复制、重复发布提示、归档、草稿筛选、无 pageerror），脚本 `/tmp/pw/browser-m14.cjs`。过程中修掉页面 `await` 未包 `catch` 导致重复发布时冒 `pageerror: Object`（踩坑 14 的同类问题）。
 
 **真机验收（M7-D 红冲）**：ERP 18080 + MES 18081 实跑，发料 5 → ERP 库存 70→65、批次 20→15、`MATERIAL_ISSUED` SENT；红冲 → 单据 REVERSED、批次回 20、`RETURN` 谱系边、`MATERIAL_RETURNED` SENT（`MI20261215-004`）、ERP 65→70 且 `cost_price` 仍 10（未传 price 未稀释成本）；重复红冲 30025。浏览器 13 条断言全绿（脚本 `/tmp/pw/browser-m12.cjs`）。
 
 **空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
 
 **下一步（按顺序）：**
-1. **制造 BOM（M8-B，设计见 `docs/bom-design.md`）**：`base_bom`/`base_bom_line` + 版本状态机 + 工单引用 + 按 BOM 生成领料建议；分 B1 主数据、B2 工单联动两步（物料缓存已就绪，BOM 落地后领料按工单 BOM 带出并校验超领）
-2. 部分退料（按行退）：需新单据类型，等 BOM 落地后有"批领批退"的真实需求再做
-3. 设备采集网关（collector）与工位数据自动上报
+1. **M8-B2 工单联动**（设计见 `docs/bom-design.md` §5）：工单创建带出 `bom_id`、`GET /execution/work-orders/{id}/material-suggest` 按 BOM 算领料建议（口径 `qtyPer×planQty÷baseQty×(1+lossRate)`）、领料页「按 BOM 生成明细」按钮
+2. 部分退料（按行退）：需新单据类型，等 BOM 联动跑顺、有"批领批退"真实需求再做
+3. BOM 倒冲领料（M8-C，另起设计：完工按实际产出自动扣料 + 差异回补）
+4. 设备采集网关（collector）与工位数据自动上报
 
-**验收标准**：`mvn test` 通过（77 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（84 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

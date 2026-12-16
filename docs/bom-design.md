@@ -172,3 +172,14 @@ suggestQty = qtyPer × planQty ÷ base_qty × (1 + lossRate)，四舍五入保�
 - **不做生效日期**：版本靠人工发布控制，工厂实际也是"新版发布、旧版归档"的粗粒度节奏；生效日期容易做成半成品功能。
 - **BOM 与工艺路线只做弱关联**（`routing_id` 可空、不校验步骤级对应），强绑定需要工序级投入产出定义，属于 M8-C 之后。
 - **`base_qty` 口径风险**：现场若按"每 100 件"配比，用量换算必须除 `base_qty`，前后端都只走 `material-suggest` 一处计算，禁止页面自己乘。
+
+## 14. 实现与验收（M8-B1，2026-12-16）
+
+- 迁移 `V16__bom.sql`：`base_bom` + `base_bom_line`（含两个部分唯一索引）+ `wo_order.bom_id` + 权限 `base:bom`（id 64，ADMIN 绑定 70065）
+- 后端：`Bom` / `BomLine` 实体、`BomService` / `BomServiceImpl`、`BomController`（`/api/v1/base/boms`），错误码 `30029 BOM_ALREADY_ACTIVE` / `30030 BOM_CYCLE` / `30031 BOM_STATUS_ERROR`
+- 环检测：`dfsForCycle` 沿组件自身的 ACTIVE BOM 递归，深度上限 20——一期只展开单层，算法已按通用递归写
+- 前端：`src/api/bom.ts` + `src/views/base/Bom.vue`，路由 `/base/bom`，基础建模菜单加「制造 BOM」
+- 测试：`BomServiceTest` **7 用例**（草稿头行/发布与 ACTIVE 唯一/行校验四连/两产品成环/ACTIVE 只读与归档后重发/复制版本/列表关键词与行数），MES 全量 **84 个 `@Test`** 全绿
+- 真机：V16 迁移成功；curl 建 2 行 BOM（关键件 + 5% 损耗）→ 发布 → 同产品再发布 `30029` → 复制得 `1.1 DRAFT` → 组件填自身 `30030`
+- 浏览器：Playwright **19 条断言**全绿（菜单、列表、远程选物料自动带名称/单位、保存、详情、发布、ACTIVE 只读、复制、重复发布提示、归档、草稿筛选、无 pageerror），脚本 `/tmp/pw/browser-m14.cjs`
+- 过程中修掉：页面 `await bomApi.*` 未包 `catch`，重复发布被拒时冒 `pageerror: Object`（同 AGENTS 踩坑 15）

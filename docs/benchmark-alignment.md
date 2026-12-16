@@ -1,7 +1,7 @@
 # 对标基线：与主流 ERP / MRP 的概念映射（家族级文档）
 
 > 适用范围：`yichen-erp` + `yichen-mes` 两个仓库共用。
-> ⏳ 标记的是「设计已定、代码未实现」的对象（如 M8-B 的 BOM），其余均为已实现对象；每新增一个业务组件，在设计文档里写「对标基线」小节并引用本文，不重复抄。
+> ⏳ 标记「设计已定、代码未实现」的对象（当前无）；每新增一个业务组件，在设计文档里写「对标基线」小节并引用本文，不重复抄。
 > 对标基准：SAP S/4HANA、Oracle EBS、用友 U8/YonBIP、金蝶 K3Cloud、Odoo MRP。
 
 ## 1. 为什么写这份文档
@@ -36,15 +36,15 @@
 
 | 业务对象 | yichen（MES 表） | SAP | Oracle EBS | 用友 | 金蝶 | Odoo |
 |---|---|---|---|---|---|---|
-| 制造 BOM 头 ⏳ | `base_bom`（M8-B 已定设计，未实现） | MAST（物料-BOM 用途关联）+ STKO（头） | BOM_BILL_OF_MATERIALS | 物料清单 | BOM | `mrp.bom` |
-| BOM 行 ⏳ | `base_bom_line` | STPO（行）+ STAS（替代项） | BOM_COMPONENTS | 物料清单子项 | BOM 子项 | `mrp.bom.line` |
+| 制造 BOM 头 | `base_bom` | MAST（物料-BOM 用途关联）+ STKO（头） | BOM_BILL_OF_MATERIALS | 物料清单 | BOM | `mrp.bom` |
+| BOM 行 | `base_bom_line` | STPO（行）+ STAS（替代项） | BOM_COMPONENTS | 物料清单子项 | BOM 子项 | `mrp.bom.line` |
 | 工作中心 / 工位 / 设备 | `base_production_line` / `base_workshop` / `base_station` / `base_equipment` | 工作中心 CRHD + 能力 CRCO | 部门 / 资源 / 设备 | 工作中心 / 设备 | 工作中心 / 设备 | `mrp.workcenter` / `mrp.workcenter.capacity` |
 | 工艺路线 | `base_routing` + `base_operation` + `base_operation_step` | PLKO（头）+ PLPO（工序）+ MAPL（物料关联），CA01 | BOM_OPERATIONAL_ROUTINGS + 工序 | 工艺路线 | 工艺路线 | `mrp.routing` + `mrp.workcenter`（v17）/ `mrp.routing.workcenter`（≤v16） |
 | 工单 | `wo_order` | AUFK / AFKO（头）+ AFPO（行），CO01 | WIP_DISCRETE_JOBS | 生产订单 | 生产订单 | `mrp.production` |
 | 工序任务 | `wo_operation_task` | AFVV（工序）+ 状态库 JEST | WIP_OPERATIONS | 工序派工 | 工序计划 | `mrp.workorder` |
 | 报工 | `wo_work_report` | AFRU（工序确认），CO11N | WIP 报工/移动事务（最终落 MTL_MATERIAL_TRANSACTIONS） | 工序汇报 | 工序汇报 | `mrp.workcenter.productivity` |
 | 领料发料单 | `wo_material_issue` + `wo_material_issue_line` | 预留 RESB + 发货 261，以物料凭证承载（MIGO/MB1A） | MTL_MATERIAL_TRANSACTIONS（261 对应事务类型） | 材料出库单 | 生产领料单 | `stock.picking`（出库）/ `mrp.production` 消耗 |
-| 关键件/批次约束 ⏳ | `base_bom_line.is_key` + `tr_batch` | 批次管理 + 序列号 + 检验相关性 | Lot / Serial 控制 | 批次管理 | 批次管理 | `stock.lot` |
+| 关键件/批次约束 | `base_bom_line.is_key` + `tr_batch` | 批次管理 + 序列号 + 检验相关性 | Lot / Serial 控制 | 批次管理 | 批次管理 | `stock.lot` |
 | 批次谱系 | `tr_genealogy_edge` | 批次追溯（Batch Where-Used，CHVW） | 批次谱系视图 | 追溯查询 | 批次追溯 | `stock.move.line` 链 |
 | 检验单 / 检验项 | `qa_inspection_order` / `qa_inspection_item` | QALS（检验批）+ QAVE，QA01/QE01/QA11 | QA 模块检验单 | 检验单 | 检验单 | `quality.check` / `quality.point` |
 | 不合格品处理 | `qa_ncr` | 质量通知 QMEL（8D / 不良处理） | 不良处置单 | 不合格品处理单 | 不合格品处理 | 质检失败 → 处理单 |
