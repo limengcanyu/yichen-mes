@@ -146,6 +146,7 @@ mvn test    # H2 内存库，无需 Docker
 - **M8-B3 物料齐套校验（V17）**：`GET /api/v1/execution/orders/{id}/shortage-check` 按 BOM 算需求（复用 `MaterialSuggestService`，与领料建议同源）、结存走 `MaterialStockPort`，返回 `ready/unknownCount/message/lines`；`ready=true` 当且仅当无 `shortage>0` 行，**结存未知（null）不算缺料**只计 `unknownCount`，无 BOM 直接 ready 不拦；下达改为 `release(id, force)`：非齐套抛 `30032 MATERIAL_SHORTAGE`（消息列前 3 条缺料），`force=true` 则生成 `MATERIAL_SHORTAGE/OPEN` 异常事件留痕后放行；工单页 `SCHEDULED` 行「齐套 / 下达」弹窗展示结论 + 明细，缺料只给「强制下达」二次确认
 - **M8-D 倒冲差异补领（V20）**：`wo_backflush` 加 `supplemented_qty/last_supplement_time`，`POST /execution/backflush/{id}/supplement` 对 `PARTIAL/FAILED` 流水按**工单累计缺口**（`BomQty` 总需求 − 已倒冲量）补扣：FEFO 分配、复用 `issueBackflush` 建新 `MB` 单（remark 指向 BF 单号）、缺口补齐置 `DONE`、仍缺留 `PARTIAL` 并写 message；`issue_id` 语义为**最近一张**领料单。已 `DONE` 再补 → 30036；完全无批次 → 30032 且不落任何单据。补到一部分不再堆缺料事件（只有一件没补到才新开），避免运维页刷屏。前端工单抽屉 `PARTIAL` 行「补领」按钮 + 「补领量」列
 - **M8-C BOM 倒冲领料（V18）**：BOM 行 `backflush` 开关（默认关）+ 末工序报工按产出自动扣料——报工事务 `afterCommit` 触发，独立事务建 `MB` 领料单并立即发料（复用 M7-B 扣批次/谱系/Outbox），失败只落 `wo_backflush`（DONE/PARTIAL/FAILED）与 `BACKFLUSH_SHORTAGE`/`BACKFLUSH_FAILED` 异常，**绝不阻塞报工**；批次 FEFO 自动选批、不足部分扣；累计按「BACKFLUSH 且 ISSUED 的领料行」封顶防超领；用量公式统一收敛到 `base.support.BomQty`（领料建议/齐套/倒冲同一份）；前端 BOM 页倒冲开关+标签、工单抽屉倒冲记录（FAILED 可补倒冲）、领料页来源列与筛选
+- **M7-D 退料成本口径（对齐 SAP 261/262，跨两仓）**：`MATERIAL_RETURNED` 载荷新增 `sourceIssueDocNo`（被退/被冲的原领料单号，红冲时=本单号、退料时=被退 MR 单号），`issueDocNo` 语义与幂等键不动；`MaterialReturnHandler` 请求带 `sourceBizNo`，由 ERP 按原出库单价入账，不再用「当前结存成本」，期间入库造成的价差不再灌进存货金额；旧载荷无该字段时回落到 `issueDocNo`。设计见 ERP `docs/material-return-cost-design.md`
 - **前端 15 个页面**：登录、主框架、工作台、角色、事件投递、厂区、工艺路线、制造 BOM、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
 **测试**：107 个 `@Test`，20 个测试类——报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、倒冲差异补领 5、齐套校验 4、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
@@ -162,6 +163,8 @@ mvn test    # H2 内存库，无需 Docker
 
 **真机验收（M8-D 倒冲差异补领）**：V20 迁移成功。历史 `BF202612160002`（`WO202612160012`，需 84 实扣 79 差 5）补领 → 新单 `MB202612160003`（`BACKFLUSH/ISSUED`，remark「倒冲差异补领：BF202612160002」）、批次 49→44、累计倒冲 84 = 需求、流水 `DONE`/`supplementedQty=5`；ERP `MES_OUT -5`。再演一轮完整缺料：`WO202612160014`（计划 40，需求 84）报工 → `BF202612160003 PARTIAL`（实扣 44 差 40），补批次 50 后**浏览器点「补领」** → `MB202612160005` 扣 40、状态变「已扣料」、补领量 40、累计仍 84；ERP 侧因结存只有 2 被拒成 `DEAD`，用 ERP 盘点（`CK20261216-001` 调到 200）+ MES Outbox 重投把 `MB...004/005` 补投成功，ERP 台账余额链 200→192→148→108 自洽。浏览器 12 条断言全绿（列表定位、部分扣料标签、补领按钮、确认框口径、成功提示、状态转已扣料、补领量 40、DONE 无补领按钮、0 pageerror），脚本 `/tmp/pw/browser-m19.cjs`
 
+**真机验收（M7-D 退料成本口径）**：ERP 抬价到 13.3333 后，`MR202612160006` 退 1 → `RT202612160008`，ERP `inv_transaction` 入账 `cost_amount=10`（原发料价）、结存 121 @ 13.3058（= (1600+10)/121，未传原价会是 13.3333）；`MR202612160008` 发 3 后整单红冲，出入库各 39.9174（= 3×13.3058 原出库价）。`sys_outbox` 载荷 `sourceIssueDocNo` 与预期一致。浏览器 9 条断言全绿（行「实发 8 / 已退 1 / 可退 7 / 部分退回」、退料记录与备注、0 pageerror），脚本 `/tmp/pw/browser-m20.cjs`
+
 **真机验收（M7-D 补全 部分退料）**：V19 迁移成功。造 `MAT-001` 批次 `MAT-001-20261216-0002`（50），新工单 `WO202612160013` → 领料单 `MR202612160003` 发 8 → 批次 50→42；退 3 → `RT202612160001`，MES 批次 42→**45**、行 `returned_qty=3`/`PARTIAL_RETURNED`、单头仍 `ISSUED`、`RETURN` 谱系边 +3、`MATERIAL_RETURNED` SENT（`issueDocNo=RT202612160001`）；ERP `inv_transaction` 落 `MES_IN / RT202612160001 / +3 / 余额 3`。再整单红冲 → **30035**（`已有 N 笔退料记录`）。补造 `MR202612160005` 后浏览器跑 13 条断言全绿（已退/可退列、退料对话框提交、退料记录刷新、红冲被拒提示、0 pageerror），脚本 `/tmp/pw/browser-m18.cjs`。踩坑：`act()` 只有 try/finally 没 catch，红冲被业务拒绝时请求 reject 冒成 `unhandledrejection` → 控制台 `pageerror`（已补 catch 吞掉，提示仍由 request 拦截器出）
 
 **真机验收（M8-C 倒冲）**：V18 迁移成功。**ACTIVE BOM 只读**，实际做法是复制 `BOM-MES-E2E 1.0 → 1.1 DRAFT`、把 `MAT-001` 行开倒冲、归档 1.0 后发布 1.1。造 `MAT-001` 批次 100，新工单（计划 10）下达→派工→开工→**末工序报工 10**：`BF202612160001 DONE` 生成 `MB202612160001`（`BACKFLUSH`/`ISSUED`，行 21.0000 全走一个批次），MES 批次 100→79、`MATERIAL_ISSUED` SENT、ERP `inv_stock` 100→79 且 `inv_transaction.biz_no=MB202612160001`（`MES_ISSUE -21`）。缺料路径：计划 40（需求 84 > 结存 79）被齐套闸门拦 `30032`，`force=true` 下达后报工 → `BF...0002 PARTIAL`、`MB...0002` 扣 79、批次归零、`BACKFLUSH_SHORTAGE`（`MAT-001 需 84 实扣 79（差 5）`）、报工仍成功；重复补倒冲返回 PARTIAL 不追加（符合设计）。浏览器 11 条断言全绿（BOM 详情倒冲标签、工单抽屉倒冲记录+MB 单号、领料页来源筛选与标签、0 pageerror），脚本 `/tmp/pw/browser-m17.cjs`。
@@ -171,7 +174,7 @@ mvn test    # H2 内存库，无需 Docker
 **空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
 
 **下一步（按顺序）：**
-1. 退料回冲 ERP 成本差异（当前退回按 ERP 现结存成本入账，未做退料差异单）
+1. 倒冲负差异（实际耗用 < 标准，需把多扣的料退回去）——要先定 ERP 侧成本回冲与单据口径
 2. 设备采集网关（collector）与工位数据自动上报
 3. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲，需与 ERP 成本口径一起定
 

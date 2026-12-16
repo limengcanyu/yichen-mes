@@ -352,6 +352,8 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
             // LinkedHashMap：batchNo 可空，Map.of 不接受 null
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("issueDocNo", header.getDocNo());
+            // 退料/红冲按原发料成本回冲 ERP：红冲时被冲的就是这张单
+            payload.put("sourceIssueDocNo", header.getDocNo());
             payload.put("workOrderDocNo", header.getWorkOrderDocNo());
             List<Map<String, Object>> linePayloads = new ArrayList<>();
             for (MaterialIssueLine line : lines) {

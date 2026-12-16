@@ -12,7 +12,11 @@ import java.util.List;
 @Data
 public class MaterialReturnedPayload {
 
+    /** 本次要入账的单号：红冲时=原领料单号，退料时=RT 退料单号（幂等键用它） */
     private String issueDocNo;
+
+    /** 被退/被冲的原领料单号：ERP 按它的出库单价回冲成本；旧载荷没有该字段时回落到 issueDocNo */
+    private String sourceIssueDocNo;
 
     private String workOrderDocNo;
 

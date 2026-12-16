@@ -24,5 +24,8 @@ public class StockWriteRequest {
     /** 外部业务单号（工单号），写入 ERP 库存流水 biz_no */
     private String externalNo;
 
+    /** 本次入库冲销的原出库业务单号（ERP 按它的出库单价入账）；出库接口忽略 */
+    private String sourceBizNo;
+
     private String remark;
 }

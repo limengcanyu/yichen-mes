@@ -120,6 +120,8 @@ class MaterialReturnTest {
         JsonNode payload = objectMapper.readTree(event.getPayload());
         assertEquals(detail.getHeader().getDocNo(), payload.path("issueDocNo").asText(),
                 "ERP 幂等键要按退料单号走，避免和整单红冲撞键");
+        assertEquals(detail.getHeader().getIssueDocNo(), payload.path("sourceIssueDocNo").asText(),
+                "成本回冲要带被退领料单号，ERP 才能按原发料价入账");
         assertEquals(3, payload.path("lines").get(0).path("quantity").asInt());
         assertEquals(batch.getBatchNo(), payload.path("lines").get(0).path("batchNo").asText());
     }

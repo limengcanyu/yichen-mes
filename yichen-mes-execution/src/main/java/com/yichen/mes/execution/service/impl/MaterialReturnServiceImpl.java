@@ -190,6 +190,8 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("issueDocNo", header.getDocNo());
+            // 退料入账单号是 RT 单，但成本要按被退领料单的原发料价回冲
+            payload.put("sourceIssueDocNo", header.getIssueDocNo());
             payload.put("workOrderDocNo", header.getWorkOrderDocNo());
             List<Map<String, Object>> linePayloads = new ArrayList<>();
             for (MaterialReturnLine line : lines) {

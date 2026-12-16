@@ -257,6 +257,8 @@ class MaterialIssueFlowTest {
         assertEquals("NEW", event.getSendStatus());
         JsonNode payload = objectMapper.readTree(event.getPayload());
         assertEquals(reversed.getHeader().getDocNo(), payload.path("issueDocNo").asText());
+        assertEquals(reversed.getHeader().getDocNo(), payload.path("sourceIssueDocNo").asText(),
+                "红冲时被冲的就是本单，成本按本单原出库价回冲");
         assertEquals(1, payload.path("lines").size());
         assertEquals(8, payload.path("lines").get(0).path("quantity").asInt());
         assertEquals(batch.getBatchNo(), payload.path("lines").get(0).path("batchNo").asText());

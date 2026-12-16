@@ -63,8 +63,13 @@ public class MaterialReturnHandler {
             request.setWarehouseId(warehouseId);
             request.setQuantity(quantity);
             request.setExternalNo(payload.getIssueDocNo());
-            // price 留空 → ERP 沿用当前结存成本
-            request.setRemark("MES 领料红冲，工单 " + defaultString(payload.getWorkOrderDocNo())
+            // 带原领料单号：ERP 按原发料成本回冲，结存成本在这期间变过也不会灌入价差
+            request.setSourceBizNo(sourceIssueDocNo(payload));
+            // price 仍留空：退料成本由 ERP 依据原出库单价推算，MES 不猜成本
+            String origin = sourceIssueDocNo(payload);
+            boolean isReversal = origin.equals(payload.getIssueDocNo());
+            request.setRemark((isReversal ? "MES 领料红冲" : "MES 退料（原领料单 " + origin + "）")
+                    + "，工单 " + defaultString(payload.getWorkOrderDocNo())
                     + (StringUtils.hasText(line.getBatchNo()) ? "，批次 " + line.getBatchNo() : ""));
 
             StockWriteResponse response = client.inbound(request);
@@ -76,6 +81,12 @@ public class MaterialReturnHandler {
         log.info("领料单 {} 红冲入库成功：{} 行，bizNos={}，幂等命中 {} 行",
                 payload.getIssueDocNo(), payload.getLines().size(), bizNos, idempotentHits);
         return "bizNos=" + bizNos + (idempotentHits > 0 ? "（幂等命中 " + idempotentHits + " 行）" : "");
+    }
+
+    /** 旧载荷没有 sourceIssueDocNo：按红冲语义回落到 issueDocNo 本身 */
+    private String sourceIssueDocNo(MaterialReturnedPayload payload) {
+        return StringUtils.hasText(payload.getSourceIssueDocNo())
+                ? payload.getSourceIssueDocNo() : payload.getIssueDocNo();
     }
 
     private String defaultString(String value) {
