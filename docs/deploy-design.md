@@ -86,3 +86,8 @@ ERP 对接、管理员密码、JWT 密钥这些原本就支持 `${VAR:default}`�
 - 没有做多副本/负载均衡，单机单实例定位。
 - 没有 HTTPS：生产应在前面挂 Nginx/Caddy 反向代理并签证书，本方案只管到 80。
 - 生产库默认口令在 `.env`，脚本只做占位检查，真正的密钥管理（KMS/Vault）不在范围内。
+
+## 8. 后续可做（M13-D 候选，暂缓）
+
+与 ERP+MES 合并部署同一件事，见 `yichen-erp/docs/deploy-design.md` §5：共享 `yichen-net`、MES 的 `YICHEN_MES_ERP_BASE_URL` 改指 `http://yichen-erp-app:18080`、顶层 `deploy-all.sh` 串起「起 ERP → 注册开放平台应用 → 生成 MES .env → 起 MES」。2026-12-16 决定暂缓，现状用 `host.docker.internal` + `.env` 手填 key/secret 即可。
+

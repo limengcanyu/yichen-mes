@@ -232,6 +232,7 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 1. 采集二期：PLC/OPC-UA 协议适配、设备实时 OEE（用真实运行/停机时间替换报表里的近似口径）
 2. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲，需与 ERP 成本口径一起定
 3. 质检库存维度（`inv_stock` 加库存状态：非限制/质检/冻结），把「不合格品照常入账」升级为 SAP 式质检库存
+4. （M13-D 候选，已决定暂缓）与 ERP 合并部署：共享 network + 顶层 `deploy-all.sh` + 开放平台应用种子，见 `docs/deploy-design.md` §8
 
 **验收标准**：`mvn test` 通过（161 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
