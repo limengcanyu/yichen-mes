@@ -45,7 +45,7 @@ YICHEN_MES_ADMIN_PASSWORD='Your@Pass123' \
 ### 4. 跑测试（无需 Docker，H2 内存库）
 
 ```bash
-mvn test        # 107 个测试全绿
+mvn test        # 110 个测试全绿
 ```
 
 完整部署说明（环境变量、PDA、生产提示、FAQ）见 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。

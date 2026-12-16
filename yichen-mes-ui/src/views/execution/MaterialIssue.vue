@@ -176,6 +176,8 @@
     <el-dialog v-model="returnVisible" title="退料（按领料行退数量）" width="720px">
       <el-alert type="info" :closable="false" show-icon
         title="退料一次过账：回补原批次并推送 ERP 入库；已有退料的领料单不能再整单红冲。" class="mb12" />
+      <el-alert v-if="returnForm.issueType === 'BACKFLUSH'" type="warning" :closable="false" show-icon
+        title="倒冲单退料 = 确认实际少耗：只减少净耗用与 ERP 成本，不会重新打开倒冲缺口（要作废整次倒冲请整单红冲）。" class="mb12" />
       <el-table :data="returnForm.lines" border size="small">
         <el-table-column prop="materialCode" label="物料编码" min-width="130" />
         <el-table-column prop="batchNo" label="批次号" min-width="170">
@@ -360,7 +362,12 @@ async function openEdit(row: any) {
 }
 
 async function openDetail(row: any) {
-  detail.value = await materialIssueApi.detail(row.id)
+  try {
+    detail.value = await materialIssueApi.detail(row.id)
+  } catch (e: any) {
+    ElMessage.error(e?.message || '领料单详情加载失败')
+    return
+  }
   returns.value = []
   detailVisible.value = true
   try {
@@ -386,6 +393,7 @@ function lineStatusLabel(status: string) {
 function openReturn() {
   returnForm.issueId = detail.value?.header?.id
   returnForm.remark = ''
+  returnForm.issueType = detail.value?.header?.issueType
   returnForm.lines = returnableLines.value.map((l: any) => ({
     issueLineId: l.id,
     materialCode: l.materialCode,

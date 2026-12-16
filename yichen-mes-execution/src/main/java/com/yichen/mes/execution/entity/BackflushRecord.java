@@ -46,4 +46,16 @@ public class BackflushRecord extends BaseEntity {
     /** 生成的领料单号（查询时回填，非库表列） */
     @TableField(exist = false)
     private String issueDocNo;
+
+    /** 本单已扣料量（查询时汇总领料行，非库表列） */
+    @TableField(exist = false)
+    private BigDecimal issuedQty;
+
+    /** 本单已退料量（负差异确认后退回的量，非库表列） */
+    @TableField(exist = false)
+    private BigDecimal returnedQty;
+
+    /** 净耗用 = 已扣 − 已退（成本与差异口径，非库表列） */
+    @TableField(exist = false)
+    private BigDecimal netQty;
 }

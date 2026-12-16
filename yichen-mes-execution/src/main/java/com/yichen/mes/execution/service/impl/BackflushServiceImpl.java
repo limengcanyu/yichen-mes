@@ -320,6 +320,29 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
             Map<Long, String> docNos = issueMapper.selectBatchIds(issueIds).stream()
                     .collect(Collectors.toMap(MaterialIssue::getId, MaterialIssue::getDocNo));
             records.forEach(r -> r.setIssueDocNo(docNos.get(r.getIssueId())));
+            // 已扣 / 已退 / 净耗：退料只减少净耗用，不影响「已倒冲量」口径
+            Map<Long, MaterialIssueLine> sums = new HashMap<>();
+            for (MaterialIssueLine line : issueLineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
+                    .in(MaterialIssueLine::getIssueId, issueIds))) {
+                MaterialIssueLine agg = sums.computeIfAbsent(line.getIssueId(), key -> {
+                    MaterialIssueLine blank = new MaterialIssueLine();
+                    blank.setIssueQty(BigDecimal.ZERO);
+                    blank.setReturnedQty(BigDecimal.ZERO);
+                    return blank;
+                });
+                agg.setIssueQty(agg.getIssueQty().add(
+                        line.getIssueQty() == null ? BigDecimal.ZERO : line.getIssueQty()));
+                agg.setReturnedQty(agg.getReturnedQty().add(
+                        line.getReturnedQty() == null ? BigDecimal.ZERO : line.getReturnedQty()));
+            }
+            records.forEach(r -> {
+                MaterialIssueLine agg = sums.get(r.getIssueId());
+                if (agg != null) {
+                    r.setIssuedQty(agg.getIssueQty());
+                    r.setReturnedQty(agg.getReturnedQty());
+                    r.setNetQty(agg.getIssueQty().subtract(agg.getReturnedQty()));
+                }
+            });
         }
         return records;
     }

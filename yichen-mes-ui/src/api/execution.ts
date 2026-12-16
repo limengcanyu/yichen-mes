@@ -19,6 +19,8 @@ export const workOrderApi = {
   backflush: (id: number | string) => request.get(`${base}/orders/${id}/backflush`),
   /** 手工补倒冲：只对 FAILED 的报工重试，幂等 */
   retryBackflush: (reportId: number | string) => request.post(`${base}/reports/${reportId}/backflush`),
+  /** 用料差异：ACTIVE BOM 标准需求 vs 实耗（已发 − 已退），BOM 外领料单列 */
+  materialVariance: (id: number | string) => request.get(`${base}/orders/${id}/material-variance`),
   /** 倒冲差异补领：按工单累计缺口补扣，库存不足只补到能补的量 */
   supplementBackflush: (recordId: number | string) => request.post(`${base}/backflush/${recordId}/supplement`),
   hold: (id: number, exceptionId: number) =>

@@ -1,0 +1,77 @@
+package com.yichen.mes.execution.dto;
+
+import lombok.Data;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 工单用料差异视图：应耗（BOM 标准）vs 实耗（已领 − 已退）。
+ * <p>
+ * 口径见 docs/material-variance-design.md：标准需求固定，差异只呈现，不反过来改需求；
+ * 部分退料只减少净耗用，不重新打开倒冲缺口。
+ */
+@Data
+public class MaterialVarianceView {
+
+    private Long orderId;
+
+    private String orderDocNo;
+
+    private BigDecimal planQty;
+
+    /** 无 BOM 时为空 */
+    private String bomCode;
+
+    private String bomVersion;
+
+    /** 按 ACTIVE BOM 组件逐行 */
+    private List<Line> lines = new ArrayList<>();
+
+    /** 工单领了但 BOM 没有的物料（计划外领料），不计差异 */
+    private List<Extra> extraLines = new ArrayList<>();
+
+    @Data
+    public static class Line {
+
+        private Long materialId;
+
+        private String materialCode;
+
+        /** BOM 标准需求（含损耗率），口径与领料建议/齐套/倒冲一致 */
+        private BigDecimal demandQty;
+
+        /** 已发料数量（ISSUED 单据的行合计） */
+        private BigDecimal issuedQty;
+
+        /** 已退料数量 */
+        private BigDecimal returnedQty;
+
+        /** 净耗用 = 已发 − 已退 */
+        private BigDecimal netQty;
+
+        /** 差异 = 净耗 − 需求：正超耗、负少耗 */
+        private BigDecimal variance;
+
+        /** 该组件是否开启倒冲 */
+        private Boolean backflush;
+
+        /** OVER 超耗 / UNDER 少耗（负差异） / MATCH 相符 */
+        private String verdict;
+    }
+
+    @Data
+    public static class Extra {
+
+        private Long materialId;
+
+        private String materialCode;
+
+        private BigDecimal issuedQty;
+
+        private BigDecimal returnedQty;
+
+        private BigDecimal netQty;
+    }
+}

@@ -96,6 +96,56 @@
           </template>
         </el-table-column>
       </el-table>
+      <div class="variance-box">
+        <el-divider content-position="left">用料差异（BOM 标准需求 vs 实耗 = 已发 − 已退）</el-divider>
+        <div class="variance-tip">
+          <span v-if="variance && variance.bomCode">BOM {{ variance.bomCode }} / {{ variance.bomVersion }}</span>
+          <span v-else>工单没有 BOM，只列实际领料</span>
+          <span class="tip-sub">差异为负 = 少耗（负差异），退料只减少净耗用，不会重新打开倒冲缺口</span>
+        </div>
+        <el-table :data="variance?.lines || []" border size="small" v-loading="varianceLoading">
+          <el-table-column prop="materialCode" label="物料" min-width="140">
+            <template #default="{ row }">
+              {{ row.materialCode || row.materialId }}
+              <el-tag v-if="row.backflush" type="warning" size="small">倒冲</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="标准需求" width="110">
+            <template #default="{ row }">{{ row.demandQty }}</template>
+          </el-table-column>
+          <el-table-column label="已领" width="100">
+            <template #default="{ row }">{{ row.issuedQty }}</template>
+          </el-table-column>
+          <el-table-column label="已退" width="100">
+            <template #default="{ row }">{{ row.returnedQty }}</template>
+          </el-table-column>
+          <el-table-column label="净耗" width="100">
+            <template #default="{ row }">{{ row.netQty }}</template>
+          </el-table-column>
+          <el-table-column label="差异" width="110">
+            <template #default="{ row }">
+              <el-tag :type="row.verdict === 'OVER' ? 'danger' : row.verdict === 'UNDER' ? 'success' : 'info'" size="small">
+                {{ row.verdict === 'MATCH' ? '相符' : row.variance }}
+              </el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-table v-if="(variance?.extraLines || []).length" :data="variance?.extraLines || []" border size="small" class="mt12">
+          <el-table-column label="计划外领料（BOM 里没有）" min-width="160">
+            <template #default="{ row }">{{ row.materialCode || row.materialId }}</template>
+          </el-table-column>
+          <el-table-column label="已领" width="110">
+            <template #default="{ row }">{{ row.issuedQty }}</template>
+          </el-table-column>
+          <el-table-column label="已退" width="110">
+            <template #default="{ row }">{{ row.returnedQty }}</template>
+          </el-table-column>
+          <el-table-column label="净耗" width="110">
+            <template #default="{ row }">{{ row.netQty }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
+
       <div class="backflush-box">
         <el-divider content-position="left">倒冲记录（末工序报工后按 BOM 自动扣料）</el-divider>
         <el-table :data="backflushRecords" border size="small" v-loading="backflushLoading">
@@ -112,6 +162,15 @@
           </el-table-column>
           <el-table-column label="补领量" width="100">
             <template #default="{ row }">{{ row.supplementedQty || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="已扣" width="90">
+            <template #default="{ row }">{{ row.issuedQty ?? '-' }}</template>
+          </el-table-column>
+          <el-table-column label="已退" width="90">
+            <template #default="{ row }">{{ row.returnedQty ?? '-' }}</template>
+          </el-table-column>
+          <el-table-column label="净耗" width="90">
+            <template #default="{ row }">{{ row.netQty ?? '-' }}</template>
           </el-table-column>
           <el-table-column prop="message" label="说明" min-width="260" show-overflow-tooltip>
             <template #default="{ row }">{{ row.message || '-' }}</template>
@@ -247,6 +306,8 @@ const taskDrawer = ref(false)
 const taskLoading = ref(false)
 const currentOrder = ref<Row | null>(null)
 const tasks = ref<any[]>([])
+const variance = ref<any>(null)
+const varianceLoading = ref(false)
 const backflushRecords = ref<any[]>([])
 const backflushLoading = ref(false)
 const backflushRetrying = ref<string | null>(null)
@@ -366,8 +427,20 @@ async function openTasks(row: Row) {
   await loadBackflush()
 }
 
+async function loadVariance() {
+  if (!currentOrder.value?.id) return
+  varianceLoading.value = true
+  try {
+    variance.value = await workOrderApi.materialVariance(currentOrder.value.id) as unknown as any
+  } catch (e: any) {
+    variance.value = null
+    ElMessage.error(e?.message || '用料差异加载失败')
+  } finally { varianceLoading.value = false }
+}
+
 async function loadBackflush() {
   if (!currentOrder.value) return
+  loadVariance()
   backflushLoading.value = true
   try {
     backflushRecords.value = await workOrderApi.backflush(currentOrder.value.id) as unknown as any[]
@@ -501,6 +574,9 @@ onMounted(async () => {
 .toolbar { display: flex; align-items: center; margin-bottom: 12px; }
 .pager { margin-top: 12px; justify-content: flex-end; }
 .drawer-tip { margin-bottom: 12px; }
+.variance-box { margin-bottom: 8px; }
+.variance-tip { display: flex; gap: 12px; align-items: baseline; margin-bottom: 8px; font-size: 13px; }
+.variance-tip .tip-sub { color: var(--el-text-color-secondary); }
 .exception-box { margin-top: 20px; }
 .hold-tip { display: flex; align-items: center; gap: 8px; color: #f56c6c; margin-top: 8px; }
 .check-summary {

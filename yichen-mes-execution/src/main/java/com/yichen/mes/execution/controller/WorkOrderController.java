@@ -8,6 +8,8 @@ import com.yichen.mes.common.Result;
 import com.yichen.mes.execution.entity.OperationTask;
 import com.yichen.mes.execution.dto.MaterialSuggest;
 import com.yichen.mes.execution.dto.ShortageCheck;
+import com.yichen.mes.execution.dto.MaterialVarianceView;
+import com.yichen.mes.execution.service.MaterialVarianceService;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.service.MaterialSuggestService;
 import com.yichen.mes.execution.service.ShortageCheckService;
@@ -26,6 +28,7 @@ public class WorkOrderController {
     private final WorkOrderService service;
     private final MaterialSuggestService suggestService;
     private final ShortageCheckService shortageCheckService;
+    private final MaterialVarianceService materialVarianceService;
 
     @GetMapping
     public Result<IPage<WorkOrder>> list(@RequestParam(defaultValue = "1") long pageNum,
@@ -48,6 +51,12 @@ public class WorkOrderController {
     @GetMapping("/{id}/material-suggest")
     public Result<MaterialSuggest> materialSuggest(@PathVariable Long id) {
         return Result.ok(suggestService.suggest(id));
+    }
+
+    /** 用料差异：ACTIVE BOM 标准需求 vs 实耗（已发 − 已退），BOM 外领料单列 */
+    @GetMapping("/{id}/material-variance")
+    public Result<MaterialVarianceView> materialVariance(@PathVariable Long id) {
+        return Result.ok(materialVarianceService.byWorkOrder(id));
     }
 
     @PostMapping
