@@ -71,3 +71,15 @@
 - 不做 PO 明细/入库批次钻取（ERP 有采购入库页，MES 不重复造）；
 - 不做跨租户批量查询与历史归档；
 - 不做「已作废 PR 自动作废 MES 批次」——作废是人的决定，页面只如实显示 `已关闭`。
+
+## 8. M12-G 追加：下单进度（已下单 / 未下单）
+
+M12-F 让 ERP 支持请购单**部分转单**，「已审批但还有余量没下采购」成了常态，MES 原来只能看到「入库进度」——
+入库只反映已转出的部分，剩下的 20 件到底有没有下采购，页面看不出来。
+
+- ERP 回查字段新增 `convertedQty` / `remainingQty`（`requestedQty - convertedQty`），口径在 ERP 侧算，MES 只展示；
+- MES「最近的推送」表加一列「下单进度」：`已下单 / 请购`；`remainingQty > 0` 时附橙色「还剩 N」标签（tooltip 说明可继续在 ERP 转单），`= 0` 显示绿色「已下完」；
+- `RequisitionProgress` record 与 `ErpRequisitionProgress` DTO 同步加两个字段（两仓同名 DTO 必须一一对应，否则 Jackson 静默丢字段）；
+- 未转单（`orderNo` 为空）仍显示 `—`：没有采购单时「已下单 0 / 请购 N」只是噪音，页面用状态列区分「已审批未转单」。
+
+验收：MES 推一张请购 → ERP 部分转单 → MES 需求页该批次显示 `已下单 30 / 请购 84`、橙色「还剩 54」；ERP 转完后显示「已下完」。MES 173 个 `@Test` 全绿（`RequirementPushTest` 补 `convertedQty/remainingQty` 透传断言）。

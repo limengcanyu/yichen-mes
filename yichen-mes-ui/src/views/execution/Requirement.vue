@@ -111,6 +111,21 @@
       <el-table-column label="采购订单" width="160">
         <template #default="{ row }">{{ row.progress?.orderNo || '—' }}</template>
       </el-table-column>
+      <el-table-column label="下单进度" width="150">
+        <template #default="{ row }">
+          <template v-if="row.progress?.orderNo">
+            <span class="mono">{{ fmt(row.progress.convertedQty ?? 0) }} / {{ fmt(row.progress.requestedQty ?? 0) }}</span>
+            <el-tooltip v-if="Number(row.progress.remainingQty || 0) > 0"
+              :content="`还有 ${fmt(row.progress.remainingQty)} 未下采购，可在 ERP 请购单上继续转单`" placement="top">
+              <el-tag type="warning" size="small" effect="light" class="order-left">
+                还剩 {{ fmt(row.progress.remainingQty) }}
+              </el-tag>
+            </el-tooltip>
+            <el-tag v-else type="success" size="small" effect="light" class="order-left">已下完</el-tag>
+          </template>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
       <el-table-column label="入库进度" width="130" align="right">
         <template #default="{ row }">{{ receiveProgress(row) }}</template>
       </el-table-column>
@@ -245,6 +260,8 @@ const prStatusType = (status?: string) =>
   ({ CONVERTED: 'success', APPROVED: 'success', SUBMITTED: 'warning', REJECTED: 'danger',
     MISSING: 'danger', CLOSED: 'info' }[status || ''] || 'info')
 
+/** 下单进度：已转采购 / 请购；部分转单（M12-F）时还有余量没下采购，用橙色标签点出来 */
+
 /** 入库进度：转单后显示「已入库 / 请购数量」，未转单没有意义 */
 function receiveProgress(row: any) {
   const progress = row.progress
@@ -339,6 +356,11 @@ async function pushRequisition(pushNo?: string) {
 
 .unknown-tip {
   color: #909399;
+}
+
+/* 下单进度：数量 + 「还剩/已下完」标签 */
+.order-left {
+  margin-left: 6px;
 }
 
 .hint {

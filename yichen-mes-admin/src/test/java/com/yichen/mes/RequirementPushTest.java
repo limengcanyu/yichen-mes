@@ -251,7 +251,7 @@ class RequirementPushTest {
         pushService.push(null, null, null, true, null, "带进度");
         PortStub.progressValues.put("PR-TEST-001", new RequisitionProgress(
                 "PR-TEST-001", "CONVERTED", "PO-TEST-001", "DRAFT",
-                new BigDecimal("22"), new BigDecimal("10"), false));
+                new BigDecimal("22"), new BigDecimal("22"), BigDecimal.ZERO, new BigDecimal("10"), false));
 
         List<PurchaseRequisitionPush> records = pushService.recent(10, true);
 
@@ -261,6 +261,8 @@ class RequirementPushTest {
         assertEquals("CONVERTED", record.getProgress().status());
         assertEquals("PO-TEST-001", record.getProgress().orderNo());
         assertEquals(0, new BigDecimal("10").compareTo(record.getProgress().receivedQty()));
+        assertEquals(0, new BigDecimal("22").compareTo(record.getProgress().convertedQty()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(record.getProgress().remainingQty()));
         assertNull(record.getProgressError());
     }
 

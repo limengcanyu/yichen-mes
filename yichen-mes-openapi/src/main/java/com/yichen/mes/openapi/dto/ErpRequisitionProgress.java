@@ -18,6 +18,12 @@ public class ErpRequisitionProgress {
 
     private BigDecimal requestedQty;
 
+    /** 已转采购订单数量合计（M12-F 部分转单） */
+    private BigDecimal convertedQty;
+
+    /** 还未下采购的数量（请购 - 已转） */
+    private BigDecimal remainingQty;
+
     private BigDecimal receivedQty;
 
     private Boolean closed;
