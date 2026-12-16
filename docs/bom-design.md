@@ -12,6 +12,12 @@ MES 现在能做工单、领料、批次追溯，但**领料明细全靠人手�
 
 **本轮范围（M8-B）**：BOM 主数据 CRUD + 版本与发布状态机 + 工单引用 BOM + 「按 BOM 生成领料建议」**人工确认**。不做自动倒冲、不做多级 BOM、不做替代料——这些都留到 BOM 主数据跑起来之后。
 
+**一期按单层实现，但不堵死多级（三条硬约束）**：
+
+1. 发布时**不校验「组件必须是采购件」**——组件自己可以有 ACTIVE BOM，父子关系由 `component_material_id → base_bom.product_material_id` 天然形成，单层升多级不需要改表；
+2. 展开算法**一开始就带环检测**（A 用 B、B 用 A 直接拒绝），哪怕只展开一层也顺手写掉，避免将来加递归时才发现数据里有环；
+3. 领料建议的返回结构预留 `level` 字段（一期恒为 1），将来递归展开不改接口契约。
+
 ## 2. 数据模型
 
 两张表，沿用 `base_` 前缀与 `BaseEntity` 全字段（`id/tenant_id/doc_no/status/version/created_*/updated_*/deleted/remark` 一个不能少，DDL 必须逐列对齐，见踩坑 16）。
@@ -145,13 +151,21 @@ suggestQty = qtyPer × planQty ÷ base_qty × (1 + lossRate)，四舍五入保�
 3. 浏览器回归 12 条：菜单入口、建 BOM、行增删、发布、ACTIVE 只读、归档、复制、领料建议填充、缺料标红、无 pageerror；
 4. AGENTS.md 同步（页面 15、测试 87/16、BOM 条目、下一步改为「BOM 倒冲」）。
 
-## 11. 实施顺序（一次一个组件）
+## 11. 对标基线
+
+对标基准与完整映射见 `docs/benchmark-alignment.md`（家族级文档）。BOM 这一块的对齐结论：
+
+- **结构对齐**：头 + 行的形态与 SAP `MAST/STKO/STPO`、Odoo `mrp.bom / mrp.bom.line` 一致，字段语义对得上（`base_qty` 对应 SAP 的 base quantity、Odoo 的 `product_qty`；`loss_rate` 对应 SAP 组件报废率）；
+- **故意简化**（理由与触发条件已在对照表第 5 节登记）：只做生产用途 BOM（SAP 有生产/工程/成本/销售四种用途）、无生效日期与 ECN、无替代料组、BOM 与工艺路线弱关联；
+- **命名纪律**：对外一律用「制造 BOM / production BOM」，不用"配方""料表"等本地叫法，保证顾问和客户能直接对上主流系统的说法。
+
+## 12. 实施顺序（一次一个组件）
 
 1. **M8-B1 主数据**：V16 迁移 + 实体/Mapper/Service/Controller + `BomServiceTest`（6 例）+ 前端 BOM 页 + 浏览器回归；
 2. **M8-B2 工单联动与领料建议**：`wo_order.bom_id`、工单创建带出、`material-suggest` 接口、领料页按钮 + `BomSuggestTest`（3 例）；
 3. **M8-C（下一个组件，另起设计）**：BOM 倒冲领料（完工按实际产出自动扣料 + 差异回补），届时才需要 ERP 侧的"倒冲流水"语义确认。
 
-## 12. 风险与取舍
+## 13. 风险与取舍
 
 - **只做单层 BOM**：多级 BOM（半成品再展开）会让领料建议变成递归展开 + 中间半成品库存判断，一期收益不值复杂度；单层已覆盖大多数机加工/装配厂。
 - **不做替代料**：替代料要配合"发料时选替代"和批次约束，等 BOM 用量跑顺再说。

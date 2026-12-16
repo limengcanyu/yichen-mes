@@ -8,7 +8,7 @@
 **易宸 MES（yichen-mes）**：面向离散制造中小工厂的开源制造执行系统，以「工单执行 + 批次追溯 + 质量检验」三大闭环为核心。
 - 中文名：易宸 MES；仓库名 `yichen-mes`；Java 包名前缀 `com.yichen.mes`
 - 与 `yichen-erp`、`yichen-pay` 为姊妹项目，共用品牌与开发约定
-- 详细文档：`docs/开源MES系统规划.md`、`docs/domain-model.md`、`docs/state-machine.md`、`docs/erp-integration.md`
+- 详细文档：`docs/开源MES系统规划.md`、`docs/domain-model.md`、`docs/state-machine.md`、`docs/erp-integration.md`、`docs/benchmark-alignment.md`（与 SAP/Oracle/用友/金蝶/Odoo 的概念映射，家族级）
 
 ### 核心原则（不可妥协）
 
@@ -18,7 +18,8 @@
 4. **表结构变更只走 Flyway**（`yichen-mes-admin/src/main/resources/db/migration/`），禁止手动改库；新增表后同步更新 `yichen-mes-admin/src/test/resources/schema.sql`；
 5. **所有业务实体继承 `BaseEntity`**（雪花 ID、tenant_id、version 乐观锁、审计字段、deleted 逻辑删除）；
 6. **状态迁移以代码白名单为准**，文档与代码不一致时以代码为准并修正文档；
-7. **跨系统集成走 Outbox**，不在主事务内直接调用 ERP。
+7. **跨系统集成走 Outbox**，不在主事务内直接调用 ERP；
+8. **设计对标主流**：对象/术语/单据语义对齐 SAP、Odoo 等（见 `docs/benchmark-alignment.md`），只对齐中小离散制造的核心流程，不追功能广度与配置化；新组件设计文档必写「对标基线」小节。
 
 ## 2. 技术栈
 
