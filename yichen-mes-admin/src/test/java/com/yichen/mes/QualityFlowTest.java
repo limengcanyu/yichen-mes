@@ -74,6 +74,15 @@ class QualityFlowTest {
     }
 
     @Test
+    @DisplayName("检验单继承计划类型：成品结论才能按 FINAL 区分终检与过程检验")
+    void inspectionInheritsTypeFromPlan() {
+        Long planId = createPlan("FINAL");
+        InspectionOrder io = inspectionService.create(planId, null, null, null,
+                new BigDecimal("2"), "9011");
+        assertEquals("FINAL", io.getInspectionType());
+    }
+
+    @Test
     @Order(1)
     void inspectionFlowJudgeAndNcrAutoCreate() {
         Long planId = createPlan("FIRST");

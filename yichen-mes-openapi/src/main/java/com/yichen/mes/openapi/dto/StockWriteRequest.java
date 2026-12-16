@@ -27,5 +27,11 @@ public class StockWriteRequest {
     /** 本次入库冲销的原出库业务单号（ERP 按它的出库单价入账）；出库接口忽略 */
     private String sourceBizNo;
 
+    /** 质量结论（入库用）：QUALIFIED / CONCESSION / UNQUALIFIED / UNINSPECTED */
+    private String qualityStatus;
+
+    /** 来源检验单号（入库用） */
+    private String inspectionNo;
+
     private String remark;
 }

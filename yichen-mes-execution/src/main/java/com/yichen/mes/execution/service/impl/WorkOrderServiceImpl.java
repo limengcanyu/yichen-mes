@@ -9,9 +9,11 @@ import com.yichen.mes.base.entity.Routing;
 import com.yichen.mes.base.mapper.OperationMapper;
 import com.yichen.mes.base.mapper.RoutingMapper;
 import com.yichen.mes.base.service.BomService;
+import com.yichen.mes.execution.dto.FinishedGoodsQuality;
 import com.yichen.mes.execution.dto.ShortageCheck;
 import com.yichen.mes.execution.dto.ShortageLine;
 import com.yichen.mes.execution.service.ExceptionEventService;
+import com.yichen.mes.execution.service.FinishedGoodsQualityPort;
 import com.yichen.mes.execution.service.ShortageCheckService;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
@@ -63,6 +65,7 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     private final OutboxEventMapper outboxMapper;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
+    private final FinishedGoodsQualityPort finishedGoodsQualityPort;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -297,6 +300,12 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
             payload.put("productBatchNo", order.getProductBatchNo());
             payload.put("producedQty", order.getProducedQty());
             payload.put("scrapQty", order.getScrapQty());
+            if ("WO_COMPLETED".equals(topic)) {
+                // 完工入库要带检验结论：ERP 靠它区分合格 / 让步接收 / 不合格 / 未检验
+                FinishedGoodsQuality quality = finishedGoodsQualityPort.resolve(order.getId());
+                payload.put("qualityStatus", quality.getStatus());
+                payload.put("inspectionNo", quality.getInspectionNo());
+            }
 
             OutboxEvent event = new OutboxEvent();
             event.setTopic(topic);

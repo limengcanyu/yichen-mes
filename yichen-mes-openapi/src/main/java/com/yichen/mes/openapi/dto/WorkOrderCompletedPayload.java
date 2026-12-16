@@ -19,4 +19,8 @@ public class WorkOrderCompletedPayload {
     /** 末工序合格数汇总 */
     private BigDecimal producedQty;
     private BigDecimal scrapQty;
+    /** 成品质量结论：QUALIFIED / CONCESSION / UNQUALIFIED / UNINSPECTED */
+    private String qualityStatus;
+    /** 依据的检验单号，未检验为空 */
+    private String inspectionNo;
 }

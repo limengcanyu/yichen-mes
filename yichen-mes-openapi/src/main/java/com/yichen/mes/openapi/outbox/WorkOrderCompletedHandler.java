@@ -59,6 +59,8 @@ public class WorkOrderCompletedHandler {
         request.setQuantity(quantity);
         request.setPrice(properties.getDefaultInboundPrice());
         request.setExternalNo(payload.getDocNo());
+        request.setQualityStatus(payload.getQualityStatus());
+        request.setInspectionNo(payload.getInspectionNo());
         request.setRemark("MES 工单完工入库" + (StringUtils.hasText(payload.getProductBatchNo())
                 ? "，批次 " + payload.getProductBatchNo() : ""));
 

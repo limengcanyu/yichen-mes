@@ -10,9 +10,11 @@ import com.yichen.mes.quality.dto.ItemRequest;
 import com.yichen.mes.quality.dto.JudgeRequest;
 import com.yichen.mes.quality.entity.InspectionItem;
 import com.yichen.mes.quality.entity.InspectionOrder;
+import com.yichen.mes.quality.entity.InspectionPlan;
 import com.yichen.mes.quality.entity.Ncr;
 import com.yichen.mes.quality.mapper.InspectionItemMapper;
 import com.yichen.mes.quality.mapper.InspectionOrderMapper;
+import com.yichen.mes.quality.mapper.InspectionPlanMapper;
 import com.yichen.mes.quality.mapper.NcrMapper;
 import com.yichen.mes.quality.service.InspectionService;
 import lombok.RequiredArgsConstructor;
@@ -35,6 +37,7 @@ public class InspectionServiceImpl extends ServiceImpl<InspectionOrderMapper, In
     private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
 
     private final InspectionItemMapper itemMapper;
+    private final InspectionPlanMapper planMapper;
     private final NcrMapper ncrMapper;
     private final ApplicationEventPublisher eventPublisher;
 
@@ -42,9 +45,16 @@ public class InspectionServiceImpl extends ServiceImpl<InspectionOrderMapper, In
     @Transactional(rollbackFor = Exception.class)
     public InspectionOrder create(Long planId, Long workOrderId, Long operationTaskId,
                                   String batchNo, BigDecimal sampleQty, String inspectorId) {
+        // 检验类型从计划继承：成品质量结论要靠 FINAL 区分终检与过程检验，
+        // 不继承的话检验单的 inspection_type 永远是空，终检优先规则形同虚设
+        InspectionPlan plan = planMapper.selectById(planId);
+        if (plan == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "检验计划不存在");
+        }
         InspectionOrder order = new InspectionOrder();
         order.setDocNo(nextDocNo());
         order.setPlanId(planId);
+        order.setInspectionType(plan.getInspectionType());
         order.setWorkOrderId(workOrderId);
         order.setOperationTaskId(operationTaskId);
         order.setBatchNo(batchNo);

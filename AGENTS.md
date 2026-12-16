@@ -125,6 +125,9 @@ mvn test    # H2 内存库，无需 Docker
 25. **倒冲挂在报工事务的 `afterCommit` 上，测试方法不能加 `@Transactional`**：加了就永不提交，倒冲一条都不会跑，断言会看到「报工成功但没扣料」。清表仍用 `JdbcTemplate` 物理 DELETE，靠测试方法自身无事务保证提交
 26. **ACTIVE BOM 只读，改倒冲开关必须走「复制新版本 → 改 → 归档旧版 → 发布」**：直接 PUT 生效 BOM 会被 30031 拒；发布新版本前也得先归档同产品旧 ACTIVE（否则 30029）。真机演倒冲时别指望改一下老 BOM 就生效
 
+27. **测试里自造检验单要清表 + 用不撞号的单号**：检验单号是「QI+日期+当日序号」按 count 取号，`FinishedGoodsQualityTest` 直接 JDBC 插入固定号后若不清理，后面的 `QualityFlowTest` 取号就会撞唯一索引（`uk_qa_inspection_order_doc_no`）。`@AfterEach` 必须 `DELETE FROM qa_inspection_order`，固定号也别落在 `0001..000n` 区间
+28. **ERP 前端 dev 端口不是 5173**：本机 5173 被「易宸短剧」占用，ERP UI 实际跑在 **5176**；写浏览器回归脚本前先 `curl / | grep title` 确认端口，否则登录页选择器全对也会超时
+
 ## 7. 当前进度（2026-12-15，M7-B 完成）
 
 **已完成（按里程碑）：**
@@ -147,10 +150,11 @@ mvn test    # H2 内存库，无需 Docker
 - **M8-D 倒冲差异补领（V20）**：`wo_backflush` 加 `supplemented_qty/last_supplement_time`，`POST /execution/backflush/{id}/supplement` 对 `PARTIAL/FAILED` 流水按**工单累计缺口**（`BomQty` 总需求 − 已倒冲量）补扣：FEFO 分配、复用 `issueBackflush` 建新 `MB` 单（remark 指向 BF 单号）、缺口补齐置 `DONE`、仍缺留 `PARTIAL` 并写 message；`issue_id` 语义为**最近一张**领料单。已 `DONE` 再补 → 30036；完全无批次 → 30032 且不落任何单据。补到一部分不再堆缺料事件（只有一件没补到才新开），避免运维页刷屏。前端工单抽屉 `PARTIAL` 行「补领」按钮 + 「补领量」列
 - **M8-C BOM 倒冲领料（V18）**：BOM 行 `backflush` 开关（默认关）+ 末工序报工按产出自动扣料——报工事务 `afterCommit` 触发，独立事务建 `MB` 领料单并立即发料（复用 M7-B 扣批次/谱系/Outbox），失败只落 `wo_backflush`（DONE/PARTIAL/FAILED）与 `BACKFLUSH_SHORTAGE`/`BACKFLUSH_FAILED` 异常，**绝不阻塞报工**；批次 FEFO 自动选批、不足部分扣；累计按「BACKFLUSH 且 ISSUED 的领料行」封顶防超领；用量公式统一收敛到 `base.support.BomQty`（领料建议/齐套/倒冲同一份）；前端 BOM 页倒冲开关+标签、工单抽屉倒冲记录（FAILED 可补倒冲）、领料页来源列与筛选
 - **M7-D 退料成本口径（对齐 SAP 261/262，跨两仓）**：`MATERIAL_RETURNED` 载荷新增 `sourceIssueDocNo`（被退/被冲的原领料单号，红冲时=本单号、退料时=被退 MR 单号），`issueDocNo` 语义与幂等键不动；`MaterialReturnHandler` 请求带 `sourceBizNo`，由 ERP 按原出库单价入账，不再用「当前结存成本」，期间入库造成的价差不再灌进存货金额；旧载荷无该字段时回落到 `issueDocNo`。设计见 ERP `docs/material-return-cost-design.md`
+- **M8-F 完工回写带质检状态**：`WO_COMPLETED` 载荷新增 `qualityStatus/inspectionNo`（`QUALIFIED / CONCESSION / UNQUALIFIED / UNINSPECTED`），`WorkOrderCompletedHandler` 透传给 ERP 入库请求，落 `inv_transaction.quality_status / inspection_no`。取值规则：execution 定义 `FinishedGoodsQualityPort`（`NoopFinishedGoodsQualityPort` 兜底返回 `UNINSPECTED`），quality 用 `QualityFinishedGoodsPort` 实现——**优先 `inspectionType=FINAL` 的最新 `CONFIRMED` 检验单，没有终检取任一类型最新一张**；`PASS→QUALIFIED / CONCESSION→CONCESSION / FAIL→UNQUALIFIED`。不合格品**照常入库**（实物已产出，账先对上），结论只做流水标记，质检库存维度另立项。顺带修复 `InspectionServiceImpl.create` 从不写 `inspectionType`（终检优先永远不生效），改为从检验计划继承并校验计划存在。设计见 ERP `docs/finished-goods-quality-design.md`
 - **M8-E 倒冲负差异与工单用料差异**：`GET /execution/orders/{id}/material-variance` 按 **ACTIVE BOM** 逐行对比「标准需求（`BomQty.demand`，与领料建议/齐套/倒冲同源）vs 实耗（已发 − 已退）」，返回 `demandQty/issuedQty/returnedQty/netQty/variance/verdict`（`OVER/UNDER/MATCH`）+ `extraLines`（BOM 外领料）；`wo_backflush` 不新增列，`BackflushRecord` 加 `issuedQty/returnedQty/netQty` 三个非库字段由 `listByWorkOrder` 汇总领料行回填。**关键口径**：部分退料只减净耗用、**不减少已倒冲量**，所以退料不会重新打开补领缺口（否则补领会把刚退的料补回去）；整单红冲才作废累计。领料侧已有「累计发料 ≤ 需求」封顶（30026），故差异方向只会 ≤ 0，`OVER` 只作异常暴露。前端工单抽屉加「用料差异」表（差异标签：超耗红/少耗绿/相符灰）+ 倒冲记录「已扣/已退/净耗」列，倒冲单退料弹窗加负差异提示。设计见 `docs/material-variance-design.md`
 - **前端 15 个页面**：登录、主框架、工作台、角色、事件投递、厂区、工艺路线、制造 BOM、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
-**测试**：110 个 `@Test`，21 个测试类——报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、倒冲差异补领 5、齐套校验 4、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
+**测试**：116 个 `@Test`，22 个测试类——报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 5、倒冲差异补领 5、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
 
 **前端质量**：15 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
@@ -174,14 +178,16 @@ mvn test    # H2 内存库，无需 Docker
 
 **真机验收（M7-D 红冲）**：ERP 18080 + MES 18081 实跑，发料 5 → ERP 库存 70→65、批次 20→15、`MATERIAL_ISSUED` SENT；红冲 → 单据 REVERSED、批次回 20、`RETURN` 谱系边、`MATERIAL_RETURNED` SENT（`MI20261215-004`）、ERP 65→70 且 `cost_price` 仍 10（未传 price 未稀释成本）；重复红冲 30025。浏览器 13 条断言全绿（脚本 `/tmp/pw/browser-m12.cjs`）。
 
+**真机验收（M8-F 完工质检回写）**：建 `PLAN-M8F-E2E`（`FINAL`）→ 工单 `WO202612160016`（2 台）下达 → 派工/开工/报工 2 → 检验单 `QI202612160001`（**类型继承计划 = FINAL**）→ PASS → 审核 → 工序完工 → 工单完工；`sys_outbox` 载荷 `qualityStatus=QUALIFIED / inspectionNo=QI202612160001`，投递后 ERP `inv_transaction` 落 `QUALIFIED / QI202612160001`、`quantity=2`，`sys_open_idempotency.remark` 写「外部单号:WO202612160016 质量:合格(QI202612160001)」，成品仓 15→17 成本不变；浏览器 8 条断言全绿 0 pageerror（ERP 流水抽屉「质量」列与合格标签、类型「MES 完工入库」、来源工单号；MES 工单已完工），脚本 `/tmp/pw/browser-m22.cjs`。踩坑：ERP 前端在 **5176**（5173 被易宸短剧占用）
+
 **空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
 
 **下一步（按顺序）：**
-1. 完工回写带质检状态（MES 检验结论 → ERP 入库单据，含让步接收/不合格品口径）
-2. 设备采集网关（collector）与工位数据自动上报
-3. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲，需与 ERP 成本口径一起定
+1. 设备采集网关（collector）与工位数据自动上报
+2. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲，需与 ERP 成本口径一起定
+3. 质检库存维度（`inv_stock` 加库存状态：非限制/质检/冻结），把「不合格品照常入账」升级为 SAP 式质检库存
 
-**验收标准**：`mvn test` 通过（110 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（116 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 
