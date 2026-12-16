@@ -1,0 +1,8 @@
+.git
+.github
+**/target
+yichen-mes-ui/node_modules
+yichen-mes-ui/dist
+.env
+*.md
+docs

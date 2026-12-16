@@ -88,6 +88,8 @@ mvn spring-boot:run -pl yichen-mes-admin
 mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 ```
 
+**一键部署（Docker 全栈）**：`cp .env.example .env` 改三个必填（`POSTGRES_PASSWORD`/`YICHEN_MES_JWT_SECRET`/`YICHEN_MES_ADMIN_PASSWORD`）→ `./deploy.sh up`；前端 8081、后端 18081。生产栈用 compose 项目名 `yichen-mes-prod` + 数据卷 `yichen-mes-pgdata-prod`（PG18），不动开发容器 `yichen-mes-postgres`。设计见 `docs/deploy-design.md`。
+
 **端口规划（本机多项目共存，全部只绑 127.0.0.1）**：
 | 服务 | 端口 |
 |------|------|

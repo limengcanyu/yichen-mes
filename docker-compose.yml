@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: yichen
       POSTGRES_PASSWORD: yichen
     ports:
-      - "15433:5432"
+      - "127.0.0.1:15433:5432"
     volumes:
       - yichen-mes-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -20,7 +20,7 @@ services:
     image: redis:7-alpine
     container_name: yichen-mes-redis
     ports:
-      - "16380:6379"
+      - "127.0.0.1:16380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s

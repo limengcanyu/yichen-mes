@@ -1,11 +1,24 @@
 # 易宸 MES 部署指南
 
 > 面向开发者与试用户的本地/单机部署说明。生产部署请另行加固（见文末）。
-> 版本：v0.5（M5 MVP）· 更新：2026-12-06
+> 版本：v0.6 · 更新：2026-12-16（M13-C 加了一键部署）
 
 ---
 
-## 0. 一句话跑起来
+## 0. 一键部署（推荐：Docker）
+
+```bash
+cp .env.example .env    # 改掉 POSTGRES_PASSWORD / YICHEN_MES_JWT_SECRET / YICHEN_MES_ADMIN_PASSWORD
+./deploy.sh up          # 构建镜像 + 起 PG18/Redis/后端/Nginx 前端 + 等健康
+```
+
+- 前端（浏览器 / PDA）：http://127.0.0.1:8081 ，后端 API：http://127.0.0.1:18081
+- 其它子命令：`down`（停容器留数据）、`ps`、`logs [svc]`、`reset-db`（二次确认后重建库）、`build`
+- 生产栈用 compose 项目名 `yichen-mes-prod`、数据卷 `yichen-mes-pgdata-prod`，**不动开发容器 `yichen-mes-postgres`**
+- 要连 ERP：`.env` 里 `YICHEN_MES_ERP_ENABLED=true` 并填 app_key/app_secret（默认连宿主 `host.docker.internal:18080`）
+- 设计与踩坑：`docs/deploy-design.md`
+
+## 0.1 手工跑起来（开发调试）
 
 ```bash
 # 1) 基础设施（PostgreSQL 15433 / Redis 16380）

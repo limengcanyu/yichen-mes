@@ -1,0 +1,71 @@
+# 生产/演示叠加层：在开发依赖之上补应用容器
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env up -d --build
+#
+# 与开发 compose 的差异（都是有意为之）：
+#   1. 库升到 postgres:18-alpine（与 ERP、测试同版本），数据卷挂 /var/lib/postgresql（PG18 官方镜像的新挂载点）；
+#   2. 生产用独立数据卷 yichen-mes-pgdata-prod，不动开发卷 yichen-mes-pgdata 里的数据；
+#   3. 应用容器 extra_hosts 映射 host.docker.internal，方便直连宿主上的 ERP（18080）。
+services:
+  postgres:
+    # 必须换容器名：dev 的 yichen-mes-postgres 绑定 15433/旧卷，同名会被这里覆盖重建
+    container_name: yichen-mes-postgres-prod
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-yichen_mes}
+      POSTGRES_USER: ${POSTGRES_USER:-yichen}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-yichen}
+    # !override：不加会把 dev 的 15433 端口与旧卷一起追加进来
+    volumes: !override
+      - yichen-mes-pgdata-prod:/var/lib/postgresql
+    ports: !override
+      - "127.0.0.1:${MES_DB_PORT:-25433}:5432"
+
+  redis:
+    container_name: yichen-mes-redis-prod
+    ports: !override
+      - "127.0.0.1:${MES_REDIS_PORT_HOST:-26380}:6379"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: yichen-mes-app:local
+    container_name: yichen-mes-app
+    environment:
+      YICHEN_MES_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-yichen_mes}
+      YICHEN_MES_DB_USER: ${POSTGRES_USER:-yichen}
+      YICHEN_MES_DB_PASSWORD: ${POSTGRES_PASSWORD:-yichen}
+      YICHEN_MES_JWT_SECRET: ${YICHEN_MES_JWT_SECRET:?请在 .env 里设置 YICHEN_MES_JWT_SECRET}
+      YICHEN_MES_ADMIN_PASSWORD: ${YICHEN_MES_ADMIN_PASSWORD:?请在 .env 里设置 YICHEN_MES_ADMIN_PASSWORD}
+      # ERP 对接：默认连宿主上的 ERP（18080），可用 .env 覆盖成内网地址
+      YICHEN_MES_ERP_ENABLED: ${YICHEN_MES_ERP_ENABLED:-false}
+      YICHEN_MES_ERP_BASE_URL: ${YICHEN_MES_ERP_BASE_URL:-http://host.docker.internal:18080}
+      YICHEN_MES_ERP_APP_KEY: ${YICHEN_MES_ERP_APP_KEY:-}
+      YICHEN_MES_ERP_APP_SECRET: ${YICHEN_MES_ERP_APP_SECRET:-}
+      YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID: ${YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID:-}
+      YICHEN_MES_DEMO_ENABLED: ${YICHEN_MES_DEMO_ENABLED:-false}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${MES_HTTP_PORT:-18081}:18081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./yichen-mes-ui
+      dockerfile: Dockerfile
+    image: yichen-mes-web:local
+    container_name: yichen-mes-web
+    ports:
+      - "127.0.0.1:${MES_WEB_PORT:-8081}:80"
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  yichen-mes-pgdata-prod:

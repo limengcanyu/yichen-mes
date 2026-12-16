@@ -5,9 +5,10 @@ spring:
   application:
     name: yichen-mes
   datasource:
-    url: jdbc:postgresql://localhost:15433/yichen_mes
-    username: yichen
-    password: yichen
+    # 默认值＝本地开发值；容器部署由 .env 注入（见 docs/deploy-design.md）
+    url: ${YICHEN_MES_DB_URL:jdbc:postgresql://localhost:15433/yichen_mes}
+    username: ${YICHEN_MES_DB_USER:yichen}
+    password: ${YICHEN_MES_DB_PASSWORD:yichen}
     driver-class-name: org.postgresql.Driver
   data:
     redis:
