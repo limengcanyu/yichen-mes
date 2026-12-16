@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.yichen.mes.base.controller.FactoryController;
 import com.yichen.mes.base.controller.RoutingController;
@@ -15,18 +16,14 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.ActiveProfiles;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * M1 集成测试：工厂建模 CRUD + 工艺路线版本守卫
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
-class M1IntegrationTest {
+class M1IntegrationTest extends PostgresIntegrationTest {
 
     @Autowired
     private FactoryController factoryController;

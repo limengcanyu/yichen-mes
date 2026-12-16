@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.collector.dto.CollectorDeviceRequest;
 import com.yichen.mes.collector.dto.DeviceWithSecret;
 import com.yichen.mes.collector.security.CollectorAuthFilter;
@@ -11,14 +12,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 
@@ -31,10 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 这类校验必须在过滤器里、且在 MockMvc 之外用真 HTTP 跑 —— 过滤链顺序错（比如被主链 JWT 先拦）
  * 只有真请求才能暴露。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class CollectorAuthTest {
+class CollectorAuthTest extends PostgresIntegrationTest {
 
     private static final Long TENANT = 1L;
     private static final Long EQUIPMENT = 9_971_001L;
@@ -42,7 +39,6 @@ class CollectorAuthTest {
 
     @Autowired private CollectorDeviceService deviceService;
     @Autowired private TestRestTemplate rest;
-    @Autowired private JdbcTemplate jdbc;
 
     private String appKey;
     private String secret;

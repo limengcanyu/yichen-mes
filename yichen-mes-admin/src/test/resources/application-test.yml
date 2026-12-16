@@ -1,15 +1,14 @@
+# 测试跑真实 PostgreSQL：数据源由 PostgresIntegrationTest 的容器动态注入（@DynamicPropertySource）
+# 库结构由 Flyway 迁移创建（classpath:db/migration），不再维护 schema.sql
 spring:
-  datasource:
-    url: jdbc:h2:mem:mes;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
-    driver-class-name: org.h2.Driver
-    username: sa
-    password:
   flyway:
-    enabled: false
-  sql:
-    init:
-      mode: always
-      schema-locations: classpath:schema.sql
+    enabled: true
+    baseline-on-migrate: false
+  datasource:
+    hikari:
+      # 测试上下文多，每个上下文一个池；池子开大会把 PG 连接数打满（too many clients）
+      maximum-pool-size: 3
+      minimum-idle: 1
 
 mybatis-plus:
   global-config:

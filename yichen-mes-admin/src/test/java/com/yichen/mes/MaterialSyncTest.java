@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.plugins.IgnoreStrategy;
 import com.baomidou.mybatisplus.core.plugins.InterceptorIgnoreHelper;
@@ -19,9 +20,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -44,10 +43,8 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * 定时同步初始延迟设成 1 小时，避免后台线程抢在断言前写入数据。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class MaterialSyncTest {
+class MaterialSyncTest extends PostgresIntegrationTest {
 
     private static final String SECRET = "mes-test-secret-material-0123456789";
     private static final String MATERIALS_PATH = "/api/v1/open/v1/base/materials";

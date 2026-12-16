@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomLineRequest;
 import com.yichen.mes.base.service.BomService;
@@ -21,13 +22,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -40,11 +39,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * M8-D 倒冲差异补领：PARTIAL/FAILED 的缺口按工单累计口径再扣，累计不超 BOM 总需求。
  * 与 BackflushTest 同款约束：倒冲挂报工事务的 afterCommit，测试方法不能加 @Transactional。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @Import(BackflushSupplementTest.StockStub.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class BackflushSupplementTest {
+class BackflushSupplementTest extends PostgresIntegrationTest {
 
     private static final Long PRODUCT = 8_940_001L;
     private static final Long COMP_A = 8_940_002L;
@@ -59,7 +56,6 @@ class BackflushSupplementTest {
     @Autowired private WorkOrderService workOrderService;
     @Autowired private OperationTaskService taskService;
     @Autowired private BackflushService backflushService;
-    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {

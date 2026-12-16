@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.collector.dto.CollectorDeviceRequest;
 import com.yichen.mes.collector.dto.DeviceWithSecret;
 import com.yichen.mes.collector.dto.SignalBatchRequest;
@@ -15,9 +16,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -32,10 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * 口径：绑定设备优先、工位兜底；累计合格+报废 ≥ batch_size 立即冲账；
  * 超产（QTY_OVERFLOW）清桶并标 REJECTED，不能每个扫描周期重试。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class CollectorSignalTest {
+class CollectorSignalTest extends PostgresIntegrationTest {
 
     private static final Long TENANT = 1L;
     private static final Long EQUIPMENT = 9_970_001L;
@@ -46,7 +43,6 @@ class CollectorSignalTest {
 
     @Autowired private CollectorDeviceService deviceService;
     @Autowired private CollectorSignalService signalService;
-    @Autowired private JdbcTemplate jdbc;
 
     private CollectorDevice device;
 

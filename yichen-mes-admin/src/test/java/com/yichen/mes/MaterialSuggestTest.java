@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomLineRequest;
 import com.yichen.mes.base.service.BomService;
@@ -15,13 +16,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -34,11 +33,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * M8-B2 工单 ↔ BOM 联动：工单自动带出 ACTIVE BOM，按 BOM 生成领料建议。
  * 库存走 MaterialStockPort 端口，测试用内存桩替掉 ERP 适配器（ERP 不参与单测）。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @Import(MaterialSuggestTest.StockStub.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class MaterialSuggestTest {
+class MaterialSuggestTest extends PostgresIntegrationTest {
 
     private static final Long PRODUCT = 8_910_001L;
     private static final Long COMP_A = 8_910_002L;
@@ -48,7 +45,6 @@ class MaterialSuggestTest {
     @Autowired private BomService bomService;
     @Autowired private MaterialSuggestService suggestService;
     @Autowired private WorkOrderService workOrderService;
-    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {

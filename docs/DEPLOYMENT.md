@@ -157,15 +157,19 @@ npm run build        # 产物在 yichen-mes-ui/dist/
 
 ---
 
-## 5. 测试（无需 Docker）
+## 5. 测试（真实 PostgreSQL）
 
-所有测试跑在 H2 内存库（`MODE=PostgreSQL`），不依赖外部服务：
+所有集成测试跑在真实 PostgreSQL 18 上：Testcontainers 起 `postgres:18-alpine` 容器，库结构与生产同一套 Flyway 迁移，跑完自动销毁（不再用 H2 内存库）：
 
 ```bash
-mvn test
+mvn test     # 需要 Docker Desktop 已启动；当前 173 个测试全绿
 ```
 
-当前 **26 个测试全绿**（M0 冒烟 2 + M1 集成 2 + M2 流程 3 + M3 流程 3 + M4 流程 4 + HTTP E2E 8 + M5 Demo 集成 4）。
+清理残留测试容器（只删 testcontainers 的，不动你自己的库容器）：
+
+```bash
+docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")
+```
 
 ---
 

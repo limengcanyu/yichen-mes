@@ -42,10 +42,10 @@ YICHEN_MES_ADMIN_PASSWORD='Your@Pass123' \
 
 登录后在「批次追溯」查看成品批次的正反向谱系，或访问工位端 `http://localhost:5174/pda` 扫码/报工。
 
-### 4. 跑测试（无需 Docker，H2 内存库）
+### 4. 跑测试（真实 PostgreSQL，需要 Docker Desktop）
 
 ```bash
-mvn test        # 129 个测试全绿
+mvn test        # Testcontainers 起 postgres:18-alpine + Flyway 建表，173 个测试全绿
 ```
 
 完整部署说明（环境变量、PDA、生产提示、FAQ）见 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。

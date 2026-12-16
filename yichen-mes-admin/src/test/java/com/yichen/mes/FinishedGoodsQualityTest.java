@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomLineRequest;
@@ -19,13 +20,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -41,11 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * ERP 靠它区分合格 / 让步接收 / 不合格 / 未检验。
  * 口径：优先终检（FINAL），没有终检取最新一张已确认检验单；未确认（CONFIRMED 以外）一律不算。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @Import(FinishedGoodsQualityTest.StockStub.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class FinishedGoodsQualityTest {
+class FinishedGoodsQualityTest extends PostgresIntegrationTest {
 
     private static final Long PRODUCT = 8_960_001L;
     private static final Long COMP = 8_960_002L;
@@ -57,7 +54,6 @@ class FinishedGoodsQualityTest {
     @Autowired private BomService bomService;
     @Autowired private WorkOrderService workOrderService;
     @Autowired private OperationTaskService taskService;
-    @Autowired private JdbcTemplate jdbc;
     @Autowired private ObjectMapper objectMapper;
 
     @BeforeEach

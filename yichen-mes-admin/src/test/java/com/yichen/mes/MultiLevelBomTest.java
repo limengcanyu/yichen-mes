@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomExplodeLine;
 import com.yichen.mes.base.dto.BomExplodeResult;
@@ -18,13 +19,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -47,11 +46,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </pre>
  * 展开 10 台：SUB=22 / BOLT=92.4 / SHELL2=10 / SUB2=10 / WASHER=30 / LABEL=10，最深 3 层。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @Import(MultiLevelBomTest.StockStub.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class MultiLevelBomTest {
+class MultiLevelBomTest extends PostgresIntegrationTest {
 
     private static final Long ROOT = 9_910_001L;
     private static final Long SUB = 9_910_002L;
@@ -68,7 +65,6 @@ class MultiLevelBomTest {
 
     @Autowired private BomService bomService;
     @Autowired private WorkOrderService workOrderService;
-    @Autowired private JdbcTemplate jdbc;
 
     private Long rootBomId;
     private Long subBomId;

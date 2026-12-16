@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomLineRequest;
 import com.yichen.mes.base.service.BomService;
@@ -17,13 +18,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -35,11 +34,9 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * M8-B3 物料齐套校验：需求口径来自领料建议，缺料拦下达，强制下达留异常事件。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @Import(ShortageCheckTest.StockStub.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class ShortageCheckTest {
+class ShortageCheckTest extends PostgresIntegrationTest {
 
     private static final Long PRODUCT = 8_920_001L;
     private static final Long COMP_A = 8_920_002L;
@@ -49,7 +46,6 @@ class ShortageCheckTest {
     @Autowired private BomService bomService;
     @Autowired private ShortageCheckService checkService;
     @Autowired private WorkOrderService workOrderService;
-    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {

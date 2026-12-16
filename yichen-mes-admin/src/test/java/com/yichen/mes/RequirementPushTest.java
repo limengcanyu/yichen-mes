@@ -1,5 +1,7 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
+import org.springframework.boot.test.context.SpringBootTest;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomLineRequest;
 import com.yichen.mes.base.service.BomService;
@@ -24,13 +26,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -51,10 +51,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * 端口用假实现记录调用，不真的打 ERP。
  */
 @SpringBootTest
-@ActiveProfiles("test")
 @Import(RequirementPushTest.PortStub.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class RequirementPushTest {
+class RequirementPushTest extends PostgresIntegrationTest {
 
     private static final Long PROD = 9_930_001L;
     private static final Long SHEET = 9_930_002L;
@@ -65,7 +64,6 @@ class RequirementPushTest {
     @Autowired private BomService bomService;
     @Autowired private WorkOrderService workOrderService;
     @Autowired private PurchaseRequisitionPushService pushService;
-    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {

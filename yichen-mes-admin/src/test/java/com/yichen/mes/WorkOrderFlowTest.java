@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.base.entity.Operation;
 import com.yichen.mes.base.entity.Routing;
 import com.yichen.mes.base.mapper.OperationMapper;
@@ -25,8 +26,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -37,11 +36,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * M2 集成测试：工单执行闭环全流程 + 状态机与数量守卫负例。
  * 主流程：创建→排程→下达→派工→开工→报工→工序完工（数量级联）→工单完工→Outbox→关闭。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
-class WorkOrderFlowTest {
+class WorkOrderFlowTest extends PostgresIntegrationTest {
 
     @Autowired private WorkOrderService orderService;
     @Autowired private OperationTaskService taskService;

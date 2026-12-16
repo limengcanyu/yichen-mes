@@ -1,5 +1,7 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
+import org.springframework.boot.test.context.SpringBootTest;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.config.DemoDataSeeder;
@@ -13,9 +15,7 @@ import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.math.BigDecimal;
@@ -35,9 +35,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class ReportApiTest {
+class ReportApiTest extends PostgresIntegrationTest {
 
     private static final long TENANT = 89L;
 
@@ -50,6 +49,12 @@ class ReportApiTest {
     private String adminUsername;
     @Value("${yichen.mes.admin.password}")
     private String adminPassword;
+
+    /** 按 M6 报表口径依赖 demo 播种数据（@BeforeAll 播一次种，用例间不能清库），故关闭基类的用例前清表 */
+    @Override
+    protected boolean keepDataBetweenTests() {
+        return true;
+    }
 
     @BeforeAll
     void seed() {

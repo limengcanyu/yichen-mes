@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.yichen.mes.base.entity.Operation;
 import com.yichen.mes.base.entity.Routing;
@@ -23,8 +24,6 @@ import com.yichen.mes.trace.service.BatchService;
 import com.yichen.mes.trace.service.TraceService;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -33,11 +32,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** M3 集成测试：批次状态机、数量不变量、谱系 DAG、正反向追溯、工单完工联动 */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
-class TraceFlowTest {
+class TraceFlowTest extends PostgresIntegrationTest {
 
     @Autowired private BatchService batchService;
     @Autowired private TraceService traceService;

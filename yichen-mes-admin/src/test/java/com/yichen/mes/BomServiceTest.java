@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomDetail;
 import com.yichen.mes.base.dto.BomLineRequest;
@@ -15,9 +16,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -28,10 +27,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * M8-B1 制造 BOM 主数据：草稿 → 发布（ACTIVE 唯一）→ 归档 → 复制新版本。
  * 共享 H2 库，用 JdbcTemplate 物理清理（踩坑 17：逻辑删除会撞测试库唯一索引）。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class BomServiceTest {
+class BomServiceTest extends PostgresIntegrationTest {
 
     /** 产出物料 */
     private static final Long PRODUCT = 8_900_001L;
@@ -41,7 +38,6 @@ class BomServiceTest {
     private static final Long COMP_C = 8_900_004L;
 
     @Autowired private BomService bomService;
-    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {

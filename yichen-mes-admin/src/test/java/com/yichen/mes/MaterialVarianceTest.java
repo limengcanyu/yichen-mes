@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomLineRequest;
 import com.yichen.mes.base.service.BomService;
@@ -31,13 +32,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -51,11 +50,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * M8-E 倒冲负差异与工单用料差异：应耗 vs 实耗（已发 − 已退）。
  * 关键口径：部分退料减少净耗用，但**不减少已倒冲量**，所以不会把缺口重新打开。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @Import(MaterialVarianceTest.StockStub.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class MaterialVarianceTest {
+class MaterialVarianceTest extends PostgresIntegrationTest {
 
     private static final Long PRODUCT = 8_950_001L;
     private static final Long COMP_A = 8_950_002L;
@@ -76,7 +73,6 @@ class MaterialVarianceTest {
     @Autowired private MaterialIssueService issueService;
     @Autowired private MaterialReturnService returnService;
     @Autowired private MaterialVarianceService varianceService;
-    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {

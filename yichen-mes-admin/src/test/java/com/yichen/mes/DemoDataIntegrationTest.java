@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.yichen.mes.base.entity.Factory;
 import com.yichen.mes.base.mapper.FactoryMapper;
@@ -14,8 +15,6 @@ import com.yichen.mes.trace.mapper.GenealogyEdgeMapper;
 import com.yichen.mes.trace.service.TraceService;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -24,11 +23,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** M5 集成测试：demo 数据通过真实 Service 跑通三大闭环（工厂/工单/质量/追溯） */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
-class DemoDataIntegrationTest {
+class DemoDataIntegrationTest extends PostgresIntegrationTest {
 
     /** 独立租户，避免与其它测试的 tenant=1 数据互相干扰 */
     private static final long TENANT = 88L;
@@ -41,6 +38,12 @@ class DemoDataIntegrationTest {
     @Autowired private TraceService traceService;
 
     private Map<String, Object> result;
+
+    /** 按 M5 闭环口径依赖 demo 播种数据（@BeforeAll 播一次种，用例间不能清库），故关闭基类的用例前清表 */
+    @Override
+    protected boolean keepDataBetweenTests() {
+        return true;
+    }
 
     @BeforeAll
     void seedDemoData() {

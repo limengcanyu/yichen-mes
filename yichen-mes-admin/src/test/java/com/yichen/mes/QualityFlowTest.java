@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.base.entity.Operation;
 import com.yichen.mes.base.entity.Routing;
 import com.yichen.mes.base.mapper.OperationMapper;
@@ -23,8 +24,6 @@ import com.yichen.mes.quality.service.NcrService;
 import com.yichen.mes.quality.service.impl.InspectionPlanService;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -33,11 +32,9 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** M4 集成测试：检验流转、判定规则、必检守卫、NCR 返工闭环 */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
-class QualityFlowTest {
+class QualityFlowTest extends PostgresIntegrationTest {
 
     @Autowired private InspectionService inspectionService;
     @Autowired private InspectionPlanService planService;

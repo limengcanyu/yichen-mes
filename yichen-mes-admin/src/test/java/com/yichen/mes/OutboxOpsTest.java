@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.plugins.IgnoreStrategy;
@@ -18,8 +19,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -30,10 +29,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * M8-A Outbox 运维：失败事件查询与手动重投。
  * 共享 H2 库，用例前清空 sys_outbox，避免投递器或其它用例的事件干扰。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class OutboxOpsTest {
+class OutboxOpsTest extends PostgresIntegrationTest {
 
     @Autowired private OutboxOpsService opsService;
     @Autowired private OutboxEventMapper outboxMapper;

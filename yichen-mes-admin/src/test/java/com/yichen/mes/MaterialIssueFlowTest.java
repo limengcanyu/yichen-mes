@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.plugins.IgnoreStrategy;
 import com.baomidou.mybatisplus.core.plugins.InterceptorIgnoreHelper;
@@ -35,8 +36,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -47,10 +46,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * M7-B 领料发料闭环：草稿 → 发料确认（扣批次 + 谱系 + Outbox）→ ERP 出库由 OutboxDispatchTest 覆盖。
  * 共享 H2 库，用例前清空领料单与 Outbox，保证相互独立。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class MaterialIssueFlowTest {
+class MaterialIssueFlowTest extends PostgresIntegrationTest {
 
     private static final Long MATERIAL_A = 8_800_001L;
     private static final Long MATERIAL_B = 8_800_002L;

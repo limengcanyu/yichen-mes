@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomLineRequest;
 import com.yichen.mes.base.service.BomService;
@@ -22,13 +23,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -46,11 +45,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * </pre>
  * 10 台 → MAT_A = 10×2×1.1 = 22、BOLT = 30、SUB 本身不进需求（由自己的工单生产）。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @Import(RequirementPlanTest.StockStub.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class RequirementPlanTest {
+class RequirementPlanTest extends PostgresIntegrationTest {
 
     private static final Long ROOT = 9_920_001L;
     private static final Long SUB = 9_920_002L;
@@ -66,7 +63,6 @@ class RequirementPlanTest {
     @Autowired private WorkOrderService workOrderService;
     @Autowired private MaterialIssueService issueService;
     @Autowired private RequirementPlanService planService;
-    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {

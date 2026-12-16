@@ -1,5 +1,6 @@
 package com.yichen.mes;
 
+import com.yichen.mes.support.PostgresIntegrationTest;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomDetail;
 import com.yichen.mes.base.dto.BomLineRequest;
@@ -21,13 +22,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -45,11 +44,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * M10-A 组件投入工序：BOM 行绑工序后，倒冲跟着报工的工序走，不再一股脑压在末工序。
  * 存量口径（不挂工序）保持「末工序一次扣完」，由 {@link BackflushTest} 兜回归。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
 @Import(BomOperationBackflushTest.StockStub.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class BomOperationBackflushTest {
+class BomOperationBackflushTest extends PostgresIntegrationTest {
 
     private static final Long PRODUCT = 9_900_001L;
     private static final Long SHELL = 9_900_002L;   // 挂 seq 10
@@ -63,7 +60,6 @@ class BomOperationBackflushTest {
     @Autowired private WorkOrderService workOrderService;
     @Autowired private OperationTaskService taskService;
     @Autowired private BackflushService backflushService;
-    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {

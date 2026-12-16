@@ -15,7 +15,7 @@
 1. **模块化单体，不做微服务**——模块间通过 Maven 依赖协作；
 2. **多租户隔离**——所有业务表带 `tenant_id`，由 MyBatis-Plus 拦截器自动拼接，业务代码**不要**手写 tenant_id 条件；
 3. **金额一律 `BigDecimal` / `DECIMAL(18,4)`，绝对禁止 `double`/`float`**；数量用 `DECIMAL(18,4)`；
-4. **表结构变更只走 Flyway**（`yichen-mes-admin/src/main/resources/db/migration/`），禁止手动改库；新增表后同步更新 `yichen-mes-admin/src/test/resources/schema.sql`；
+4. **表结构变更只走 Flyway**（`yichen-mes-admin/src/main/resources/db/migration/`），禁止手动改库；测试跑同一套迁移（Testcontainers 起真实 PG），**不再有 schema.sql**；
 5. **所有业务实体继承 `BaseEntity`**（雪花 ID、tenant_id、version 乐观锁、审计字段、deleted 逻辑删除）；
 6. **状态迁移以代码白名单为准**，文档与代码不一致时以代码为准并修正文档；
 7. **跨系统集成走 Outbox**，不在主事务内直接调用 ERP；
@@ -84,8 +84,8 @@ mvn spring-boot:run -pl yichen-mes-admin
 # 健康检查：http://localhost:18081/api/v1/health
 # 接口文档：http://localhost:18081/doc.html
 
-# 3. 测试
-mvn test    # H2 内存库，无需 Docker
+# 3. 测试（跑真实 PostgreSQL 18，需要 Docker Desktop 已启动）
+mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 ```
 
 **端口规划（本机多项目共存，全部只绑 127.0.0.1）**：
@@ -103,11 +103,11 @@ mvn test    # H2 内存库，无需 Docker
 3. **MyBatis-Plus 3.5.5**：`DbType` 枚举是 `POSTGRE_SQL`（不是 POSTGRESQL）；跨租户用 `InterceptorIgnoreHelper`
 4. **401 JSON 响应**必须设 `setCharacterEncoding("UTF-8")` + `APPLICATION_JSON_VALUE`，否则中文乱码
 5. **密码安全**：创建用户密码必填 + BCrypt 加密；任何查询返回前把 password 置 null；更新接口禁止覆盖密码字段；**任何文档/代码不得提交明文密码**
-6. **测试库同步**：新增 Flyway 迁移后必须同步 `src/test/resources/schema.sql`，否则 H2 测试找不到表
+6. **测试库与生产同源（M13-B 已解决）**：`schema.sql` 已删除，测试继承 `com.yichen.mes.support.PostgresIntegrationTest`（Testcontainers `postgres:18-alpine` + Flyway），加表只写迁移脚本；需要 MockMvc 的类自行声明 `@SpringBootTest`（MOCK）覆盖基类的 RANDOM_PORT；依赖 `@BeforeAll` 播种的类覆盖 `keepDataBetweenTests()` 返回 true
 7. **业务错误码是五位数字，不能和 HTTP 状态码比大小**：`code >= 500` 会把 40001/30001 判成 5xx 可重试，导致幂等冲突/库存不足被反复重投；HTTP 5xx 用 `statusCode.is5xxServerError()` 判断，业务码只认白名单（40002、10005）
 8. **定时任务没有租户上下文**：Outbox 投递器必须先用 `InterceptorIgnoreHelper` 跨租户扫描，再逐条 `TenantContext.setTenantId(event.tenantId)`，最后 `clear()`；否则查不到事件或写错租户
 9. **新增迁移前必须 `ls | sort -V` 看最大版本**：`ls` 的字典序会把 V6 排在 V13 后面，肉眼容易误判；本轮 `V13__material_return.sql` 就和已存在的 `V13__material_cache.sql` 撞号（已改 V14）。Flyway 遇到同版本两个脚本会启动失败
-10. **测试共享同一个 H2 内存库**：投递器用例要先清空 `sys_outbox`，否则会捡到其他用例写入的完工事件，`dispatchOnce()` 返回多条导致断言失败；领料用例同理要清 `wo_material_issue(_line)`
+10. **测试共用一个真实库（M13-B 起）**：基类每个用例前 `TRUNCATE` 全部业务表（保留 sys_* 种子），投递器/领料类用例不用再手工清表；但**不要依赖上一个用例留下的数据**，除非显式覆盖 `keepDataBetweenTests()`
 11. **模块依赖方向固定为 trace → execution**：执行域要用批次台账时不能反向依赖，只能声明端口接口（`execution.trace.MaterialConsumePort`）由 trace 实现，否则 cyclic dependency 编译期就挂
 12. **macOS 没有 `setsid`**：后台起服务用 `nohup ... &` 或工具的后台执行；`kill` 优雅停机可能拖很久，端口还在就用 `lsof -t` 拿 PID 后 `kill -9`
 13. **雪花 ID 按值域决定是否转字符串**：`JacksonConfig` 只在 |值| > 2^53-1 时输出字符串，安全范围内仍是数字。**不要图省事全部转字符串**——`IPage.total`、`version` 会变成 `"3"`，Element Plus 的 `:total` 收到 string 直接告警且翻页算错。改这段配置必须同时跑 `HttpE2ETest`（断言 id 是字符串）
@@ -145,7 +145,7 @@ mvn test    # H2 内存库，无需 Docker
 42. **MES 推送单据在 ERP 侧是 `SUBMITTED`**：M11-C 时 ERP 只允许 DRAFT 删、APPROVED 关，误点重复推送会留悬挂单据；M11-D 已两侧修掉——ERP `close` 放开到 `SUBMITTED/APPROVED/CONVERTED`、MES 当天同明细快照直接复用批次。若以后再出现「点了很多张单」，先看是不是快照真的变了（库存变了净需求就变，属于合法新单）
 43. **开放平台 GET 的 query 值在签名串里要 URL 编码（逗号 → `%2C`）**：ERP `canonicalQuery` 与 MES `canonicalQuery` 都对 key/value 做 `URLEncoder.encode` 再排序拼接。手工用脚本调带逗号的接口（如 `docNos=A,B`）时若传裸逗号，服务端按 `%2C` 计算，必然 401「签名不匹配」，容易被误判成密钥失效。用 `curl --data-urlencode` 或脚本里预编码，Java 客户端无需关心
 
-## 7. 当前进度（2026-12-16，M11-C 完成）
+## 7. 当前进度（2026-12-16，M13-B 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -236,7 +236,7 @@ mvn test    # H2 内存库，无需 Docker
 ## 8. AI 开发工作流约定
 
 1. 改完代码**必须验证**：后端 `mvn -q clean package`（含测试），前端 `npm run build`
-2. 涉及新表：Flyway 新增 `V<N>__<描述>.sql` + 同步更新测试 `schema.sql`
+2. 涉及新表：Flyway 新增 `V<N>__<描述>.sql` 即可（测试跑同一套迁移，不再维护测试 DDL）
 3. 新增接口用 curl 做真实回归，不要只依赖 MockMvc
 4. 单据类新表：头表带 `doc_no`（编号规则 `<前缀><yyyyMMdd><4位序号>`）、状态机字段
 5. 提交信息格式：`<模块>: <做了什么>`（如 `base: 工厂建模 CRUD`）
