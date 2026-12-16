@@ -7,8 +7,10 @@ import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.common.Result;
 import com.yichen.mes.execution.entity.OperationTask;
 import com.yichen.mes.execution.dto.MaterialSuggest;
+import com.yichen.mes.execution.dto.ShortageCheck;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.service.MaterialSuggestService;
+import com.yichen.mes.execution.service.ShortageCheckService;
 import com.yichen.mes.execution.service.WorkOrderService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -23,6 +25,7 @@ public class WorkOrderController {
 
     private final WorkOrderService service;
     private final MaterialSuggestService suggestService;
+    private final ShortageCheckService shortageCheckService;
 
     @GetMapping
     public Result<IPage<WorkOrder>> list(@RequestParam(defaultValue = "1") long pageNum,
@@ -33,6 +36,12 @@ public class WorkOrderController {
     @GetMapping("/{id}")
     public Result<WorkOrder> get(@PathVariable Long id) {
         return Result.ok(service.getById(id));
+    }
+
+    /** 齐套检查：按 BOM 需求对比 ERP 领料仓结存（库存未知不算缺料） */
+    @GetMapping("/{id}/shortage-check")
+    public Result<ShortageCheck> shortageCheck(@PathVariable Long id) {
+        return Result.ok(shortageCheckService.check(id));
     }
 
     /** 按工单 BOM 生成领料建议（只算不落库，页面填表用） */
@@ -57,8 +66,9 @@ public class WorkOrderController {
 
     /** 下达：按工艺路线展开工序任务，返回任务列表 */
     @PostMapping("/{id}/release")
-    public Result<List<OperationTask>> release(@PathVariable Long id) {
-        return Result.ok(service.release(id));
+    public Result<List<OperationTask>> release(@PathVariable Long id,
+                                               @RequestParam(defaultValue = "false") boolean force) {
+        return Result.ok(service.release(id, force));
     }
 
     @PostMapping("/{id}/cancel")

@@ -169,7 +169,7 @@ async function load(page = 1) {
   pageNum.value = page
   loading.value = true
   try {
-    const data: any = await batchApi.list({ pageNum, pageSize })
+    const data: any = await batchApi.list({ pageNum: pageNum.value, pageSize })
     records.value = data.records as Batch[]
     total.value = Number(data.total)
     allBatches.value = records.value.filter(b => b.status === 'AVAILABLE' || b.status === 'LOCKED')

@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS sys_org (
 CREATE TABLE IF NOT EXISTS sys_role (
     id BIGINT PRIMARY KEY,
     tenant_id BIGINT NOT NULL DEFAULT 0,
+    doc_no VARCHAR(32),
     version INT DEFAULT 0,
     name VARCHAR(64) NOT NULL,
     code VARCHAR(64) NOT NULL,

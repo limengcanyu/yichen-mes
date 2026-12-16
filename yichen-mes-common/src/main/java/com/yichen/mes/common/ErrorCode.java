@@ -52,6 +52,7 @@ public enum ErrorCode {
     BOM_ALREADY_ACTIVE(30029, "该产品已有生效 BOM，请先归档旧版本"),
     BOM_CYCLE(30030, "BOM 结构成环"),
     BOM_STATUS_ERROR(30031, "BOM 状态不允许该操作"),
+    MATERIAL_SHORTAGE(30032, "物料不齐套，缺料时不能下达"),
 
     ERP_UNAVAILABLE(40001, "ERP 不可用"),
     ERP_AUTH_FAILED(40002, "ERP 认证失败"),

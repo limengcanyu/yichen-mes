@@ -49,7 +49,8 @@ CREATED ─┬─→ SCHEDULED ─┬─→ RELEASED ─┬─→ IN_PROGRESS �
 
 ### 守卫条件详解
 
-- **物料齐套**：工单所需物料批次库存 ≥ 需求数，且批次状态可用（`AVAILABLE`）；缺料时可由生产主管审批后强制下达，但必须登记 `MATERIAL_SHORTAGE` 异常。
+- **物料齐套**：下达前按 BOM 算需求（与领料建议同源），比对 ERP 实时结存；任一物料 `shortage>0` 即不齐套，`release` 抛 `30032 MATERIAL_SHORTAGE`。ERP 不可用（结存 null）**不视为缺料**，只计入 `unknownCount` 由人判断。
+- **强制下达**：缺料仍要投产时走 `release(id, force=true)`，必须同时生成 `MATERIAL_SHORTAGE / OPEN` 异常事件留痕（描述带缺料摘要），供后续补料跟踪与关闭。
 - **关键工序检验**：`isKeyOperation=true` 且 `inspectionRequired=true` 的工序，其检验单必须为 `PASS` 或 `CONCESSION`（有审批）。
 - **完工**：累计合格数 + 报废数 ≥ 计划数，或已审批的提前完工。
 

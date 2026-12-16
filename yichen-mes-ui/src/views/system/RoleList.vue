@@ -51,7 +51,7 @@ async function load(page = 1) {
   pageNum.value = page
   loading.value = true
   try {
-    const data = await request.get('/v1/system/roles', { params: { pageNum, pageSize } }) as any
+    const data = await request.get('/v1/system/roles', { params: { pageNum: pageNum.value, pageSize } }) as any
     records.value = data.records
     total.value = Number(data.total)
   } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 

@@ -81,6 +81,7 @@ mvn test        # 68 个测试全绿
 - [x] **M7-B 领料发料出库**：领料单（`MR` 单号，DRAFT→ISSUED）+ 发料确认扣批次写谱系 + `MATERIAL_ISSUED` 逐行推 ERP `inventory/outbound` + 「领料发料」页面
 - [x] **M8-B1 制造 BOM 主数据**：`/base/bom` 头行同表单、DRAFT→ACTIVE→ARCHIVED、复制新版本、发布校验（自环/重复组件/用量/损耗率）+ 环检测 + 同产品 ACTIVE 唯一（30029）
 - [x] **M8-B2 工单 ↔ BOM 联动**：工单创建自动带出 ACTIVE BOM（`bom_id`）、`GET /execution/orders/{id}/material-suggest` 按 BOM 算领料建议（`qtyPer×planQty÷baseQty×(1+lossRate)`）、领料页「按 BOM 生成明细」+ ERP 结存/缺口列（ERP 不可用时显示"库存未知"，不阻断）
+- [x] **M8-B3 物料齐套校验**：`GET /execution/orders/{id}/shortage-check` 按 BOM 算需求、比对 ERP 结存返回 `ready/unknownCount/lines`（未知库存不算缺料）；`release` 非齐套抛 `30032`，`force=true` 生成 `MATERIAL_SHORTAGE` 异常事件后强制下达；工单页「齐套 / 下达」弹窗（缺料只给强制下达 + 二次确认）
 - [x] **M8-A Outbox 运维页**：`/system/outbox`「事件投递」——按状态/主题/关键词查事件、看完整载荷、单条/批量重投（仅 FAILED/DEAD 可重置，SENT/NEW 拒绝 30028）
 - [x] **M7-D 领料红冲**：`ISSUED → REVERSED`，同事务回补批次（写 RETURN 谱系边）+ `MATERIAL_RETURNED` 反向入库，幂等键 `MR:<单号>:<行号>:RET`
 - [x] **M7-A ERP 完工回写**：HMAC 签名客户端 + Outbox 投递器（指数退避、不可恢复错误置 DEAD），

@@ -9,6 +9,10 @@ import com.yichen.mes.base.entity.Routing;
 import com.yichen.mes.base.mapper.OperationMapper;
 import com.yichen.mes.base.mapper.RoutingMapper;
 import com.yichen.mes.base.service.BomService;
+import com.yichen.mes.execution.dto.ShortageCheck;
+import com.yichen.mes.execution.dto.ShortageLine;
+import com.yichen.mes.execution.service.ExceptionEventService;
+import com.yichen.mes.execution.service.ShortageCheckService;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.entity.ExceptionEvent;
@@ -51,6 +55,8 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
 
     private final RoutingMapper routingMapper;
     private final BomService bomService;
+    private final ShortageCheckService shortageCheckService;
+    private final ExceptionEventService exceptionEventService;
     private final OperationMapper operationMapper;
     private final OperationTaskMapper taskMapper;
     private final ExceptionEventMapper exceptionEventMapper;
@@ -101,6 +107,12 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     @Override
     @Transactional(rollbackFor = Exception.class)
     public List<OperationTask> release(Long id) {
+        return release(id, false);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public List<OperationTask> release(Long id, boolean force) {
         WorkOrder order = mustGet(id);
         States.assertTransition(States.WORK_ORDER, "工单", order.getStatus(), "RELEASED");
 
@@ -111,7 +123,20 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
         }
         operations.sort(Comparator.comparing(Operation::getSeq));
 
-        // 物料齐套守卫：二期接 ERP 库存后启用，缺料走 MATERIAL_SHORTAGE 异常审批强制下达
+        // 物料齐套守卫：缺料不许静默下达；库存未知不算缺料（ERP 抖动不能停线）
+        ShortageCheck check = shortageCheckService.check(id);
+        if (!Boolean.TRUE.equals(check.getReady())) {
+            String detail = describeShortage(check);
+            if (!force) {
+                throw new BusinessException(ErrorCode.MATERIAL_SHORTAGE, "物料不齐套：" + detail);
+            }
+            ExceptionEvent event = new ExceptionEvent();
+            event.setWorkOrderId(id);
+            event.setType("MATERIAL_SHORTAGE");
+            event.setDescription("强制下达（缺料）：" + detail);
+            exceptionEventService.open(event);
+        }
+
         for (Operation op : operations) {
             OperationTask task = new OperationTask();
             task.setWorkOrderId(id);
@@ -211,6 +236,25 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
         // 成品入库与谱系生成：M3/M4 闭环；ERP 回写由 Outbox 消费者完成
         order.setStatus("CLOSED");
         updateById(order);
+    }
+
+    /** 缺料摘要：只列前 3 条，避免消息过长 */
+    private String describeShortage(ShortageCheck check) {
+        StringBuilder sb = new StringBuilder();
+        int shown = 0;
+        for (ShortageLine line : check.getLines()) {
+            if (line.getShortage() == null || line.getShortage().signum() <= 0) {
+                continue;
+            }
+            if (shown > 0) {
+                sb.append("；");
+            }
+            sb.append(line.getMaterialCode()).append(" 缺 ").append(line.getShortage().stripTrailingZeros().toPlainString());
+            if (++shown == 3) {
+                break;
+            }
+        }
+        return sb.length() == 0 ? "未知" : sb.toString();
     }
 
     @Override

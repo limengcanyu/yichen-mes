@@ -15,8 +15,11 @@ public interface WorkOrderService extends IService<WorkOrder> {
     /** 排程：CREATED → SCHEDULED */
     void schedule(Long id);
 
-    /** 下达：SCHEDULED → RELEASED，按工艺路线展开生成工序任务（返回任务列表） */
+    /** 下达：SCHEDULED → RELEASED，按工艺路线展开生成工序任务（返回任务列表）。不齐套直接拒绝 */
     List<OperationTask> release(Long id);
+
+    /** 下达（可强制）：force=true 时缺料也放行，同时开一条 MATERIAL_SHORTAGE 异常事件留痕 */
+    List<OperationTask> release(Long id, boolean force);
 
     /** 取消：CREATED/SCHEDULED/ON_HOLD → CANCELED（挂起中取消会同步取消未完工任务） */
     void cancel(Long id);

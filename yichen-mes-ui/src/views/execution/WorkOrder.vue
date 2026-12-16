@@ -20,11 +20,11 @@
         </template>
       </el-table-column>
       <el-table-column prop="createdTime" label="创建时间" min-width="160" />
-      <el-table-column label="操作" width="300" fixed="right">
+      <el-table-column label="操作" width="360" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openTasks(row)">工序</el-button>
           <el-button v-if="row.status === 'CREATED'" link type="primary" @click="act(row, 'schedule')">排程</el-button>
-          <el-button v-if="row.status === 'SCHEDULED'" link type="primary" @click="act(row, 'release')">下达</el-button>
+          <el-button v-if="row.status === 'SCHEDULED'" link type="primary" @click="openCheck(row)">齐套 / 下达</el-button>
           <el-button v-if="row.status === 'IN_PROGRESS'" link type="primary" @click="act(row, 'complete')">完工</el-button>
           <el-button v-if="row.status === 'COMPLETED'" link type="primary" @click="act(row, 'close')">关闭</el-button>
           <el-button v-if="['CREATED', 'SCHEDULED'].includes(row.status)" link type="danger" @click="act(row, 'cancel')">取消</el-button>
@@ -143,6 +143,44 @@
         <el-button type="primary" @click="submitReport">提交报工</el-button>
       </template>
     </el-dialog>
+
+    <!-- 齐套检查 / 下达 -->
+    <el-dialog v-model="checkVisible" :title="`齐套检查 - ${currentCheck?.docNo || ''}`" width="720px">
+      <div v-loading="checkLoading">
+        <el-alert v-if="checkData?.message" :title="checkData.message" type="info" :closable="false" show-icon />
+        <div v-else-if="checkData" class="check-summary">
+          <el-tag :type="checkData.ready ? 'success' : 'danger'" size="small">
+            {{ checkData.ready ? '齐套，可下达' : '缺料，不建议下达' }}
+          </el-tag>
+          <span v-if="checkData.bomCode" class="check-meta">BOM {{ checkData.bomCode }} {{ checkData.bomVersion }}</span>
+          <span v-if="checkData.unknownCount" class="check-meta warn">
+            {{ checkData.unknownCount }} 项库存未知（不视为缺料）
+          </span>
+        </div>
+        <el-table :data="checkData?.lines || []" border size="small" class="check-table">
+          <el-table-column prop="materialCode" label="物料编码" width="130" />
+          <el-table-column prop="materialName" label="物料名称" min-width="160" show-overflow-tooltip />
+          <el-table-column prop="requiredQty" label="需求" width="110" />
+          <el-table-column label="ERP 结存" width="120">
+            <template #default="{ row }">
+              <span v-if="row.onHandQty != null">{{ row.onHandQty }}</span>
+              <span v-else class="check-meta">库存未知</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="缺口" width="110">
+            <template #default="{ row }">
+              <span :class="shortageClass(row)">{{ row.shortage == null ? '-' : row.shortage }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button @click="checkVisible = false">取消</el-button>
+        <el-button v-if="checkData && !checkData.ready" type="danger" plain
+          @click="releaseFromCheck(true)">强制下达</el-button>
+        <el-button v-else type="primary" :disabled="checkLoading" @click="releaseFromCheck(false)">下达</el-button>
+      </template>
+    </el-dialog>
   </el-card>
 </template>
 
@@ -182,6 +220,11 @@ const exceptionForm = reactive({ type: 'EQUIPMENT_DOWN', description: '' })
 const resolution = ref('')
 const currentExceptionId = ref<number | null>(null)
 
+const checkVisible = ref(false)
+const checkLoading = ref(false)
+const checkData = ref<any>(null)
+const currentCheck = ref<Row | null>(null)
+
 const reportVisible = ref(false)
 const reportTaskId = ref<number | null>(null)
 const reportForm = reactive({ qualifiedQty: 0, scrapQty: 0, workMinutes: 0, clientRef: '' })
@@ -207,7 +250,7 @@ async function load(page = 1) {
   loading.value = true
   try {
     const data: any = await workOrderApi.list({
-      pageNum, pageSize, ...(statusFilter.value ? { status: statusFilter.value } : {})
+      pageNum: pageNum.value, pageSize, ...(statusFilter.value ? { status: statusFilter.value } : {})
     })
     records.value = data.records
     total.value = Number(data.total)
@@ -242,10 +285,43 @@ async function act(row: Row, action: string) {
   const labels: Record<string, string> = {
     schedule: '排程', release: '下达', complete: '完工', close: '关闭', cancel: '取消'
   }
-  await ElMessageBox.confirm(`确认${labels[action]}工单 ${row.docNo} 吗？`, '提示', { type: 'warning' })
-  await (workOrderApi as any)[action](row.id)
-  ElMessage.success(`${labels[action]}成功`)
-  await load(pageNum.value)
+  // 确认框取消是 reject，业务错误也可能抛，统一吞掉：提示由拦截器负责
+  try {
+    await ElMessageBox.confirm(`确认${labels[action]}工单 ${row.docNo} 吗？`, '提示', { type: 'warning' })
+    await (workOrderApi as any)[action](row.id)
+    ElMessage.success(`${labels[action]}成功`)
+    await load(pageNum.value)
+  } catch { /* 已统一提示 / 用户取消 */ }
+}
+
+/** 齐套检查弹窗：缺料时只给「强制下达」，齐套时给「下达」 */
+async function openCheck(row: Row) {
+  currentCheck.value = row
+  checkData.value = null
+  checkVisible.value = true
+  checkLoading.value = true
+  try {
+    checkData.value = await workOrderApi.shortageCheck(row.id) as unknown as any
+  } catch { /* 拦截器已提示 */ } finally { checkLoading.value = false }
+}
+
+async function releaseFromCheck(force: boolean) {
+  const row = currentCheck.value
+  if (!row) return
+  const text = force
+    ? `强制下达 ${row.docNo}？缺料会生成一条异常事件留痕，请确认已与生产确认。`
+    : `确认下达工单 ${row.docNo} 吗？`
+  try {
+    await ElMessageBox.confirm(text, force ? '强制下达' : '下达', { type: 'warning' })
+    await workOrderApi.release(row.id, force)
+    ElMessage.success(force ? '已强制下达，缺料已记为异常事件' : '下达成功')
+    checkVisible.value = false
+    await load(pageNum.value)
+  } catch { /* 取消或业务错误（如缺料 30032）已提示 */ }
+}
+
+function shortageClass(line: any) {
+  return line.shortage != null && Number(line.shortage) > 0 ? 'short-line' : ''
 }
 
 async function openTasks(row: Row) {
@@ -353,4 +429,24 @@ onMounted(async () => {
 .drawer-tip { margin-bottom: 12px; }
 .exception-box { margin-top: 20px; }
 .hold-tip { display: flex; align-items: center; gap: 8px; color: #f56c6c; margin-top: 8px; }
+.check-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.check-meta {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.check-meta.warn {
+  color: var(--el-color-warning);
+}
+.check-table {
+  margin-top: 6px;
+}
+.short-line {
+  color: var(--el-color-danger);
+  font-weight: 600;
+}
 </style>

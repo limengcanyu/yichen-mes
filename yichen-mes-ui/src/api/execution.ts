@@ -11,7 +11,10 @@ export const workOrderApi = {
   /** 按工单 BOM 生成领料建议（不落库） */
   materialSuggest: (id: number | string) => request.get(`${base}/orders/${id}/material-suggest`),
   schedule: (id: number) => request.post(`${base}/orders/${id}/schedule`),
-  release: (id: number) => request.post(`${base}/orders/${id}/release`),
+  release: (id: number | string, force = false) =>
+    request.post(`${base}/orders/${id}/release`, null, { params: { force } }),
+  /** 齐套检查：按 BOM 需求对比 ERP 领料仓结存 */
+  shortageCheck: (id: number | string) => request.get(`${base}/orders/${id}/shortage-check`),
   hold: (id: number, exceptionId: number) =>
     request.post(`${base}/orders/${id}/hold`, null, { params: { exceptionId } }),
   resume: (id: number, exceptionId: number) =>

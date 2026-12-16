@@ -97,7 +97,7 @@ async function load(page = 1) {
   pageNum.value = page
   loading.value = true
   try {
-    const data = await props.api.list({ pageNum, pageSize }) as any
+    const data = await props.api.list({ pageNum: pageNum.value, pageSize }) as any
     records.value = data.records
     total.value = Number(data.total)
   } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 

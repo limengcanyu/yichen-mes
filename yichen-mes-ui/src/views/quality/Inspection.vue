@@ -207,7 +207,7 @@ async function loadOrders(page = 1) {
   pageNum.value = page
   loading.value = true
   try {
-    const data: any = await inspectionApi.orders({ pageNum, pageSize })
+    const data: any = await inspectionApi.orders({ pageNum: pageNum.value, pageSize })
     orders.value = data.records as Order[]
     orderTotal.value = Number(data.total)
   } catch { /* 请求拦截器已统一提示 */ } finally { loading.value = false }
