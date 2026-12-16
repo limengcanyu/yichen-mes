@@ -125,7 +125,7 @@ MES 侧必须有推送批次记录，否则：重复点击会重复建单、失�
 5. 幂等重推：`POST /requirements/push {"pushNo":"RP20261216-001"}` → 返回同一 `PR20261216-003`、`idempotent=true`、端口未被再调（ERP 未产生新单）。
 6. 浏览器 17 条断言全绿（按钮、二次确认行数与金额、取消不落批次、成功提示带单号、推送历史新增 1 条、成功批次无「重试」、0 pageerror），脚本 `/tmp/pw/browser-m29.cjs`，截图 `/tmp/m29-requirement-push.png`。
 
-## 11. 验收暴露的待办（转 M11-D）
+## 11. 验收暴露的待办（M11-D 已修，2026-12-16）
 
-- **重复点击会产生无法回收的单据**：每次点「生成请购单」都是新批次号 → ERP 新 `PR`；而 ERP 的请购单删除/关闭只允许 DRAFT/APPROVED，`SUBMITTED` 既不能删也不能关，重复点几次就会留下几张悬挂的 `PR`（本轮实测留下 004/005/006）。
+- **重复点击会产生无法回收的单据**：每次点「生成请购单」都是新批次号 → ERP 新 `PR`；而 ERP 的请购单删除/关闭只允许 DRAFT/APPROVED，`SUBMITTED` 既不能删也不能关，重复点几次就会留下几张悬挂的 `PR`（本轮实测留下 004/005/006）。**已修**：MES 侧当天同明细快照直接复用批次，ERP 侧 `close` 放开到 `SUBMITTED`（见 ERP `docs/requisition-void-and-dup-guard-design.md`）。
 - 暂定方向（M11-D 一并做）：① MES 在「同筛选 + 同明细快照且今日已 SUCCESS」时直接复用批次并提示已在 ERP；② ERP 允许 `SUBMITTED` 且未转单的请购单「作废/关闭」，把这类误点单据清掉。

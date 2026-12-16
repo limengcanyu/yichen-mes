@@ -240,6 +240,44 @@ class RequirementPushTest {
         assertTrue(first.getPayloadJson().contains("PQ-SHEET"), "快照要能复现推了什么");
     }
 
+    @Test
+    @DisplayName("M11-D 重复点击：同明细快照当天复用批次，不新建也不打 ERP")
+    void duplicatePushReusesBatch() {
+        order("10");
+        PortStub.stockValues.put(SHEET, new BigDecimal("10"));
+        PortStub.stockValues.put(BOLT, new BigDecimal("1000"));
+
+        RequisitionPushResponse first = toResponse(
+                pushService.push(null, null, null, true, null, "第一次"));
+        RequisitionPushResponse second = toResponse(
+                pushService.push(null, null, null, true, null, "第二次"));
+
+        assertEquals(first.getDocNo(), second.getDocNo(), "复用同一批次号");
+        assertEquals(first.getErpBizNo(), second.getErpBizNo(), "复用同一 ERP 请购单");
+        assertTrue(second.getIdempotent(), "第二次标记为命中复用");
+        assertEquals(1, PortStub.commands.size(), "ERP 端口只被打一次");
+        assertEquals(1, countPushes(), "只留一条批次记录");
+    }
+
+    @Test
+    @DisplayName("M11-D 明细变化（净需求变了）仍要新建批次，不能被防呆挡住")
+    void changedSnapshotCreatesNewBatch() {
+        order("10");
+        PortStub.stockValues.put(SHEET, new BigDecimal("10"));
+        PortStub.stockValues.put(BOLT, new BigDecimal("1000"));
+        RequisitionPushResponse first = toResponse(pushService.push(null, null, null, true, null, null));
+
+        // 结存清零 → 净需求 12 变 22，属于另一笔采购需求
+        PortStub.stockValues.put(SHEET, BigDecimal.ZERO);
+        RequisitionPushResponse second = toResponse(pushService.push(null, null, null, true, null, null));
+
+        assertNotEquals(first.getDocNo(), second.getDocNo(), "明细变了就是新批次");
+        assertFalse(second.getIdempotent());
+        assertEquals(2, PortStub.commands.size());
+        assertEquals(2, countPushes());
+        assertEquals(0, new BigDecimal("110.00").compareTo(second.getTotalAmount()));
+    }
+
     // ---------------------------------------------------------------- 辅助
 
     private void StockRecharge() {

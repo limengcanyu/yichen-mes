@@ -29,7 +29,8 @@ import java.util.List;
  * 净需求 → ERP 采购申请（请购单）的推送编排。对标 SAP MD04 → PR。
  *
  * <p>三步：按同一口径取净需求（与页面数字同源）→ 建本地批次记录（doc_no 即 ERP 幂等键）→
- * 调端口推送并回写结果。失败留痕可重试，成功再点会生成新的批次（人点的动作，不做隐式去重）。
+ * 调端口推送并回写结果。失败留痕可重试；当天已成功推过**完全相同的明细快照**时直接复用批次，
+ * 避免重复点击在 ERP 里堆出多张悬挂请购单（M11-D）。
  */
 @Slf4j
 @Service
@@ -60,12 +61,22 @@ public class PurchaseRequisitionPushService {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "当前筛选下没有净需求，无需生成请购单");
         }
 
+        // 快照只由明细决定（不含 remark），可直接当「要买的东西是否一样」的指纹
+        String payloadJson = serialize(pushable, remark);
+
         PurchaseRequisitionPush record = StringUtils.hasText(pushNo)
                 ? findByDocNo(pushNo.trim())
                 : null;
         if (record != null && PurchaseRequisitionPush.SUCCESS.equals(record.getStatus())) {
             // 成功批次不重推：ERP 侧已有单据，重推只会得到同一张单
             return new PushOutcome(toOutcome(record, true), record.getPayloadJson());
+        }
+        if (record == null) {
+            PurchaseRequisitionPush sameDay = findSameSnapshotToday(payloadJson);
+            if (sameDay != null) {
+                log.info("同一明细快照当天已推送，复用批次 {} → ERP {}", sameDay.getDocNo(), sameDay.getErpBizNo());
+                return new PushOutcome(toOutcome(sameDay, true), sameDay.getPayloadJson());
+            }
         }
 
         RequisitionPushCommand command = buildCommand(pushable, remark, record == null ? null : record.getDocNo());
@@ -90,7 +101,7 @@ public class PurchaseRequisitionPushService {
                     .set(PurchaseRequisitionPush::getErrorMsg, null));
         }
         record.setExternalNo(command.getExternalNo());
-        record.setPayloadJson(serialize(pushable, remark));
+        record.setPayloadJson(payloadJson);
         pushMapper.updateById(record);
 
         RequisitionPushResult result;
@@ -126,6 +137,19 @@ public class PurchaseRequisitionPushService {
                 .orderByDesc(PurchaseRequisitionPush::getCreatedTime)
                 .orderByDesc(PurchaseRequisitionPush::getId)
                 .last("LIMIT " + size));
+    }
+
+    /** 当天已成功的同明细批次：重复点击的直接复用，不再往 ERP 推第二张单 */
+    private PurchaseRequisitionPush findSameSnapshotToday(String payloadJson) {
+        if (payloadJson == null) {
+            return null;
+        }
+        return pushMapper.selectOne(Wrappers.<PurchaseRequisitionPush>lambdaQuery()
+                .eq(PurchaseRequisitionPush::getStatus, PurchaseRequisitionPush.SUCCESS)
+                .eq(PurchaseRequisitionPush::getPayloadJson, payloadJson)
+                .ge(PurchaseRequisitionPush::getCreatedTime, LocalDate.now().atStartOfDay())
+                .orderByDesc(PurchaseRequisitionPush::getId)
+                .last("LIMIT 1"));
     }
 
     private PurchaseRequisitionPush findByDocNo(String docNo) {

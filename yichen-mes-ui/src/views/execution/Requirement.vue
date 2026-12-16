@@ -243,7 +243,7 @@ async function pushRequisition(pushNo?: string) {
       pushNo
     })
     if (res.idempotent) {
-      ElMessage.info(`批次 ${res.docNo} 已推送过，ERP 请购单 ${res.erpBizNo} 未重复创建`)
+      ElMessage.info(`今日已推送过相同明细，复用批次 ${res.docNo}（ERP 请购单 ${res.erpBizNo}），未重复建单`)
     } else {
       ElMessage.success(`已生成 ERP 请购单 ${res.erpBizNo}（批次 ${res.docNo}，${res.lineCount} 行）`)
     }
