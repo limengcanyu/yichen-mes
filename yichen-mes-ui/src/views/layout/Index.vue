@@ -22,6 +22,7 @@
           <template #title><el-icon><Tickets /></el-icon><span>生产执行</span></template>
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/wo">工单管理</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:material:issue')" index="/execution/issues">领料发料</el-menu-item>
+          <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/requirements">需求汇总</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="hasPermission('tra:manage')" index="trace">
           <template #title><el-icon><Connection /></el-icon><span>批次追溯</span></template>

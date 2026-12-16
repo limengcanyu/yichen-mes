@@ -59,3 +59,10 @@ export const exceptionApi = {
   close: (id: number, resolution: string) =>
     request.post(`${base}/exceptions/${id}/close`, null, { params: { resolution } })
 }
+
+/** 计划接口：跨工单净需求汇总（对标 SAP MD04） */
+export const requirementApi = {
+  /** statuses 用逗号串传，Spring 默认按逗号拆 List<String> */
+  plan: (params: { statuses?: string; from?: string; to?: string; onlyShortage?: boolean }) =>
+    request.get(`${base}/requirements`, { params })
+}
