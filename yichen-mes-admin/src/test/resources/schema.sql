@@ -301,6 +301,9 @@ CREATE TABLE IF NOT EXISTS base_bom_line (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_base_bom_line_comp_test ON base_bom_line (bom_id, component_material_id, deleted);
 ALTER TABLE wo_order ADD COLUMN IF NOT EXISTS bom_id BIGINT;
+ALTER TABLE wo_order ADD COLUMN IF NOT EXISTS parent_order_id BIGINT;
+ALTER TABLE wo_order ADD COLUMN IF NOT EXISTS root_order_id BIGINT;
+ALTER TABLE wo_order ADD COLUMN IF NOT EXISTS bom_level INT DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS wo_backflush (
     id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,

@@ -50,4 +50,13 @@ public class WorkOrder extends BaseEntity {
     private LocalDateTime planEndTime;
     private LocalDateTime actualStartTime;
     private LocalDateTime actualEndTime;
+
+    /** 父工单 id：BOM 展开生成时写入，手工建单为空 */
+    private Long parentOrderId;
+
+    /** 根工单 id：顶层工单=自身 id，子工单继承父的根 */
+    private Long rootOrderId;
+
+    /** BOM 层级：顶层 0，子工单 1，孙工单 2 */
+    private Integer bomLevel;
 }

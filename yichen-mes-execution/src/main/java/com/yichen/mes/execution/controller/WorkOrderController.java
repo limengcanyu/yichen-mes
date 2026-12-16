@@ -1,12 +1,14 @@
 package com.yichen.mes.execution.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.common.Result;
 import com.yichen.mes.execution.entity.OperationTask;
 import com.yichen.mes.execution.dto.MaterialSuggest;
+import com.yichen.mes.execution.dto.SubOrderResult;
 import com.yichen.mes.execution.dto.ShortageCheck;
 import com.yichen.mes.execution.dto.MaterialVarianceView;
 import com.yichen.mes.execution.service.MaterialVarianceService;
@@ -33,7 +35,9 @@ public class WorkOrderController {
     @GetMapping
     public Result<IPage<WorkOrder>> list(@RequestParam(defaultValue = "1") long pageNum,
                                          @RequestParam(defaultValue = "20") long pageSize) {
-        return Result.ok(service.page(new Page<>(pageNum, pageSize)));
+        return Result.ok(service.page(new Page<>(pageNum, pageSize),
+                Wrappers.<WorkOrder>lambdaQuery().orderByDesc(WorkOrder::getCreatedTime)
+                        .orderByDesc(WorkOrder::getId)));
     }
 
     @GetMapping("/{id}")
@@ -65,6 +69,19 @@ public class WorkOrderController {
         order.setDocNo(null);
         order.setStatus(null);
         return Result.ok(service.create(order));
+    }
+
+    /** 按 BOM 递归展开生成半成品子工单（同父同件幂等，replan 时重算未开工子单数量） */
+    @PostMapping("/{id}/sub-orders")
+    public Result<SubOrderResult> explodeSubOrders(@PathVariable Long id,
+                                                   @RequestParam(defaultValue = "false") boolean replan) {
+        return Result.ok(service.explodeSubOrders(id, replan));
+    }
+
+    /** 直接下级子工单 */
+    @GetMapping("/{id}/sub-orders")
+    public Result<List<WorkOrder>> subOrders(@PathVariable Long id) {
+        return Result.ok(service.subOrders(id));
     }
 
     @PostMapping("/{id}/schedule")

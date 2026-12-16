@@ -4,12 +4,20 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.base.entity.Bom;
+import com.yichen.mes.base.entity.BomLine;
+import com.yichen.mes.base.entity.Material;
 import com.yichen.mes.base.entity.Operation;
 import com.yichen.mes.base.entity.Routing;
+import com.yichen.mes.base.mapper.BomLineMapper;
+import com.yichen.mes.base.mapper.MaterialMapper;
 import com.yichen.mes.base.mapper.OperationMapper;
 import com.yichen.mes.base.mapper.RoutingMapper;
 import com.yichen.mes.base.service.BomService;
+import com.yichen.mes.base.service.RoutingService;
+import com.yichen.mes.base.support.BomQty;
 import com.yichen.mes.execution.dto.FinishedGoodsQuality;
+import com.yichen.mes.execution.dto.SubOrderItem;
+import com.yichen.mes.execution.dto.SubOrderResult;
 import com.yichen.mes.execution.dto.ShortageCheck;
 import com.yichen.mes.execution.dto.ShortageLine;
 import com.yichen.mes.execution.service.ExceptionEventService;
@@ -39,9 +47,12 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 工单执行服务实现。
@@ -57,6 +68,9 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
 
     private final RoutingMapper routingMapper;
     private final BomService bomService;
+    private final RoutingService routingService;
+    private final BomLineMapper bomLineMapper;
+    private final MaterialMapper materialMapper;
     private final ShortageCheckService shortageCheckService;
     private final ExceptionEventService exceptionEventService;
     private final OperationMapper operationMapper;
@@ -264,6 +278,198 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     public List<OperationTask> tasks(Long orderId) {
         return taskMapper.selectList(Wrappers.<OperationTask>lambdaQuery()
                 .eq(OperationTask::getWorkOrderId, orderId).orderByAsc(OperationTask::getSeq));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public SubOrderResult explodeSubOrders(Long id, boolean replan) {
+        WorkOrder root = mustGet(id);
+        if (!"CREATED".equals(root.getStatus()) && !"SCHEDULED".equals(root.getStatus())) {
+            throw new BusinessException(ErrorCode.WORK_ORDER_STATUS_ERROR,
+                    "工单 " + root.getDocNo() + " 当前状态 " + root.getStatus()
+                            + "，只有未下达（CREATED/SCHEDULED）的工单可展开子工单");
+        }
+        if (root.getBomId() == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND,
+                    "工单 " + root.getDocNo() + " 没有关联 BOM，无法展开子工单");
+        }
+        Bom rootBom = bomService.getById(root.getBomId());
+        if (rootBom == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "工单引用的 BOM 不存在");
+        }
+
+        SubOrderResult result = new SubOrderResult();
+        result.setRootOrderId(root.getId());
+        result.setRootDocNo(root.getDocNo());
+        result.setRootPlanQty(root.getPlanQty());
+        if (root.getRootOrderId() == null) {
+            // 顶层工单把自己记为根，父子树从这一张开始
+            root.setRootOrderId(root.getId());
+            if (root.getBomLevel() == null) {
+                root.setBomLevel(0);
+            }
+            updateById(root);
+        }
+
+        Set<Long> path = new LinkedHashSet<>();
+        path.add(root.getProductMaterialId());
+        Map<Long, Bom> activeCache = new HashMap<>();
+        explodeOrders(rootBom, root.getPlanQty(), 1, root, root, path, replan, result,
+                activeCache, new HashMap<>());
+
+        result.setMaxLevel(result.getCreated().stream().mapToInt(SubOrderItem::getBomLevel).max()
+                .orElse(result.getReused().stream().mapToInt(SubOrderItem::getBomLevel).max().orElse(0)));
+        result.getNotes().add("子工单计划数量按毛需求（不扣现有库存）逐层计算；"
+                + "自制/采购按「是否有生效 BOM」判定，采购件不下子工单");
+        return result;
+    }
+
+    @Override
+    public List<WorkOrder> subOrders(Long id) {
+        return list(Wrappers.<WorkOrder>lambdaQuery()
+                .eq(WorkOrder::getParentOrderId, id)
+                .orderByAsc(WorkOrder::getBomLevel)
+                .orderByAsc(WorkOrder::getDocNo));
+    }
+
+    /** 逐层下探：遇到自制件（有 ACTIVE BOM）就建/复用一张子工单，再以它为父继续 */
+    private void explodeOrders(Bom parentBom, BigDecimal parentQty, int level, WorkOrder parent,
+                               WorkOrder root, Set<Long> path, boolean replan,
+                               SubOrderResult result, Map<Long, Bom> activeCache,
+                               Map<Long, Material> materialCache) {
+        for (BomLine line : bomLineMapper.selectList(Wrappers.<BomLine>lambdaQuery()
+                .eq(BomLine::getBomId, parentBom.getId()).orderByAsc(BomLine::getLineNo))) {
+            Long componentId = line.getComponentMaterialId();
+            if (path.contains(componentId)) {
+                throw new BusinessException(ErrorCode.BOM_CYCLE,
+                        "BOM 成环：物料 " + materialCode(componentId, materialCache) + " 在展开路径上重复出现");
+            }
+            Bom childBom = activeCache.computeIfAbsent(componentId, bomService::findActiveByProduct);
+            if (childBom == null) {
+                continue; // 采购件不下子工单
+            }
+            BigDecimal demand = BomQty.demand(line.getQtyPer(), line.getLossRate(),
+                    parentQty, parentBom.getBaseQty());
+            String code = materialCode(componentId, materialCache);
+            if (demand.compareTo(BigDecimal.ZERO) <= 0) {
+                result.getSkipped().add(skip(componentId, code, level, "ZERO_QTY", "需求数量为 0"));
+                continue;
+            }
+            Long routingId = resolveRoutingId(childBom);
+            if (routingId == null) {
+                result.getSkipped().add(skip(componentId, code, level, "NO_ROUTING",
+                        "自制件 " + code + " 没有工艺路线，无法建子工单，其下层需求暂不归属"));
+                continue;
+            }
+
+            WorkOrder child = findActiveSubOrder(parent.getId(), componentId);
+            if (child != null) {
+                SubOrderItem item = toItem(child, componentId, code);
+                if (replan) {
+                    if ("CREATED".equals(child.getStatus()) || "SCHEDULED".equals(child.getStatus())) {
+                        if (child.getPlanQty().compareTo(demand) != 0) {
+                            lambdaUpdate().set(WorkOrder::getPlanQty, demand)
+                                    .set(WorkOrder::getBomId, childBom.getId())
+                                    .eq(WorkOrder::getId, child.getId()).update();
+                            child.setPlanQty(demand);
+                            child.setBomId(childBom.getId());
+                            item.setPlanQty(demand);
+                            item.setAction("updated");
+                            result.getUpdated().add(item);
+                        } else {
+                            item.setAction("reused");
+                            result.getReused().add(item);
+                        }
+                    } else {
+                        result.getSkipped().add(skip(componentId, code, level, "ORDER_STARTED",
+                                "子工单 " + child.getDocNo() + " 已开工（" + child.getStatus()
+                                        + "），不重算数量，请人工调整"));
+                    }
+                } else {
+                    item.setAction("reused");
+                    result.getReused().add(item);
+                }
+            } else {
+                child = new WorkOrder();
+                child.setProductMaterialId(componentId);
+                child.setBomId(childBom.getId());
+                child.setRoutingId(routingId);
+                child.setPlanQty(demand);
+                child.setSourceType("BOM_EXPLODE");
+                child.setPriority(parent.getPriority());
+                child.setParentOrderId(parent.getId());
+                child.setRootOrderId(root.getId());
+                child.setBomLevel(level);
+                child.setRemark("由 " + parent.getDocNo() + " 按 BOM 展开生成");
+                child = create(child);
+                SubOrderItem item = toItem(child, componentId, code);
+                item.setAction("created");
+                result.getCreated().add(item);
+            }
+
+            path.add(componentId);
+            explodeOrders(childBom, demand, level + 1, child, root, path, replan, result,
+                    activeCache, materialCache);
+            path.remove(componentId);
+        }
+    }
+
+    /** 同父同件只允许一张有效子工单；取消的不算 */
+    private WorkOrder findActiveSubOrder(Long parentOrderId, Long materialId) {
+        return getOne(Wrappers.<WorkOrder>lambdaQuery()
+                .eq(WorkOrder::getParentOrderId, parentOrderId)
+                .eq(WorkOrder::getProductMaterialId, materialId)
+                .ne(WorkOrder::getStatus, "CANCELED")
+                .orderByDesc(WorkOrder::getCreatedTime)
+                .last("LIMIT 1"), false);
+    }
+
+    /** BOM 绑定的路线优先，但必须仍然可用；失效则回退产品当前 ACTIVE 路线 */
+    private Long resolveRoutingId(Bom bom) {
+        if (bom.getRoutingId() != null) {
+            Routing bound = routingMapper.selectById(bom.getRoutingId());
+            if (bound != null && !"ARCHIVED".equals(bound.getStatus())) {
+                return bound.getId();
+            }
+        }
+        return activeRoutingId(bom.getProductMaterialId());
+    }
+
+    private Long activeRoutingId(Long productMaterialId) {
+        Routing routing = routingService.findActiveByProduct(productMaterialId);
+        return routing == null ? null : routing.getId();
+    }
+
+    private String materialCode(Long erpMaterialId, Map<Long, Material> cache) {
+        if (!cache.containsKey(erpMaterialId)) {
+            cache.put(erpMaterialId, materialMapper.selectOne(Wrappers.<Material>lambdaQuery()
+                    .eq(Material::getErpMaterialId, erpMaterialId).last("LIMIT 1")));
+        }
+        Material material = cache.get(erpMaterialId);
+        return material == null ? String.valueOf(erpMaterialId) : material.getCode();
+    }
+
+    private SubOrderItem toItem(WorkOrder order, Long materialId, String materialCode) {
+        SubOrderItem item = new SubOrderItem();
+        item.setOrderId(order.getId());
+        item.setDocNo(order.getDocNo());
+        item.setMaterialId(materialId);
+        item.setMaterialCode(materialCode);
+        item.setBomLevel(order.getBomLevel());
+        item.setPlanQty(order.getPlanQty());
+        item.setBomId(order.getBomId());
+        item.setRoutingId(order.getRoutingId());
+        return item;
+    }
+
+    private SubOrderResult.Skip skip(Long materialId, String code, int level, String reason, String message) {
+        SubOrderResult.Skip s = new SubOrderResult.Skip();
+        s.setMaterialId(materialId);
+        s.setMaterialCode(code);
+        s.setBomLevel(level);
+        s.setReason(reason);
+        s.setMessage(message);
+        return s;
     }
 
     private WorkOrder mustGet(Long id) {

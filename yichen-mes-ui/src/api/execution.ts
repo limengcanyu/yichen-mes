@@ -29,7 +29,12 @@ export const workOrderApi = {
     request.post(`${base}/orders/${id}/resume`, null, { params: { exceptionId } }),
   complete: (id: number) => request.post(`${base}/orders/${id}/complete`),
   close: (id: number) => request.post(`${base}/orders/${id}/close`),
-  cancel: (id: number) => request.post(`${base}/orders/${id}/cancel`)
+  cancel: (id: number) => request.post(`${base}/orders/${id}/cancel`),
+  /** 按 BOM 递归展开生成半成品子工单（同父同件幂等） */
+  explodeSubOrders: (id: number | string, replan = false) =>
+    request.post(`${base}/orders/${id}/sub-orders`, null, { params: { replan } }),
+  /** 直接下级子工单 */
+  subOrders: (id: number | string) => request.get(`${base}/orders/${id}/sub-orders`)
 }
 
 /** 工序任务接口 */

@@ -1,6 +1,7 @@
 package com.yichen.mes.execution.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
+import com.yichen.mes.execution.dto.SubOrderResult;
 import com.yichen.mes.execution.entity.OperationTask;
 import com.yichen.mes.execution.entity.WorkOrder;
 
@@ -38,4 +39,13 @@ public interface WorkOrderService extends IService<WorkOrder> {
 
     /** 工单下的工序任务（按 seq 升序） */
     List<OperationTask> tasks(Long orderId);
+
+    /**
+     * 按 BOM 递归展开生成半成品子工单（SAP 的 planned order 派生）。
+     * 同父同件已存在则复用；replan=true 时对未开工子单重算计划数量。
+     */
+    SubOrderResult explodeSubOrders(Long id, boolean replan);
+
+    /** 直接下级子工单（按层级、单号升序） */
+    List<WorkOrder> subOrders(Long id);
 }

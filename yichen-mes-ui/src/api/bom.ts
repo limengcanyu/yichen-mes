@@ -12,5 +12,8 @@ export const bomApi = {
   archive: (id: any) => request.post(`${base}/${id}/archive`),
   copy: (id: any, bomVersion?: string) =>
     request.post(`${base}/${id}/copy`, null, { params: { bomVersion } }),
-  remove: (id: any) => request.delete(`${base}/${id}`)
+  remove: (id: any) => request.delete(`${base}/${id}`),
+  /** 多级展开：按 qty 个产出算整棵树需求（只读） */
+  explode: (id: any, qty: number | string) =>
+    request.get(`${base}/${id}/explode`, { params: { qty } })
 }

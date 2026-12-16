@@ -13,6 +13,12 @@
       <el-table-column prop="planQty" label="计划数" width="90" />
       <el-table-column prop="producedQty" label="合格数" width="90" />
       <el-table-column prop="scrapQty" label="报废数" width="90" />
+      <el-table-column label="层级" width="80">
+        <template #default="{ row }">
+          <el-tag v-if="row.bomLevel > 0" type="warning" size="small">L{{ row.bomLevel }}</el-tag>
+          <span v-else>L0</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="priority" label="优先级" width="80" />
       <el-table-column prop="status" label="状态" width="110">
         <template #default="{ row }">
@@ -20,11 +26,13 @@
         </template>
       </el-table-column>
       <el-table-column prop="createdTime" label="创建时间" min-width="160" />
-      <el-table-column label="操作" width="360" fixed="right">
+      <el-table-column label="操作" width="440" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openTasks(row)">工序</el-button>
           <el-button v-if="row.status === 'CREATED'" link type="primary" @click="act(row, 'schedule')">排程</el-button>
           <el-button v-if="row.status === 'SCHEDULED'" link type="primary" @click="openCheck(row)">齐套 / 下达</el-button>
+          <el-button v-if="['CREATED', 'SCHEDULED'].includes(row.status)" link type="primary"
+                     @click="explodeSub(row)">展开子工单</el-button>
           <el-button v-if="row.status === 'IN_PROGRESS'" link type="primary" @click="act(row, 'complete')">完工</el-button>
           <el-button v-if="row.status === 'COMPLETED'" link type="primary" @click="act(row, 'close')">关闭</el-button>
           <el-button v-if="['CREATED', 'SCHEDULED'].includes(row.status)" link type="danger" @click="act(row, 'cancel')">取消</el-button>
@@ -65,6 +73,46 @@
       <template #footer>
         <el-button @click="formVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 展开子工单结果 -->
+    <el-dialog v-model="subVisible" title="展开子工单" width="720px">
+      <template v-if="subResult">
+        <el-descriptions :column="3" border size="small">
+          <el-descriptions-item label="根工单">{{ subResult.rootDocNo }}</el-descriptions-item>
+          <el-descriptions-item label="计划数量">{{ subResult.rootPlanQty }}</el-descriptions-item>
+          <el-descriptions-item label="最大层级">L{{ subResult.maxLevel }}</el-descriptions-item>
+        </el-descriptions>
+        <div class="line-title">
+          新建 {{ subResult.created.length }} / 复用 {{ subResult.reused.length }}
+          / 更新 {{ subResult.updated.length }} / 跳过 {{ subResult.skipped.length }}
+        </div>
+        <el-table :data="subRows" border size="small" max-height="320">
+          <el-table-column label="结果" width="80">
+            <template #default="{ row }">
+              <el-tag :type="subActionType(row.action)" size="small">{{ subActionLabel(row.action) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="bomLevel" label="层级" width="70">
+            <template #default="{ row }">L{{ row.bomLevel }}</template>
+          </el-table-column>
+          <el-table-column prop="materialCode" label="半成品" min-width="120" />
+          <el-table-column prop="planQty" label="计划数量" width="120" />
+          <el-table-column prop="docNo" label="工单号" min-width="150">
+            <template #default="{ row }">{{ row.docNo || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="message" label="说明" min-width="200">
+            <template #default="{ row }">{{ row.message || '' }}</template>
+          </el-table-column>
+        </el-table>
+        <div class="hint" v-if="subResult.notes?.length">
+          <div v-for="(n, i) in subResult.notes" :key="i">{{ n }}</div>
+        </div>
+      </template>
+      <template #footer>
+        <el-button @click="subVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="subLoading" @click="explodeSub(subOrderFor, true)">按当前数量重算</el-button>
       </template>
     </el-dialog>
 
@@ -316,6 +364,25 @@ const exceptionForm = reactive({ type: 'EQUIPMENT_DOWN', description: '' })
 const resolution = ref('')
 const currentExceptionId = ref<number | null>(null)
 
+const subVisible = ref(false)
+const subLoading = ref(false)
+const subResult = ref<any>(null)
+const subOrderFor = ref<Row | null>(null)
+const subRows = computed(() => {
+  const r = subResult.value
+  if (!r) return []
+  const rows: any[] = []
+  ;['created', 'reused', 'updated'].forEach(k => (r[k] || []).forEach((i: any) => rows.push({ ...i, action: i.action || k })))
+  ;(r.skipped || []).forEach((i: any) => rows.push({ ...i, action: 'skipped', planQty: '-' }))
+  return rows
+})
+const subActionLabel = (a: string) => ({
+  created: '新建', reused: '已存在', updated: '已更新', skipped: '跳过'
+}[a] || a)
+const subActionType = (a: string) => ({
+  created: 'success', reused: 'info', updated: 'warning', skipped: 'danger'
+}[a] || 'info') as any
+
 const checkVisible = ref(false)
 const checkLoading = ref(false)
 const checkData = ref<any>(null)
@@ -418,6 +485,28 @@ async function releaseFromCheck(force: boolean) {
 
 function shortageClass(line: any) {
   return line.shortage != null && Number(line.shortage) > 0 ? 'short-line' : ''
+}
+
+async function explodeSub(row: Row | null, replan = false) {
+  if (!row) return
+  subOrderFor.value = row
+  try {
+    if (!replan) {
+      await ElMessageBox.confirm(
+        `按 ${row.docNo} 的 BOM 展开生成半成品子工单？已存在的子工单会复用，不会重复建。`,
+        '展开子工单', { type: 'info' })
+    }
+    subLoading.value = true
+    const res: any = await workOrderApi.explodeSubOrders(row.id, replan)
+    subResult.value = res
+    subVisible.value = true
+    const created = res.created?.length || 0
+    const reused = res.reused?.length || 0
+    const skipped = res.skipped?.length || 0
+    ElMessage.success(`新建 ${created} 张，复用 ${reused} 张` + (skipped ? `，跳过 ${skipped} 张` : ''))
+    await load(pageNum.value)
+  } catch { /* 取消或业务错误已提示 */
+  } finally { subLoading.value = false }
 }
 
 async function openTasks(row: Row) {

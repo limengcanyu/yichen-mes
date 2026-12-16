@@ -3,11 +3,14 @@ package com.yichen.mes.base.controller;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomDetail;
+import com.yichen.mes.base.dto.BomExplodeResult;
 import com.yichen.mes.base.dto.BomView;
 import com.yichen.mes.base.service.BomService;
 import com.yichen.mes.common.Result;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+
+import java.math.BigDecimal;
 
 /**
  * 制造 BOM：CRUD + 发布/归档/复制。
@@ -41,6 +44,13 @@ public class BomController {
     @PutMapping("/{id}")
     public Result<BomDetail> update(@PathVariable Long id, @RequestBody BomCreateRequest request) {
         return Result.ok(service.update(id, request));
+    }
+
+    /** 多级展开：按 qty 个产出算整棵树的需求（只读） */
+    @GetMapping("/{id}/explode")
+    public Result<BomExplodeResult> explode(@PathVariable Long id,
+                                            @RequestParam(required = false) BigDecimal qty) {
+        return Result.ok(service.explode(id, qty));
     }
 
     @PostMapping("/{id}/publish")

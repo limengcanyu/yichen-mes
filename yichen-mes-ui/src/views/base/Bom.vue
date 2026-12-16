@@ -35,9 +35,10 @@
         </template>
       </el-table-column>
       <el-table-column prop="updatedTime" label="更新时间" min-width="170" />
-      <el-table-column label="操作" width="230" fixed="right">
+      <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+          <el-button link type="primary" @click="openExplode(row)">多级展开</el-button>
           <el-button v-if="row.status === 'DRAFT'" link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button v-if="row.status === 'DRAFT'" link type="success" @click="handlePublish(row)">发布</el-button>
           <el-button v-if="row.status === 'ACTIVE'" link type="warning" @click="handleArchive(row)">归档</el-button>
@@ -218,6 +219,71 @@
       </template>
     </el-dialog>
 
+    <el-drawer v-model="explodeVisible" title="多级 BOM 展开" size="880px">
+      <div class="explode-bar">
+        <span class="explode-title">
+          {{ explodeRow?.code }} / {{ explodeRow?.bomVersion }}
+          {{ explodeResult?.rootMaterialCode || '' }} {{ explodeResult?.rootMaterialName || '' }}
+        </span>
+        <span class="explode-qty">
+          产出数量
+          <el-input-number v-model="explodeQty" :min="0.0001" :precision="4" size="small" style="width: 140px" />
+          <el-button size="small" type="primary" :loading="explodeLoading" @click="runExplode">重新展开</el-button>
+        </span>
+      </div>
+      <el-alert
+        v-if="explodeResult && explodeResult.notes.length"
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+      >
+        <div v-for="(n, i) in explodeResult.notes" :key="i">{{ n }}</div>
+      </el-alert>
+      <div class="hint" v-if="explodeResult">
+        共 {{ explodeResult.lines.length }} 行，最深 {{ explodeResult.maxLevel }} 层。
+        自制件（有生效 BOM）会继续向下展开，采购件到此为止。
+      </div>
+      <el-table :data="explodeResult?.lines || []" v-loading="explodeLoading" border size="small" max-height="620">
+        <el-table-column label="层级" width="90">
+          <template #default="{ row }">
+            <span :style="{ paddingLeft: (row.level - 1) * 16 + 'px' }">L{{ row.level }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="物料" min-width="220">
+          <template #default="{ row }">
+            <span :style="{ paddingLeft: (row.level - 1) * 16 + 'px' }">
+              {{ row.materialCode }} {{ row.materialName || '' }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="unit" label="单位" width="70" />
+        <el-table-column label="单位用量" width="110">
+          <template #default="{ row }">{{ row.qtyPer }}</template>
+        </el-table-column>
+        <el-table-column label="损耗率" width="90">
+          <template #default="{ row }">{{ row.lossRate }}</template>
+        </el-table-column>
+        <el-table-column label="需求数量" width="130">
+          <template #default="{ row }">
+            <b>{{ row.demandQty }}</b>
+          </template>
+        </el-table-column>
+        <el-table-column label="类型" width="90">
+          <template #default="{ row }">
+            <el-tag v-if="row.makeOrBuy === 'MAKE'" type="warning" size="small">自制</el-tag>
+            <el-tag v-else type="info" size="small">采购</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="投入工序" width="110">
+          <template #default="{ row }">
+            <span v-if="row.operationSeq">{{ row.operationSeq }}</span>
+            <el-tag v-else type="info" size="small">末工序</el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-drawer>
+
     <el-drawer v-model="detailVisible" title="BOM 详情" size="720px">
       <template v-if="detail">
         <el-descriptions :column="2" border>
@@ -282,6 +348,11 @@ const saving = ref(false)
 const formVisible = ref(false)
 const detailVisible = ref(false)
 const detail = ref<any>(null)
+const explodeVisible = ref(false)
+const explodeLoading = ref(false)
+const explodeQty = ref<number>(1)
+const explodeRow = ref<any>(null)
+const explodeResult = ref<any>(null)
 const materialOptions = ref<any[]>([])
 const materialLoading = ref(false)
 const routingOptions = ref<any[]>([])
@@ -519,6 +590,26 @@ async function handleCopy(row: any) {
   }
 }
 
+async function openExplode(row: any) {
+  explodeRow.value = row
+  explodeQty.value = Number(row.baseQty) > 0 ? Number(row.baseQty) : 1
+  explodeResult.value = null
+  explodeVisible.value = true
+  await runExplode()
+}
+
+async function runExplode() {
+  if (!explodeRow.value) return
+  explodeLoading.value = true
+  try {
+    explodeResult.value = await bomApi.explode(explodeRow.value.id, explodeQty.value)
+  } catch {
+    /* 请求拦截器已统一提示 */
+  } finally {
+    explodeLoading.value = false
+  }
+}
+
 async function handleDelete(row: any) {
   try {
     await ElMessageBox.confirm(`删除草稿 ${row.code} / ${row.bomVersion}？`, '删除确认', { type: 'warning' })
@@ -561,6 +652,25 @@ onMounted(() => {
   loadRoutings()
 })
 </script>
+
+<style scoped>
+.explode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.explode-title {
+  font-weight: 600;
+}
+.explode-qty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+</style>
 
 <style scoped>
 .toolbar {

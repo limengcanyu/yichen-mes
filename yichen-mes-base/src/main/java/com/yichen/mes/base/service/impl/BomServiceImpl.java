@@ -6,6 +6,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.yichen.mes.base.dto.BomCreateRequest;
 import com.yichen.mes.base.dto.BomDetail;
+import com.yichen.mes.base.dto.BomExplodeLine;
+import com.yichen.mes.base.dto.BomExplodeResult;
 import com.yichen.mes.base.dto.BomLineRequest;
 import com.yichen.mes.base.dto.BomLineView;
 import com.yichen.mes.base.dto.BomView;
@@ -13,11 +15,14 @@ import com.yichen.mes.base.entity.Bom;
 import com.yichen.mes.base.entity.BomLine;
 import com.yichen.mes.base.entity.Material;
 import com.yichen.mes.base.entity.Operation;
+import com.yichen.mes.base.entity.Routing;
 import com.yichen.mes.base.mapper.BomLineMapper;
 import com.yichen.mes.base.mapper.BomMapper;
 import com.yichen.mes.base.mapper.MaterialMapper;
 import com.yichen.mes.base.mapper.OperationMapper;
 import com.yichen.mes.base.service.BomService;
+import com.yichen.mes.base.service.RoutingService;
+import com.yichen.mes.base.support.BomQty;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import lombok.RequiredArgsConstructor;
@@ -61,6 +66,7 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
     private final BomLineMapper lineMapper;
     private final MaterialMapper materialMapper;
     private final OperationMapper operationMapper;
+    private final RoutingService routingService;
 
     @Override
     public IPage<BomView> page(long pageNum, long pageSize, String status, String keyword) {
@@ -333,6 +339,128 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
                 .eq(Bom::getProductMaterialId, productMaterialId)
                 .eq(Bom::getStatus, ACTIVE)
                 .last("LIMIT 1"), false);
+    }
+
+    @Override
+    public BomExplodeResult explode(Long bomId, BigDecimal qty) {
+        Bom bom = mustGet(bomId);
+        BigDecimal rootQty = (qty == null || qty.compareTo(BigDecimal.ZERO) <= 0)
+                ? BigDecimal.ONE : qty;
+        Material root = materialMapper.selectOne(Wrappers.<Material>lambdaQuery()
+                .eq(Material::getErpMaterialId, bom.getProductMaterialId()).last("LIMIT 1"));
+
+        BomExplodeResult result = new BomExplodeResult();
+        result.setBomId(bom.getId());
+        result.setCode(bom.getCode());
+        result.setBomVersion(bom.getBomVersion());
+        result.setRootMaterialId(bom.getProductMaterialId());
+        result.setRootMaterialCode(root == null ? null : root.getCode());
+        result.setRootMaterialName(root == null ? null : root.getName());
+        result.setRootQty(rootQty);
+
+        String rootCode = root == null ? String.valueOf(bom.getProductMaterialId()) : root.getCode();
+        Set<Long> path = new LinkedHashSet<>();
+        path.add(bom.getProductMaterialId());
+        Map<Long, Bom> activeCache = new HashMap<>();
+        Map<Long, Material> materialCache = new HashMap<>();
+        if (root != null) {
+            materialCache.put(root.getErpMaterialId(), root);
+        }
+        List<BomExplodeLine> lines = new ArrayList<>();
+        List<String> notes = new ArrayList<>();
+        explodeLevel(bom, rootQty, 1, rootCode, path, lines, notes, activeCache, materialCache);
+
+        result.setLines(lines);
+        result.setMaxLevel(lines.stream().mapToInt(BomExplodeLine::getLevel).max().orElse(0));
+        List<String> missingBom = lines.stream()
+                .filter(l -> "BUY".equals(l.getMakeOrBuy()))
+                .filter(l -> l.getMaterialName() != null)
+                .map(BomExplodeLine::getMaterialCode)
+                .distinct().limit(5).toList();
+        if (!missingBom.isEmpty()) {
+            notes.add("自制/采购按「是否有生效 BOM」判定，以下组件按采购处理：" + String.join("、", missingBom)
+                    + "；若其中有自制半成品，请先为其建 BOM 再展开");
+        }
+        result.setNotes(notes);
+        return result;
+    }
+
+    /** 逐层展开：level 从 1 开始（根产出本身不算一行） */
+    private void explodeLevel(Bom parentBom, BigDecimal parentQty, int level, String parentPath,
+                              Set<Long> path, List<BomExplodeLine> out, List<String> notes,
+                              Map<Long, Bom> activeCache, Map<Long, Material> materialCache) {
+        if (level > MAX_DEPTH) {
+            throw new BusinessException(ErrorCode.BOM_CYCLE, "BOM 层级超过 " + MAX_DEPTH + " 层，疑似成环");
+        }
+        for (BomLine line : linesOf(parentBom.getId())) {
+            Long componentId = line.getComponentMaterialId();
+            if (path.contains(componentId)) {
+                String code = materialCode(componentId, materialCache);
+                throw new BusinessException(ErrorCode.BOM_CYCLE,
+                        "BOM 成环：物料 " + code + " 在展开路径上重复出现");
+            }
+            BigDecimal demand = BomQty.demand(line.getQtyPer(), line.getLossRate(),
+                    parentQty, parentBom.getBaseQty());
+            Material material = material(componentId, materialCache);
+            String code = material == null ? String.valueOf(componentId) : material.getCode();
+            Bom child = activeOf(componentId, activeCache);
+            Long routingId = child == null ? null : resolveRoutingId(child);
+
+            BomExplodeLine row = new BomExplodeLine();
+            row.setLevel(level);
+            row.setPath(parentPath + " > " + code);
+            row.setMaterialId(componentId);
+            row.setMaterialCode(code);
+            row.setMaterialName(material == null ? null : material.getName());
+            row.setUnit(material == null ? line.getUnit() : material.getUnit());
+            row.setQtyPer(line.getQtyPer());
+            row.setLossRate(line.getLossRate());
+            row.setDemandQty(demand);
+            row.setMakeOrBuy(child == null ? "BUY" : "MAKE");
+            row.setBomId(child == null ? null : child.getId());
+            row.setRoutingId(routingId);
+            row.setOperationSeq(line.getOperationSeq());
+            out.add(row);
+
+            if (child != null) {
+                if (routingId == null) {
+                    notes.add("自制件 " + code + " 没有可用工艺路线，展开时不会为它生成子工单，其下层需求暂不归属");
+                }
+                path.add(componentId);
+                explodeLevel(child, demand, level + 1, row.getPath(), path, out, notes,
+                        activeCache, materialCache);
+                path.remove(componentId);
+            }
+        }
+    }
+
+    /** 自制件路线：BOM 绑定的优先（必须仍可用），否则按产品取 ACTIVE 路线 */
+    private Long resolveRoutingId(Bom bom) {
+        if (bom.getRoutingId() != null) {
+            Routing bound = routingService.getById(bom.getRoutingId());
+            if (bound != null && !"ARCHIVED".equals(bound.getStatus())) {
+                return bound.getId();
+            }
+        }
+        Routing routing = routingService.findActiveByProduct(bom.getProductMaterialId());
+        return routing == null ? null : routing.getId();
+    }
+
+    private Bom activeOf(Long productMaterialId, Map<Long, Bom> cache) {
+        return cache.computeIfAbsent(productMaterialId, this::findActiveByProduct);
+    }
+
+    private Material material(Long erpMaterialId, Map<Long, Material> cache) {
+        if (!cache.containsKey(erpMaterialId)) {
+            cache.put(erpMaterialId, materialMapper.selectOne(Wrappers.<Material>lambdaQuery()
+                    .eq(Material::getErpMaterialId, erpMaterialId).last("LIMIT 1")));
+        }
+        return cache.get(erpMaterialId);
+    }
+
+    private String materialCode(Long erpMaterialId, Map<Long, Material> cache) {
+        Material material = material(erpMaterialId, cache);
+        return material == null ? String.valueOf(erpMaterialId) : material.getCode();
     }
 
     // ---------------------------------------------------------------- 内部
