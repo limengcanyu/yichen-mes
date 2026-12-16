@@ -19,6 +19,8 @@ export const workOrderApi = {
   backflush: (id: number | string) => request.get(`${base}/orders/${id}/backflush`),
   /** 手工补倒冲：只对 FAILED 的报工重试，幂等 */
   retryBackflush: (reportId: number | string) => request.post(`${base}/reports/${reportId}/backflush`),
+  /** 倒冲差异补领：按工单累计缺口补扣，库存不足只补到能补的量 */
+  supplementBackflush: (recordId: number | string) => request.post(`${base}/backflush/${recordId}/supplement`),
   hold: (id: number, exceptionId: number) =>
     request.post(`${base}/orders/${id}/hold`, null, { params: { exceptionId } }),
   resume: (id: number, exceptionId: number) =>

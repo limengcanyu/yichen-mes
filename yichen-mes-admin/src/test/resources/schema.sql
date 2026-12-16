@@ -306,6 +306,7 @@ CREATE TABLE IF NOT EXISTS wo_backflush (
     id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
     work_order_id BIGINT NOT NULL, work_order_doc_no VARCHAR(32), task_id BIGINT NOT NULL, report_id BIGINT NOT NULL,
     issue_id BIGINT, status VARCHAR(16) NOT NULL, message VARCHAR(500),
+    supplemented_qty DECIMAL(18,4) DEFAULT 0, last_supplement_time TIMESTAMP,
     created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
 );

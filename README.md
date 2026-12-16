@@ -45,7 +45,7 @@ YICHEN_MES_ADMIN_PASSWORD='Your@Pass123' \
 ### 4. 跑测试（无需 Docker，H2 内存库）
 
 ```bash
-mvn test        # 102 个测试全绿
+mvn test        # 107 个测试全绿
 ```
 
 完整部署说明（环境变量、PDA、生产提示、FAQ）见 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
@@ -84,6 +84,7 @@ mvn test        # 102 个测试全绿
 - [x] **M8-B3 物料齐套校验**：`GET /execution/orders/{id}/shortage-check` 按 BOM 算需求、比对 ERP 结存返回 `ready/unknownCount/lines`（未知库存不算缺料）；`release` 非齐套抛 `30032`，`force=true` 生成 `MATERIAL_SHORTAGE` 异常事件后强制下达；工单页「齐套 / 下达」弹窗（缺料只给强制下达 + 二次确认）
 - [x] **M8-C BOM 倒冲领料**：BOM 行「倒冲」开关，末工序报工后按产出自动扣料（复用领料单链路，生成 `MB` 单）；批次 FEFO 选批、库存不足部分扣并记 `BACKFLUSH_SHORTAGE` 异常；失败不阻塞报工，工单抽屉可查倒冲流水并补倒冲
 - [x] **M8-A Outbox 运维页**：`/system/outbox`「事件投递」——按状态/主题/关键词查事件、看完整载荷、单条/批量重投（仅 FAILED/DEAD 可重置，SENT/NEW 拒绝 30028）
+- [x] **M8-D 倒冲差异补领**：缺料倒冲只扣到能扣的量，库存到位后按工单累计缺口补扣（`POST /execution/backflush/{id}/supplement`），生成新 `MB` 单、补齐置 `DONE`、累计不超 BOM 总需求
 - [x] **M7-D 补全 按行部分退料**：`RT` 退料单一次过账，累计退量封顶实发、回补原批次并写 RETURN 谱系，ERP 按 `MATERIAL_RETURNED` 入库；已有退料的领料单禁止整单红冲（30035）
 - [x] **M7-D 领料红冲**：`ISSUED → REVERSED`，同事务回补批次（写 RETURN 谱系边）+ `MATERIAL_RETURNED` 反向入库，幂等键 `MR:<单号>:<行号>:RET`
 - [x] **M7-A ERP 完工回写**：HMAC 签名客户端 + Outbox 投递器（指数退避、不可恢复错误置 DEAD），

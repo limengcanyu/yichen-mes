@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 
-/** 倒冲领料接口：查询工单倒冲流水 + 手工补倒冲（失败重试） */
+/** 倒冲领料接口：查询工单倒冲流水 + 失败重试 + 差异补领 */
 @RestController
 @RequestMapping("/api/v1/execution")
 @RequiredArgsConstructor
@@ -28,5 +28,11 @@ public class BackflushController {
     @PostMapping("/reports/{reportId}/backflush")
     public Result<BackflushRecord> retry(@PathVariable Long reportId) {
         return Result.ok(backflushService.run(reportId));
+    }
+
+    /** 差异补领：按工单累计缺口补扣，库存不足只补到能补的量 */
+    @PostMapping("/backflush/{id}/supplement")
+    public Result<BackflushRecord> supplement(@PathVariable Long id) {
+        return Result.ok(backflushService.supplement(id));
     }
 }

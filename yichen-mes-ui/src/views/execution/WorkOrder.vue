@@ -110,13 +110,18 @@
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="补领量" width="100">
+            <template #default="{ row }">{{ row.supplementedQty || '-' }}</template>
+          </el-table-column>
           <el-table-column prop="message" label="说明" min-width="260" show-overflow-tooltip>
             <template #default="{ row }">{{ row.message || '-' }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="110">
+          <el-table-column label="操作" width="150">
             <template #default="{ row }">
               <el-button v-if="row.status === 'FAILED'" link type="primary"
                 :loading="backflushRetrying === row.id" @click="retryBackflush(row)">补倒冲</el-button>
+              <el-button v-else-if="row.status === 'PARTIAL'" link type="warning"
+                :loading="backflushRetrying === row.id" @click="supplementBackflush(row)">补领</el-button>
               <span v-else>-</span>
             </template>
           </el-table-column>
@@ -378,6 +383,22 @@ async function retryBackflush(record: any) {
     if (res && res.status === 'DONE') ElMessage.success('补倒冲成功')
     else if (res && res.status === 'PARTIAL') ElMessage.warning('仍缺料，已部分扣料，请补料后再试')
     else ElMessage.error(res?.message || '补倒冲仍失败')
+    await loadBackflush()
+  } catch { /* 取消或业务错误已提示 */
+  } finally { backflushRetrying.value = null }
+}
+
+/** 差异补领：按工单累计缺口补扣，可能补满也可能仍缺 */
+async function supplementBackflush(record: any) {
+  try {
+    await ElMessageBox.confirm(
+      `补领：按 BOM 总需求补扣 ${record.docNo} 的缺口？库存不足只补到能补的量。`,
+      '倒冲差异补领', { type: 'warning' })
+    backflushRetrying.value = record.id
+    const res: any = await workOrderApi.supplementBackflush(record.id)
+    if (res && res.status === 'DONE') ElMessage.success('补领成功，缺口已补齐')
+    else if (res && res.status === 'PARTIAL') ElMessage.warning(res.message || '仍缺料，已补部分')
+    else ElMessage.error(res?.message || '补领失败')
     await loadBackflush()
   } catch { /* 取消或业务错误已提示 */
   } finally { backflushRetrying.value = null }

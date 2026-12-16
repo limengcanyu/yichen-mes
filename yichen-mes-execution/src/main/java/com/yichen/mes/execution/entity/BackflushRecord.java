@@ -6,6 +6,9 @@ import com.yichen.mes.common.BaseEntity;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
 /**
  * 倒冲流水：一条报工最多倒冲一次（report_id 唯一），是「已倒冲量」的事实来源。
  * status：DONE 全额扣减 / PARTIAL 库存不足部分扣减 / FAILED 失败待补。
@@ -30,6 +33,12 @@ public class BackflushRecord extends BaseEntity {
 
     /** DONE / PARTIAL / FAILED */
     private String status;
+
+    /** 累计补领量（差异补领口径） */
+    private BigDecimal supplementedQty;
+
+    /** 最近一次补领时间 */
+    private LocalDateTime lastSupplementTime;
 
     /** 缺料摘要或失败原因 */
     private String message;

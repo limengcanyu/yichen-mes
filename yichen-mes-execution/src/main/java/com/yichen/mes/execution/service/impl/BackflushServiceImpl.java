@@ -2,6 +2,8 @@ package com.yichen.mes.execution.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.yichen.mes.common.BusinessException;
+import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.base.dto.BomLineView;
 import com.yichen.mes.base.entity.Bom;
 import com.yichen.mes.base.service.BomService;
@@ -31,10 +33,12 @@ import com.yichen.mes.execution.trace.MaterialConsumePort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -186,6 +190,121 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
             openEvent(order.getId(), task.getId(), "BACKFLUSH_SHORTAGE",
                     "倒冲缺料：" + shortageMsg + "，工单 " + order.getDocNo());
         }
+        return record;
+    }
+
+    /**
+     * 差异补领：PARTIAL/FAILED 的缺口按工单累计口径再扣一次。
+     * 与 {@link #run} 的区别是这里不按单次报工量算，只认「总需求 - 已倒冲」的差额，
+     * 因此多张报工反复补领也不会突破 BOM 总需求。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BackflushRecord supplement(Long id) {
+        BackflushRecord record = id == null ? null : getById(id);
+        if (record == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "倒冲流水不存在");
+        }
+        if (DONE.equals(record.getStatus())) {
+            throw new BusinessException(ErrorCode.BACKFLUSH_NO_GAP,
+                    "倒冲流水 " + record.getDocNo() + " 已全额扣料，没有可补的缺口");
+        }
+        WorkReport report = record.getReportId() == null ? null : reportMapper.selectById(record.getReportId());
+        OperationTask task = record.getTaskId() == null ? null : taskMapper.selectById(record.getTaskId());
+        WorkOrder order = record.getWorkOrderId() == null ? null : workOrderMapper.selectById(record.getWorkOrderId());
+        if (report == null || task == null || order == null) {
+            throw new BusinessException(ErrorCode.BACKFLUSH_NO_GAP,
+                    "倒冲流水 " + record.getDocNo() + " 关联的报工/工单已不存在，无法补领");
+        }
+        Bom bom = resolveBom(order);
+        if (bom == null) {
+            throw new BusinessException(ErrorCode.BACKFLUSH_FAILED,
+                    "工单 " + order.getDocNo() + " 的产品已没有生效 BOM，无法补领");
+        }
+        if (!ACTIVE.equals(bom.getStatus())) {
+            throw new BusinessException(ErrorCode.BACKFLUSH_FAILED,
+                    "BOM " + bom.getCode() + " 已归档，不能补领");
+        }
+
+        Map<Long, BigDecimal> alreadyIssued = issuedBackflushQty(order.getId());
+        List<MaterialIssueLineRequest> lines = new ArrayList<>();
+        List<String> remaining = new ArrayList<>();
+        BigDecimal planned = BigDecimal.ZERO;
+        for (BomLineView line : bomService.detail(bom.getId()).getLines().stream()
+                .filter(l -> ACTIVE.equals(l.getStatus()) && Boolean.TRUE.equals(l.getBackflush()))
+                .toList()) {
+            BigDecimal totalDemand = BomQty.demand(line.getQtyPer(), line.getLossRate(),
+                    order.getPlanQty(), bom.getBaseQty());
+            BigDecimal gap = totalDemand.subtract(
+                    alreadyIssued.getOrDefault(line.getComponentMaterialId(), BigDecimal.ZERO));
+            if (gap.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            planned = planned.add(gap);
+            List<BatchAllocation> allocations = consumePort.allocate(line.getComponentMaterialId(), gap);
+            BigDecimal allocated = allocations.stream()
+                    .map(BatchAllocation::getQty).reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (allocated.compareTo(gap) < 0) {
+                remaining.add(label(line) + " 仍缺 " + plain(gap.subtract(allocated)));
+            }
+            boolean first = true;
+            for (BatchAllocation allocation : allocations) {
+                MaterialIssueLineRequest req = new MaterialIssueLineRequest();
+                req.setMaterialId(line.getComponentMaterialId());
+                req.setMaterialCode(line.getMaterialCode());
+                req.setRequiredQty(first ? gap : null);
+                first = false;
+                req.setIssueQty(allocation.getQty());
+                req.setBatchId(allocation.getBatchId());
+                req.setOperationTaskId(task.getId());
+                lines.add(req);
+            }
+        }
+
+        // 全部补齐（缺口可能已被别的单据顶上）：直接把流水收口成 DONE，不再生成空单
+        if (planned.compareTo(BigDecimal.ZERO) == 0) {
+            record.setStatus(DONE);
+            record.setMessage(truncate("倒冲需求已全部扣减，无需补领"));
+            updateById(record);
+            return record;
+        }
+        if (lines.isEmpty()) {
+            throw new BusinessException(ErrorCode.MATERIAL_SHORTAGE,
+                    "补领失败：" + (remaining.isEmpty() ? "没有可扣批次" : String.join("；", remaining)));
+        }
+
+        MaterialIssueDetail issued;
+        try {
+            MaterialIssueCreateRequest request = new MaterialIssueCreateRequest();
+            request.setWorkOrderId(order.getId());
+            request.setSourceTaskId(task.getId());
+            request.setRemark("倒冲差异补领：" + record.getDocNo());
+            request.setLines(lines);
+            issued = materialIssueService.issueBackflush(request);
+        } catch (Exception e) {
+            log.warn("倒冲补领建单失败 id={}", id, e);
+            throw new BusinessException(ErrorCode.BACKFLUSH_FAILED, "补领失败：" + e.getMessage());
+        }
+
+        BigDecimal supplemented = lines.stream().map(MaterialIssueLineRequest::getIssueQty)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal before = record.getSupplementedQty() == null ? BigDecimal.ZERO : record.getSupplementedQty();
+        record.setIssueId(issued.getHeader().getId());
+        record.setSupplementedQty(before.add(supplemented));
+        record.setLastSupplementTime(LocalDateTime.now());
+        if (remaining.isEmpty()) {
+            record.setStatus(DONE);
+            record.setMessage(truncate("补领已补齐缺口，累计补领 " + plain(record.getSupplementedQty())));
+        } else {
+            record.setStatus(PARTIAL);
+            record.setMessage(truncate("补领后仍缺料：" + String.join("；", remaining)));
+            // 已经补到一部分就别再刷事件，避免每次点补领都堆一条缺料
+            if (supplemented.compareTo(BigDecimal.ZERO) == 0) {
+                openEvent(order.getId(), task.getId(), "BACKFLUSH_SHORTAGE",
+                        "倒冲补领后仍缺料：" + String.join("；", remaining) + "，工单 " + order.getDocNo());
+            }
+        }
+        updateById(record);
         return record;
     }
 
