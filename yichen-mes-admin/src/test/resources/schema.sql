@@ -369,3 +369,14 @@ CREATE TABLE IF NOT EXISTS dev_state_span (
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
 );
 CREATE INDEX IF NOT EXISTS idx_dev_state_span_eq ON dev_state_span (tenant_id, equipment_id, start_time);
+
+-- V25 净需求推送采购申请的批次记录
+CREATE TABLE IF NOT EXISTS req_purchase_push (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    status VARCHAR(16) DEFAULT 'PENDING', external_no VARCHAR(64), erp_biz_no VARCHAR(32), erp_status VARCHAR(16),
+    line_count INT DEFAULT 0, total_amount DECIMAL(18,4) DEFAULT 0, error_msg VARCHAR(500),
+    payload_json TEXT, requested_by BIGINT,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_req_purchase_push_doc_no ON req_purchase_push (tenant_id, doc_no);

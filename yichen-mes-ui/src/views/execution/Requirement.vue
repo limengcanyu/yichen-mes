@@ -11,6 +11,8 @@
       <el-checkbox v-model="onlyShortage" style="margin-left: 12px" @change="load">只看缺料</el-checkbox>
       <el-button type="primary" style="margin-left: 12px" :loading="loading" @click="load">查询</el-button>
       <el-button style="margin-left: 8px" :disabled="!result.lines.length" @click="exportCsv">导出 CSV</el-button>
+      <el-button type="warning" style="margin-left: 8px" :disabled="!shortageLines.length" :loading="pushing"
+        @click="pushRequisition()">生成请购单</el-button>
     </div>
 
     <div class="stats">
@@ -72,12 +74,40 @@
       口径：需求 = 未完工工单按各自的 BOM 多级展开（只算采购件）；净需求 = 未出库需求 − ERP 领料仓结存。
       不含采购在途，也不做批量取整。
     </div>
+
+    <el-divider content-position="left">最近的推送（MES → ERP 采购申请）</el-divider>
+
+    <el-table :data="pushes" v-loading="pushLoading" border size="small" empty-text="还没有推送过">
+      <el-table-column prop="docNo" label="批次号" width="150" />
+      <el-table-column prop="erpBizNo" label="ERP 请购单号" width="160">
+        <template #default="{ row }">{{ row.erpBizNo || '—' }}</template>
+      </el-table-column>
+      <el-table-column label="状态" width="110">
+        <template #default="{ row }">
+          <el-tag :type="row.status === 'SUCCESS' ? 'success' : row.status === 'FAILED' ? 'danger' : 'info'"
+            size="small">{{ pushStatusLabel(row.status) }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="lineCount" label="行数" width="80" align="right" />
+      <el-table-column label="金额" width="120" align="right">
+        <template #default="{ row }">{{ row.totalAmount == null ? '—' : money(row.totalAmount) }}</template>
+      </el-table-column>
+      <el-table-column prop="createdTime" label="推送时间" width="170" />
+      <el-table-column prop="errorMsg" label="失败原因" min-width="200" show-overflow-tooltip />
+      <el-table-column label="操作" width="100" align="center">
+        <template #default="{ row }">
+          <el-button v-if="row.status === 'FAILED'" link type="primary" :loading="pushing"
+            @click="pushRequisition(row.docNo)">重试</el-button>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
+    </el-table>
   </el-card>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { requirementApi } from '@/api/execution'
 import { downloadCsv } from '@/utils/csv'
 
@@ -152,7 +182,79 @@ function exportCsv() {
   downloadCsv(`净需求清单-${stamp}.csv`, header, rows)
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadPushes()
+})
+
+/** 可推送的行：净需求 > 0 且结存已知，与后端口径一致 */
+const shortageLines = computed(() =>
+  result.lines.filter((row: any) => !row.unknown && row.netQty != null && Number(row.netQty) > 0))
+
+const pushAmount = computed(() =>
+  shortageLines.value.reduce((sum: number, row: any) => sum + Number(row.amount || 0), 0))
+
+const pushes = ref<any[]>([])
+const pushLoading = ref(false)
+const pushing = ref(false)
+
+const pushStatusLabel = (status: string) =>
+  ({ SUCCESS: '已推送', FAILED: '失败', PENDING: '推送中' }[status] || status)
+
+async function loadPushes() {
+  pushLoading.value = true
+  try {
+    pushes.value = (await requirementApi.pushes(10)) as any
+  } catch (e: any) {
+    ElMessage.error(e?.message || '推送记录加载失败')
+  } finally {
+    pushLoading.value = false
+  }
+}
+
+/**
+ * 生成请购单。pushNo 有值表示重试失败批次（同批次号重推，ERP 侧按幂等键认人）。
+ * 注意 confirm 取消会 reject，必须自己吞掉，否则控制台报未捕获异常。
+ */
+async function pushRequisition(pushNo?: string) {
+  if (!shortageLines.value.length && !pushNo) {
+    ElMessage.warning('当前没有净需求大于 0 的物料行')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      pushNo
+        ? `将以同一批次号 ${pushNo} 重新推送，ERP 侧不会产生重复单据。确认继续？`
+        : `将把当前筛选下 ${shortageLines.value.length} 行净需求（建议金额 ${money(pushAmount.value)}）`
+          + '推成 ERP 采购申请（状态：已提交）。确认推送？',
+      pushNo ? '重试推送' : '生成请购单',
+      { type: 'warning', confirmButtonText: '推送', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  pushing.value = true
+  try {
+    const res: any = await requirementApi.push({
+      statuses: statuses.value,
+      from: range.value?.[0] || undefined,
+      to: range.value?.[1] || undefined,
+      onlyShortage: onlyShortage.value,
+      pushNo
+    })
+    if (res.idempotent) {
+      ElMessage.info(`批次 ${res.docNo} 已推送过，ERP 请购单 ${res.erpBizNo} 未重复创建`)
+    } else {
+      ElMessage.success(`已生成 ERP 请购单 ${res.erpBizNo}（批次 ${res.docNo}，${res.lineCount} 行）`)
+    }
+    await Promise.all([loadPushes(), load()])
+  } catch (e: any) {
+    ElMessage.error(e?.message || '推送失败')
+    await loadPushes()
+  } finally {
+    pushing.value = false
+  }
+}
 </script>
 
 <style scoped>

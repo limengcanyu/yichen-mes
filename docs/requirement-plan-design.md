@@ -127,5 +127,5 @@ net        = max(0, openDemand − onHand)     // 其中仓里拿不出来的部
 - 批量取整 / 最小起订量 / 安全库存：`md_material` 没有这些字段，要做得先在 ERP 主数据加字段再同步；
 - 提前期与时间栅栏（按需求日期分批的期段视图）、净改变式 MRP；
 - 在途采购、计划订单落库、MRP 运行历史；
-- 采购建议回写 ERP 或生成请购单（ERP 才是采购执行方；未来走开放平台读接口，MES 只出数据）；
+- ~~采购建议回写 ERP 或生成请购单~~：已由 M11-C 实现（`POST /execution/requirements/push` → ERP `purchase/requisitions`，见 `docs/purchase-requisition-push-design.md`），仍是「人点确认才推」，不做自动下单；
 - 按仓库 / 批次 / 供应商维度汇总。

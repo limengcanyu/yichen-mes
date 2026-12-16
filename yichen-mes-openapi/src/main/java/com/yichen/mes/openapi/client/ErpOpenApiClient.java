@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
 import com.yichen.mes.openapi.dto.ErpMaterialDto;
 import com.yichen.mes.openapi.dto.ErpPage;
+import com.yichen.mes.openapi.dto.ErpRequisitionRequest;
+import com.yichen.mes.openapi.dto.ErpRequisitionResponse;
 import com.yichen.mes.openapi.dto.ErpStockDto;
 import com.yichen.mes.openapi.dto.StockWriteRequest;
 import com.yichen.mes.openapi.dto.StockWriteResponse;
@@ -51,6 +53,9 @@ public class ErpOpenApiClient {
     /** 库存结存（ERP 读接口，scope inventory:read） */
     static final String STOCKS_PATH = "/api/v1/open/v1/inventory/stocks";
 
+    /** 采购申请（ERP 写接口，scope purchase:write，M11-B） */
+    static final String REQUISITIONS_PATH = "/api/v1/open/v1/purchase/requisitions";
+
     private final ErpIntegrationProperties properties;
     private final ObjectMapper objectMapper;
     private final RestClient restClient;
@@ -87,6 +92,19 @@ public class ErpOpenApiClient {
             return objectMapper.treeToValue(data, StockWriteResponse.class);
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /** 推送采购申请（请购单）；幂等键在 body 内，被签名 bodyHash 覆盖 */
+    public ErpRequisitionResponse pushRequisition(ErpRequisitionRequest request) {
+        JsonNode data = post(REQUISITIONS_PATH, request);
+        if (data == null || data.isNull()) {
+            return new ErpRequisitionResponse();
+        }
+        try {
+            return objectMapper.treeToValue(data, ErpRequisitionResponse.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 请购单响应解析失败：" + e.getMessage(), false);
         }
     }
 

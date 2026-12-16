@@ -64,5 +64,10 @@ export const exceptionApi = {
 export const requirementApi = {
   /** statuses 用逗号串传，Spring 默认按逗号拆 List<String> */
   plan: (params: { statuses?: string; from?: string; to?: string; onlyShortage?: boolean }) =>
-    request.get(`${base}/requirements`, { params })
+    request.get(`${base}/requirements`, { params }),
+  /** 把当前筛选下的净需求推成 ERP 采购申请；pushNo 传失败批次号即重试 */
+  push: (data: { statuses?: string[]; from?: string; to?: string; onlyShortage?: boolean; pushNo?: string; remark?: string }) =>
+    request.post(`${base}/requirements/push`, data),
+  /** 最近的推送批次（倒序，最多 50 条） */
+  pushes: (limit = 10) => request.get(`${base}/requirements/pushes`, { params: { limit } })
 }

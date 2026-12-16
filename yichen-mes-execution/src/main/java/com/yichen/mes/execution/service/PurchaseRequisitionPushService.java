@@ -1,0 +1,243 @@
+package com.yichen.mes.execution.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yichen.mes.common.BusinessException;
+import com.yichen.mes.common.ErrorCode;
+import com.yichen.mes.execution.dto.RequirementLine;
+import com.yichen.mes.execution.dto.RequirementResult;
+import com.yichen.mes.execution.entity.PurchaseRequisitionPush;
+import com.yichen.mes.execution.mapper.PurchaseRequisitionPushMapper;
+import com.yichen.mes.execution.procurement.PurchaseRequisitionPort;
+import com.yichen.mes.execution.procurement.RequisitionPushCommand;
+import com.yichen.mes.execution.procurement.RequisitionPushLine;
+import com.yichen.mes.execution.procurement.RequisitionPushResult;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 净需求 → ERP 采购申请（请购单）的推送编排。对标 SAP MD04 → PR。
+ *
+ * <p>三步：按同一口径取净需求（与页面数字同源）→ 建本地批次记录（doc_no 即 ERP 幂等键）→
+ * 调端口推送并回写结果。失败留痕可重试，成功再点会生成新的批次（人点的动作，不做隐式去重）。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class PurchaseRequisitionPushService {
+
+    private static final DateTimeFormatter DOC_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final int REMARK_MAX = 400;
+
+    private final RequirementPlanService requirementPlanService;
+    private final PurchaseRequisitionPushMapper pushMapper;
+    private final PurchaseRequisitionPort port;
+    private final ObjectMapper objectMapper;
+
+    /**
+     * 生成请购单：只推净需求 > 0 且库存已知的行。
+     *
+     * @param pushNo 可空；传入已有批次号表示重试（失败批次可重推，成功批次直接回原结果）
+     */
+    public PushOutcome push(List<String> statuses, LocalDateTime from, LocalDateTime to,
+                            boolean onlyShortage, String pushNo, String remark) {
+        RequirementResult plan = requirementPlanService.plan(statuses, from, to, onlyShortage);
+        List<RequirementLine> pushable = plan.getLines().stream()
+                .filter(line -> !Boolean.TRUE.equals(line.getUnknown()))
+                .filter(line -> line.getNetQty() != null && line.getNetQty().compareTo(BigDecimal.ZERO) > 0)
+                .toList();
+        if (pushable.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "当前筛选下没有净需求，无需生成请购单");
+        }
+
+        PurchaseRequisitionPush record = StringUtils.hasText(pushNo)
+                ? findByDocNo(pushNo.trim())
+                : null;
+        if (record != null && PurchaseRequisitionPush.SUCCESS.equals(record.getStatus())) {
+            // 成功批次不重推：ERP 侧已有单据，重推只会得到同一张单
+            return new PushOutcome(toOutcome(record, true), record.getPayloadJson());
+        }
+
+        RequisitionPushCommand command = buildCommand(pushable, remark, record == null ? null : record.getDocNo());
+        if (record == null) {
+            record = new PurchaseRequisitionPush();
+            record.setDocNo(command.getDocNo());
+            record.setStatus(PurchaseRequisitionPush.PENDING);
+            record.setRequestedBy(currentUserId());
+            record.setLineCount(command.getLines().size());
+            record.setTotalAmount(total(command.getLines()));
+            record.setRemark(remark);
+            pushMapper.insert(record);
+        } else {
+            // 失败批次重试：重置状态与错误信息，保留原批次号（= ERP 幂等键）
+            record.setStatus(PurchaseRequisitionPush.PENDING);
+            record.setErrorMsg(null);
+            record.setLineCount(command.getLines().size());
+            record.setTotalAmount(total(command.getLines()));
+            pushMapper.updateById(record);
+            pushMapper.update(null, Wrappers.<PurchaseRequisitionPush>lambdaUpdate()
+                    .eq(PurchaseRequisitionPush::getId, record.getId())
+                    .set(PurchaseRequisitionPush::getErrorMsg, null));
+        }
+        record.setExternalNo(command.getExternalNo());
+        record.setPayloadJson(serialize(pushable, remark));
+        pushMapper.updateById(record);
+
+        RequisitionPushResult result;
+        try {
+            result = port.push(command);
+        } catch (RuntimeException e) {
+            String message = abbreviate(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            record.setStatus(PurchaseRequisitionPush.FAILED);
+            record.setErrorMsg(message);
+            pushMapper.updateById(record);
+            log.warn("推送采购申请失败, docNo={}, err={}", record.getDocNo(), message);
+            throw e instanceof BusinessException be ? be
+                    : new BusinessException(ErrorCode.ERP_UNAVAILABLE, "推送 ERP 失败：" + message);
+        }
+
+        record.setStatus(PurchaseRequisitionPush.SUCCESS);
+        record.setErpBizNo(result == null ? null : result.getBizNo());
+        record.setErpStatus(result == null ? null : result.getStatus());
+        record.setLineCount(result == null || result.getLineCount() == null
+                ? command.getLines().size() : result.getLineCount());
+        record.setTotalAmount(result == null || result.getTotalAmount() == null
+                ? total(command.getLines()) : result.getTotalAmount());
+        pushMapper.updateById(record);
+
+        return new PushOutcome(toOutcome(record,
+                result != null && Boolean.TRUE.equals(result.getIdempotent())), record.getPayloadJson());
+    }
+
+    /** 最近推送记录（倒序，页面「最近的推送」用） */
+    public List<PurchaseRequisitionPush> recent(int limit) {
+        int size = limit <= 0 ? 10 : Math.min(limit, 50);
+        return pushMapper.selectList(Wrappers.<PurchaseRequisitionPush>lambdaQuery()
+                .orderByDesc(PurchaseRequisitionPush::getCreatedTime)
+                .orderByDesc(PurchaseRequisitionPush::getId)
+                .last("LIMIT " + size));
+    }
+
+    private PurchaseRequisitionPush findByDocNo(String docNo) {
+        return pushMapper.selectOne(Wrappers.<PurchaseRequisitionPush>lambdaQuery()
+                .eq(PurchaseRequisitionPush::getDocNo, docNo)
+                .last("LIMIT 1"));
+    }
+
+    private RequisitionPushCommand buildCommand(List<RequirementLine> lines, String remark, String fixedDocNo) {
+        RequisitionPushCommand command = new RequisitionPushCommand();
+        String docNo = StringUtils.hasText(fixedDocNo) ? fixedDocNo : nextDocNo();
+        command.setDocNo(docNo);
+        command.setIdempotencyKey("MES-" + docNo);
+        command.setExternalNo(docNo);
+        command.setRequestDate(LocalDate.now());
+        command.setRemark(buildRemark(remark, lines));
+        List<RequisitionPushLine> pushLines = new ArrayList<>();
+        for (RequirementLine line : lines) {
+            RequisitionPushLine pushLine = new RequisitionPushLine();
+            pushLine.setMaterialId(line.getMaterialId());
+            pushLine.setQuantity(line.getNetQty());
+            pushLine.setPrice(line.getPurchasePrice());
+            pushLine.setRemark(line.getMaterialCode());
+            pushLines.add(pushLine);
+        }
+        command.setLines(pushLines);
+        return command;
+    }
+
+    private String buildRemark(String remark, List<RequirementLine> lines) {
+        StringBuilder sb = new StringBuilder("MES 净需求自动推送（");
+        sb.append(lines.size()).append(" 行）");
+        if (StringUtils.hasText(remark)) {
+            sb.append("：").append(remark.trim());
+        }
+        String value = sb.toString();
+        return value.length() > REMARK_MAX ? value.substring(0, REMARK_MAX) : value;
+    }
+
+    private BigDecimal total(List<RequisitionPushLine> lines) {
+        BigDecimal total = BigDecimal.ZERO;
+        for (RequisitionPushLine line : lines) {
+            if (line.getQuantity() != null && line.getPrice() != null) {
+                total = total.add(line.getQuantity().multiply(line.getPrice()));
+            }
+        }
+        return total;
+    }
+
+    private String serialize(List<RequirementLine> lines, String remark) {
+        List<RequirementLine> snapshot = lines.stream()
+                .map(line -> {
+                    RequirementLine copy = new RequirementLine();
+                    copy.setMaterialId(line.getMaterialId());
+                    copy.setMaterialCode(line.getMaterialCode());
+                    copy.setDemandQty(line.getDemandQty());
+                    copy.setIssuedQty(line.getIssuedQty());
+                    copy.setOnHandQty(line.getOnHandQty());
+                    copy.setNetQty(line.getNetQty());
+                    copy.setPurchasePrice(line.getPurchasePrice());
+                    return copy;
+                })
+                .toList();
+        try {
+            return objectMapper.writeValueAsString(snapshot);
+        } catch (Exception e) {
+            log.warn("推送快照序列化失败，跳过快照落库", e);
+            return null;
+        }
+    }
+
+    private RequisitionPushResult toOutcome(PurchaseRequisitionPush record, boolean idempotent) {
+        RequisitionPushResult result = new RequisitionPushResult();
+        result.setBizNo(record.getErpBizNo());
+        result.setExternalNo(record.getExternalNo());
+        result.setStatus(record.getErpStatus() == null ? record.getStatus() : record.getErpStatus());
+        result.setLineCount(record.getLineCount());
+        result.setTotalAmount(record.getTotalAmount());
+        result.setIdempotent(idempotent);
+        return result;
+    }
+
+    /** 批次号：RP + yyyyMMdd + 3 位当日序号（并发重号由唯一索引兜底） */
+    private String nextDocNo() {
+        String head = "RP" + LocalDate.now().format(DOC_DATE) + "-";
+        long count = pushMapper.selectCount(Wrappers.<PurchaseRequisitionPush>lambdaQuery()
+                .likeRight(PurchaseRequisitionPush::getDocNo, head));
+        return head + String.format("%03d", count + 1);
+    }
+
+    private Long currentUserId() {
+        try {
+            Object principal = SecurityContextHolder.getContext().getAuthentication() == null
+                    ? null : SecurityContextHolder.getContext().getAuthentication().getPrincipal();
+            if (principal instanceof Long value) {
+                return value;
+            }
+            if (principal instanceof String text && StringUtils.hasText(text)) {
+                return Long.valueOf(text);
+            }
+        } catch (Exception ignored) {
+            // 拿不到就当匿名发起
+        }
+        return null;
+    }
+
+    private String abbreviate(String text) {
+        String value = text == null ? "" : text.trim();
+        return value.length() > 500 ? value.substring(0, 500) : value;
+    }
+
+    /** 推送结果 + 快照（前端展示用） */
+    public record PushOutcome(RequisitionPushResult result, String payloadJson) {
+    }
+}
