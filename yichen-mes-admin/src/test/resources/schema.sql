@@ -355,3 +355,14 @@ CREATE TABLE IF NOT EXISTS dev_counter (
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_dev_counter_task ON dev_counter (tenant_id, task_id);
+
+-- V22 设备状态区间（H2 不支持部分唯一索引，唯一性由代码保证）
+CREATE TABLE IF NOT EXISTS dev_state_span (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    equipment_id BIGINT NOT NULL, state VARCHAR(16) NOT NULL,
+    start_time TIMESTAMP NOT NULL, end_time TIMESTAMP, source VARCHAR(16) DEFAULT 'SIGNAL',
+    status VARCHAR(16),
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE INDEX IF NOT EXISTS idx_dev_state_span_eq ON dev_state_span (tenant_id, equipment_id, start_time);

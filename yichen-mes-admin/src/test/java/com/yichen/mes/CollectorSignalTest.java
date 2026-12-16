@@ -55,6 +55,7 @@ class CollectorSignalTest {
         TenantContext.setTenantId(TENANT);
         jdbc.update("DELETE FROM dev_signal");
         jdbc.update("DELETE FROM dev_counter");
+        jdbc.update("DELETE FROM dev_state_span");
         jdbc.update("DELETE FROM md_collector_device");
         jdbc.update("DELETE FROM wo_work_report");
         jdbc.update("DELETE FROM wo_exception_event");
@@ -217,6 +218,64 @@ class CollectorSignalTest {
         assertEquals(1, (int) jdbc.queryForObject(
                 "SELECT COUNT(*) FROM wo_exception_event WHERE type='DOWNTIME' AND status='CLOSED' AND equipment_id=?",
                 Integer.class, EQUIPMENT));
+    }
+
+    @Test
+    @DisplayName("首次状态上报开一条开区间（end_time 为空）")
+    void firstStateSignalOpensSpan() {
+        signalService.ingest(device, stateBatch("SIG-SPAN-1", "RUNNING"));
+
+        assertEquals(1, (int) jdbc.queryForObject(
+                "SELECT COUNT(*) FROM dev_state_span WHERE equipment_id=?", Integer.class, EQUIPMENT));
+        assertEquals("RUNNING", jdbc.queryForObject(
+                "SELECT state FROM dev_state_span WHERE equipment_id=?", String.class, EQUIPMENT));
+        assertEquals(1, (int) jdbc.queryForObject(
+                "SELECT COUNT(*) FROM dev_state_span WHERE equipment_id=? AND end_time IS NULL",
+                Integer.class, EQUIPMENT));
+    }
+
+    @Test
+    @DisplayName("状态切换关旧开新，两条区间首尾相接")
+    void stateChangeCloseAndOpen() {
+        signalService.ingest(device, stateBatch("SIG-SPAN-2", "RUNNING"));
+        signalService.ingest(device, stateBatch("SIG-SPAN-3", "DOWN"));
+
+        assertEquals(2, (int) jdbc.queryForObject(
+                "SELECT COUNT(*) FROM dev_state_span WHERE equipment_id=?", Integer.class, EQUIPMENT));
+        assertEquals(1, (int) jdbc.queryForObject(
+                "SELECT COUNT(*) FROM dev_state_span WHERE equipment_id=? AND end_time IS NULL",
+                Integer.class, EQUIPMENT));
+        assertEquals(0, (int) jdbc.queryForObject(
+                "SELECT COUNT(*) FROM dev_state_span WHERE equipment_id=? AND start_time <> "
+                        + "COALESCE(end_time, start_time) AND end_time IS NOT NULL AND end_time < start_time",
+                Integer.class, EQUIPMENT));
+        // 旧的 RUNNING 已闭合，新的 DOWN 开放
+        assertEquals("RUNNING", jdbc.queryForObject(
+                "SELECT state FROM dev_state_span WHERE equipment_id=? AND end_time IS NOT NULL",
+                String.class, EQUIPMENT));
+        assertEquals("DOWN", jdbc.queryForObject(
+                "SELECT state FROM dev_state_span WHERE equipment_id=? AND end_time IS NULL",
+                String.class, EQUIPMENT));
+    }
+
+    @Test
+    @DisplayName("同状态连续上报不新开区间（避免信号密集时切出碎片）")
+    void sameStateDoesNotFragment() {
+        signalService.ingest(device, stateBatch("SIG-SPAN-4", "RUNNING"));
+        signalService.ingest(device, stateBatch("SIG-SPAN-5", "RUNNING"));
+        signalService.ingest(device, stateBatch("SIG-SPAN-6", "RUNNING"));
+
+        assertEquals(1, (int) jdbc.queryForObject(
+                "SELECT COUNT(*) FROM dev_state_span WHERE equipment_id=?", Integer.class, EQUIPMENT));
+        assertEquals(1, (int) jdbc.queryForObject(
+                "SELECT COUNT(*) FROM dev_state_span WHERE equipment_id=? AND end_time IS NULL",
+                Integer.class, EQUIPMENT));
+    }
+
+    private SignalBatchRequest stateBatch(String signalId, String state) {
+        SignalBatchRequest batch = new SignalBatchRequest();
+        batch.setSignals(List.of(state(signalId, state)));
+        return batch;
     }
 
     @Test

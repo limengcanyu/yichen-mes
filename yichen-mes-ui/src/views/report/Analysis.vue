@@ -3,7 +3,17 @@
     <el-tabs v-model="tab" @tab-change="onTabChange">
       <!-- OEE -->
       <el-tab-pane label="OEE 设备综合效率" name="oee">
-        <el-card shadow="never">
+        <div class="mode-switch">
+          <el-radio-group v-model="oeeMode" size="small" @change="onModeChange">
+            <el-radio-button value="task">工单口径</el-radio-button>
+            <el-radio-button value="equipment">设备口径（采集）</el-radio-button>
+          </el-radio-group>
+          <span class="mode-hint">
+            工单口径按工单时间窗近似；设备口径按设备采集的真实运行/停机时间，未接采集的时段算闲置
+          </span>
+        </div>
+
+        <el-card v-show="oeeMode === 'task'" shadow="never">
           <template #header>
             <div class="card-head">
               <span>OEE 三率分解（{{ oee.from || '—' }} ~ {{ oee.to || '—' }}）</span>
@@ -52,6 +62,101 @@
               <el-tag :type="oeeGrade.type" size="small">{{ oeeGrade.text }}</el-tag>
             </el-descriptions-item>
           </el-descriptions>
+        </el-card>
+
+        <el-card v-show="oeeMode === 'equipment'" shadow="never">
+          <template #header>
+            <div class="card-head">
+              <span>设备口径 OEE（{{ eq.from || '—' }} ~ {{ eq.to || '—' }}）</span>
+              <div class="head-actions">
+                <el-radio-group v-model="eqDays" size="small" @change="loadEquipmentOee">
+                  <el-radio-button :value="1">今日</el-radio-button>
+                  <el-radio-button :value="7">近 7 天</el-radio-button>
+                  <el-radio-button :value="30">近 30 天</el-radio-button>
+                </el-radio-group>
+              </div>
+            </div>
+          </template>
+
+          <el-empty v-if="!eq.rows.length" description="所选区间内没有设备状态采集或报工数据（先在「设备接入」配置采集器并上报 STATE）" />
+          <template v-else>
+            <el-row :gutter="16">
+              <el-col :span="6" v-for="m in eqMeters" :key="m.key">
+                <div class="meter" :class="m.tone">
+                  <el-progress
+                    type="dashboard"
+                    :percentage="pct(m.value)"
+                    :width="132"
+                    :stroke-width="10"
+                    :color="m.color"
+                  />
+                  <div class="meter-label">{{ m.label }}</div>
+                  <div class="meter-value">{{ m.value == null ? '—' : (m.value * 100).toFixed(1) + '%' }}</div>
+                </div>
+              </el-col>
+            </el-row>
+
+            <div v-if="eq.note" class="note">
+              <el-icon><InfoFilled /></el-icon>
+              <span>{{ eq.note }}</span>
+            </div>
+
+            <el-table :data="eq.rows" size="small" border style="margin-top: 16px">
+              <el-table-column label="设备" min-width="150">
+                <template #default="{ row }">
+                  <div class="eq-code">{{ row.equipmentCode }}</div>
+                  <div class="eq-name">{{ row.equipmentName || '—' }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="运行 / 停机 / 闲置（分钟）" min-width="170">
+                <template #default="{ row }">
+                  {{ row.runMinutes }} / {{ row.downMinutes }} / {{ row.idleMinutes }}
+                </template>
+              </el-table-column>
+              <el-table-column label="可用性" width="90" align="right">
+                <template #default="{ row }">{{ pctText(row.availability) }}</template>
+              </el-table-column>
+              <el-table-column label="性能" width="90" align="right">
+                <template #default="{ row }">
+                  <el-tooltip v-if="row.performanceRaw != null && row.performanceRaw > 1" content="理想工时超过运行时间，性能已封顶 100%" placement="top">
+                    <span>100.0%</span>
+                  </el-tooltip>
+                  <span v-else>{{ pctText(row.performance) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="质量" width="90" align="right">
+                <template #default="{ row }">{{ pctText(row.quality) }}</template>
+              </el-table-column>
+              <el-table-column label="OEE" width="90" align="right">
+                <template #default="{ row }">
+                  <span :class="['oee-cell', oeeTone(row.oee)]">{{ pctText(row.oee) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="时间利用率" width="105" align="right">
+                <template #default="{ row }">
+                  <el-tooltip content="运行时长 / 窗口总时长，用来发现设备长期空转（可用性不含闲置）" placement="top">
+                    <span>{{ pctText(row.utilization) }}</span>
+                  </el-tooltip>
+                </template>
+              </el-table-column>
+              <el-table-column label="停机次数" width="90" align="right" prop="downCount" />
+              <el-table-column label="合格 / 报废" width="110" align="right">
+                <template #default="{ row }">{{ num(row.goodQty) }} / {{ num(row.scrapQty) }}</template>
+              </el-table-column>
+              <el-table-column label="数据源" width="110">
+                <template #default="{ row }">
+                  <el-tag :type="row.dataSource === 'COLLECTOR' ? 'success' : 'info'" size="small">
+                    {{ row.dataSource === 'COLLECTOR' ? '采集' : '仅报工' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="80" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="openSpans(row)">明细</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </template>
         </el-card>
       </el-tab-pane>
 
@@ -105,6 +210,30 @@
         </el-card>
       </el-tab-pane>
     </el-tabs>
+
+    <el-drawer v-model="spanDrawer" :title="`状态区间明细 · ${spanTitle}`" size="640px">
+      <el-descriptions :column="2" border size="small" style="margin-bottom: 12px">
+        <el-descriptions-item label="窗口">{{ eq.from }} ~ {{ eq.to }}</el-descriptions-item>
+        <el-descriptions-item label="区间条数">{{ spans.length }}</el-descriptions-item>
+      </el-descriptions>
+      <el-table :data="spans" size="small" border v-loading="spanLoading">
+        <el-table-column prop="state" label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag :type="stateTone(row.state)" size="small">{{ row.state }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="开始" min-width="160">
+          <template #default="{ row }">{{ fmtTime(row.startTime) }}</template>
+        </el-table-column>
+        <el-table-column label="结束" min-width="160">
+          <template #default="{ row }">
+            <span v-if="row.endTime">{{ fmtTime(row.endTime) }}</span>
+            <el-tag v-else type="warning" size="small">进行中</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="minutes" label="时长（分）" width="100" align="right" />
+      </el-table>
+    </el-drawer>
   </div>
 </template>
 
@@ -120,6 +249,13 @@ const router = useRouter()
 const tab = ref(route.path.endsWith('/spc') ? 'spc' : 'oee')
 const oeeDays = ref(30)
 const oee = reactive<any>({ availability: 0, performance: 0, quality: 0, oee: 0, note: '', workOrderStatus: [] })
+const oeeMode = ref<'task' | 'equipment'>('task')
+const eqDays = ref(7)
+const eq = reactive<any>({ from: '', to: '', summary: {}, rows: [], note: '' })
+const spans = ref<any[]>([])
+const spanDrawer = ref(false)
+const spanLoading = ref(false)
+const spanTitle = ref('')
 const spcItems = ref<any[]>([])
 const spcItem = ref('')
 const chart = reactive<any>({ points: [], alarms: [] })
@@ -140,6 +276,69 @@ const oeeGrade = computed(() => {
   if (v >= 0.5) return { text: '一般（50%~70%）', type: 'warning' as const }
   return { text: '待改善（<50%）', type: 'danger' as const }
 })
+
+const eqMeters = computed(() => {
+  const m = eq.summary || {}
+  return [
+    { key: 'a', label: '可用性 Availability', value: m.availability, color: '#409eff', tone: '' },
+    { key: 'p', label: '性能率 Performance', value: m.performance, color: '#18a058', tone: '' },
+    { key: 'q', label: '质量率 Quality', value: m.quality, color: '#e6a23c', tone: '' },
+    { key: 'o', label: 'OEE', value: m.oee, color: '#7c3aed', tone: 'total' }
+  ]
+})
+
+function pctText(v: any) { return v == null ? '—' : (Number(v) * 100).toFixed(1) + '%' }
+function oeeTone(v: any) {
+  if (v == null) return ''
+  if (v >= 0.85) return 'good'
+  if (v >= 0.7) return 'ok'
+  if (v >= 0.5) return 'warn'
+  return 'bad'
+}
+function stateTone(v: string) {
+  if (v === 'RUNNING') return 'success' as const
+  if (v === 'DOWN') return 'danger' as const
+  return 'info' as const
+}
+function fmtTime(v: string) { return v ? String(v).replace('T', ' ').slice(0, 16) : '—' }
+
+function dateStr(d: Date) {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+async function loadEquipmentOee() {
+  const to = new Date()
+  const from = new Date()
+  from.setDate(from.getDate() - (eqDays.value - 1))
+  try {
+    const data: any = await reportApi.equipmentOee({ from: dateStr(from), to: dateStr(to) })
+    eq.from = data?.from || ''
+    eq.to = data?.to || ''
+    eq.summary = data?.summary || {}
+    eq.rows = data?.rows || []
+    eq.note = data?.note || ''
+  } catch { /* 已提示 */ }
+}
+
+async function openSpans(row: any) {
+  spanDrawer.value = true
+  spanTitle.value = `${row.equipmentCode} · ${eq.from} ~ ${eq.to}`
+  spanLoading.value = true
+  spans.value = []
+  try {
+    const data: any = await reportApi.equipmentSpans({
+      equipmentId: row.equipmentId, from: eq.from, to: eq.to
+    })
+    spans.value = data || []
+  } catch { /* 已提示 */ } finally {
+    spanLoading.value = false
+  }
+}
+
+function onModeChange() {
+  if (oeeMode.value === 'equipment' && !eq.rows.length) loadEquipmentOee()
+}
 
 function pct(v: number) { return Math.max(0, Math.min(100, Math.round((v || 0) * 1000) / 10)) }
 function num(v: any) { const n = Number(v || 0); return Number.isInteger(n) ? n : n.toFixed(2) }
@@ -263,6 +462,15 @@ onBeforeUnmount(() => {
 .meter-value { font-size: 18px; font-weight: 600; color: #303133; }
 .meter.total .meter-value { color: #7c3aed; }
 .note { margin-top: 16px; padding: 10px 14px; background: #f4f8ff; border-left: 3px solid #409eff; border-radius: 4px; font-size: 13px; color: #4b5563; display: flex; gap: 8px; align-items: flex-start; line-height: 1.6; }
+.mode-switch { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.mode-hint { font-size: 12px; color: #909399; }
+.eq-code { font-weight: 500; color: #303133; }
+.eq-name { font-size: 12px; color: #909399; }
+.oee-cell { font-weight: 600; }
+.oee-cell.good { color: #18a058; }
+.oee-cell.ok { color: #409eff; }
+.oee-cell.warn { color: #e6a23c; }
+.oee-cell.bad { color: #f56c6c; }
 .spc-metrics { margin-bottom: 8px; }
 .metric { background: #f7f9fc; border-radius: 6px; padding: 10px 12px; }
 .m-label { font-size: 12px; color: #909399; }

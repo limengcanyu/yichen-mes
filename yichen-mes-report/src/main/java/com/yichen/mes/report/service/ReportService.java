@@ -2,10 +2,16 @@ package com.yichen.mes.report.service;
 
 import com.yichen.mes.framework.config.TenantContext;
 import com.yichen.mes.report.dto.DashboardOverview;
+import com.yichen.mes.report.dto.EquipmentOeeRow;
+import com.yichen.mes.report.dto.EquipmentOeeResult;
+import com.yichen.mes.report.dto.EquipmentSpanView;
 import com.yichen.mes.report.dto.OeeResult;
 import com.yichen.mes.report.dto.SpcChart;
 import com.yichen.mes.report.dto.TrendPoint;
 import com.yichen.mes.report.repository.ReportRepository;
+import com.yichen.mes.report.repository.ReportRepository.EquipmentInfoRow;
+import com.yichen.mes.report.repository.ReportRepository.EquipmentOutputRow;
+import com.yichen.mes.report.repository.ReportRepository.EquipmentSpanRow;
 import com.yichen.mes.report.repository.ReportRepository.OeeTaskRow;
 import com.yichen.mes.report.repository.ReportRepository.SpcPointRow;
 import lombok.RequiredArgsConstructor;
@@ -112,6 +118,81 @@ public class ReportService {
         List<OeeTaskRow> tasks = repository.completedTasksWithHours(tenantId, from);
         var downtimes = repository.downtimeEvents(tenantId, from);
         return OeeCalculator.compute(tasks, downtimes, start.toString(), today.toString());
+    }
+
+    /**
+     * 设备口径 OEE（ISO 22400）：时间取采集的状态区间，产出取该设备的报工。
+     * 窗口默认近 7 天；from/to 为空时按今天往前推。
+     */
+    public EquipmentOeeResult equipmentOee(LocalDate fromDate, LocalDate toDate, Long equipmentId) {
+        long tenantId = currentTenant();
+        LocalDate today = LocalDate.now();
+        LocalDate end = toDate == null ? today : toDate;
+        LocalDate start = fromDate == null ? end.minusDays(6) : fromDate;
+        if (start.isAfter(end)) {
+            LocalDate tmp = start;
+            start = end;
+            end = tmp;
+        }
+        LocalDateTime from = start.atStartOfDay();
+        LocalDateTime to = end.plusDays(1).atStartOfDay();
+        // 未来的时间按 now 收口，否则开区间会把「还没发生的时间」算成运行时长
+        LocalDateTime effectiveTo = to.isAfter(LocalDateTime.now()) ? LocalDateTime.now() : to;
+
+        List<EquipmentSpanRow> spans = repository.equipmentSpans(tenantId, from, effectiveTo, equipmentId);
+        List<EquipmentOutputRow> outputs = repository.equipmentOutput(tenantId, from, to);
+
+        List<Long> ids = new ArrayList<>();
+        spans.forEach(r -> ids.add(r.equipmentId()));
+        outputs.forEach(r -> {
+            if (equipmentId == null || equipmentId.equals(r.equipmentId())) {
+                ids.add(r.equipmentId());
+            }
+        });
+        List<Long> distinct = ids.stream().distinct().toList();
+        List<EquipmentOeeCalculator.EquipmentInfo> infos = new ArrayList<>();
+        for (EquipmentInfoRow e : repository.equipmentInfos(tenantId, distinct)) {
+            infos.add(new EquipmentOeeCalculator.EquipmentInfo(e.id(), e.code(), e.name()));
+        }
+
+        List<EquipmentOeeCalculator.SpanRow> spanRows = new ArrayList<>();
+        for (EquipmentSpanRow r : spans) {
+            spanRows.add(new EquipmentOeeCalculator.SpanRow(r.equipmentId(), r.state(), r.start(), r.end()));
+        }
+        List<EquipmentOeeCalculator.OutputRow> outputRows = new ArrayList<>();
+        for (EquipmentOutputRow r : outputs) {
+            if (equipmentId != null && !equipmentId.equals(r.equipmentId())) {
+                continue;
+            }
+            outputRows.add(new EquipmentOeeCalculator.OutputRow(
+                    r.equipmentId(), r.qualifiedQty(), r.scrapQty(), r.idealMinutes()));
+        }
+        EquipmentOeeResult result = EquipmentOeeCalculator.compute(
+                infos, spanRows, outputRows, from, effectiveTo, null);
+        // 窗口展示用请求的日期，计算用收口后的时间
+        return new EquipmentOeeResult(start.toString(), end.toString(),
+                result.summary(), result.rows(), result.note());
+    }
+
+    /** 设备状态区间明细（页面抽屉） */
+    public List<EquipmentSpanView> equipmentSpans(Long equipmentId, LocalDate fromDate, LocalDate toDate) {
+        long tenantId = currentTenant();
+        LocalDate today = LocalDate.now();
+        LocalDate end = toDate == null ? today : toDate;
+        LocalDate start = fromDate == null ? end.minusDays(6) : fromDate;
+        LocalDateTime from = start.atStartOfDay();
+        LocalDateTime to = end.plusDays(1).atStartOfDay();
+        LocalDateTime effectiveTo = to.isAfter(LocalDateTime.now()) ? LocalDateTime.now() : to;
+
+        List<EquipmentSpanView> views = new ArrayList<>();
+        for (EquipmentSpanRow r : repository.equipmentSpans(tenantId, from, effectiveTo, equipmentId)) {
+            LocalDateTime s = r.start().isBefore(from) ? from : r.start();
+            LocalDateTime e = r.end() == null ? effectiveTo : (r.end().isAfter(effectiveTo) ? effectiveTo : r.end());
+            long minutes = Math.max(0, java.time.Duration.between(s, e).toMinutes());
+            views.add(new EquipmentSpanView(r.equipmentId(), r.equipmentCode(), r.state(),
+                    r.start(), r.end(), minutes));
+        }
+        return views;
     }
 
     /** 可做 SPC 分析的检验项 */

@@ -164,6 +164,90 @@ public class ReportRepository {
                         rs.getTimestamp("closed_at") == null ? null : rs.getTimestamp("closed_at").toLocalDateTime()));
     }
 
+    /**
+     * 设备状态区间（窗口内有交集即可，Open 端由调用方传入的 to 收口）。
+     * 只取 state 三值，其它脏数据按 IDLE 计入，避免因为一个坏值整行消失。
+     */
+    public List<EquipmentSpanRow> equipmentSpans(long tenantId, LocalDateTime from, LocalDateTime to,
+                                                 Long equipmentId) {
+        String sql = """
+                SELECT s.equipment_id, e.code AS equipment_code, s.state, s.start_time, s.end_time
+                FROM dev_state_span s
+                LEFT JOIN base_equipment e ON e.id = s.equipment_id AND e.deleted = FALSE
+                WHERE s.tenant_id = :tenantId AND s.deleted = FALSE
+                  AND s.start_time < :to
+                  AND (s.end_time IS NULL OR s.end_time > :from)
+                  AND (:equipmentId IS NULL OR s.equipment_id = :equipmentId)
+                ORDER BY s.equipment_id, s.start_time
+                """;
+        return jdbc.query(sql,
+                new MapSqlParameterSource("tenantId", tenantId)
+                        .addValue("from", from)
+                        .addValue("to", to)
+                        // PG 对 NULL 参数无法推断类型，必须显式给 BIGINT（H2 宽松会掩盖这个问题）
+                        .addValue("equipmentId", equipmentId, java.sql.Types.BIGINT),
+                (rs, i) -> new EquipmentSpanRow(
+                        rs.getLong("equipment_id"),
+                        rs.getString("equipment_code"),
+                        rs.getString("state"),
+                        rs.getTimestamp("start_time") == null ? null : rs.getTimestamp("start_time").toLocalDateTime(),
+                        rs.getTimestamp("end_time") == null ? null : rs.getTimestamp("end_time").toLocalDateTime()));
+    }
+
+    /**
+     * 窗口内按设备汇总的报工产出。
+     * ideal_minutes = Σ(合格数 × 工序标准工时)，标准工时为空的工序不计入理想时间（性能会偏低而不是虚高）。
+     */
+    public List<EquipmentOutputRow> equipmentOutput(long tenantId, LocalDateTime from, LocalDateTime to) {
+        String sql = """
+                SELECT t.equipment_id,
+                       COALESCE(SUM(w.qualified_qty), 0) AS qualified_qty,
+                       COALESCE(SUM(w.scrap_qty), 0) AS scrap_qty,
+                       COALESCE(SUM(w.qualified_qty * COALESCE(op.std_minutes, 0)), 0) AS ideal_minutes
+                FROM wo_work_report w
+                JOIN wo_operation_task t ON t.id = w.operation_task_id AND t.deleted = FALSE
+                LEFT JOIN base_operation op ON op.id = t.operation_id AND op.deleted = FALSE
+                WHERE w.tenant_id = :tenantId AND w.deleted = FALSE AND w.status = 'CONFIRMED'
+                  AND t.equipment_id IS NOT NULL
+                  AND w.reported_at >= :from AND w.reported_at < :to
+                GROUP BY t.equipment_id
+                """;
+        return jdbc.query(sql,
+                new MapSqlParameterSource("tenantId", tenantId)
+                        .addValue("from", from)
+                        .addValue("to", to),
+                (rs, i) -> new EquipmentOutputRow(
+                        rs.getLong("equipment_id"),
+                        rs.getBigDecimal("qualified_qty"),
+                        rs.getBigDecimal("scrap_qty"),
+                        rs.getBigDecimal("ideal_minutes")));
+    }
+
+    /** 设备基础信息（只取参与统计的那些） */
+    public List<EquipmentInfoRow> equipmentInfos(long tenantId, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        String sql = """
+                SELECT id, code, name FROM base_equipment
+                WHERE tenant_id = :tenantId AND deleted = FALSE AND id IN (:ids)
+                """;
+        return jdbc.query(sql,
+                new MapSqlParameterSource("tenantId", tenantId).addValue("ids", ids),
+                (rs, i) -> new EquipmentInfoRow(rs.getLong("id"), rs.getString("code"), rs.getString("name")));
+    }
+
+    public record EquipmentSpanRow(Long equipmentId, String equipmentCode, String state,
+                                   LocalDateTime start, LocalDateTime end) {
+    }
+
+    public record EquipmentOutputRow(Long equipmentId, BigDecimal qualifiedQty, BigDecimal scrapQty,
+                                     BigDecimal idealMinutes) {
+    }
+
+    public record EquipmentInfoRow(Long id, String code, String name) {
+    }
+
     /** 可做 SPC 分析的检验项（实测值条数 ≥ 3） */
     public List<SpcItemRow> spcItems(long tenantId) {
         String sql = """

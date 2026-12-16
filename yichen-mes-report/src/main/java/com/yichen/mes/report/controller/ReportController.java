@@ -2,11 +2,14 @@ package com.yichen.mes.report.controller;
 
 import com.yichen.mes.common.Result;
 import com.yichen.mes.report.dto.DashboardOverview;
+import com.yichen.mes.report.dto.EquipmentOeeResult;
+import com.yichen.mes.report.dto.EquipmentSpanView;
 import com.yichen.mes.report.dto.OeeResult;
 import com.yichen.mes.report.dto.SpcChart;
 import com.yichen.mes.report.dto.TrendPoint;
 import com.yichen.mes.report.service.ReportService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -39,6 +42,24 @@ public class ReportController {
     @GetMapping("/oee")
     public Result<OeeResult> oee(@RequestParam(defaultValue = "30") int days) {
         return Result.ok(reportService.oee(days));
+    }
+
+    /** 设备口径 OEE（采集的真实运行/停机时间，ISO 22400） */
+    @GetMapping("/equipment-oee")
+    public Result<EquipmentOeeResult> equipmentOee(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate to,
+            @RequestParam(required = false) Long equipmentId) {
+        return Result.ok(reportService.equipmentOee(from, to, equipmentId));
+    }
+
+    /** 设备状态区间（设备 OEE 明细抽屉） */
+    @GetMapping("/equipment-spans")
+    public Result<List<EquipmentSpanView>> equipmentSpans(
+            @RequestParam Long equipmentId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate to) {
+        return Result.ok(reportService.equipmentSpans(equipmentId, from, to));
     }
 
     /** 可做 SPC 分析的检验项列表 */

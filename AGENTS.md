@@ -132,7 +132,11 @@ mvn test    # H2 内存库，无需 Docker
 31. **测试里自造检验单要清表 + 用不撞号的单号**：检验单号是「QI+日期+当日序号」按 count 取号，`FinishedGoodsQualityTest` 直接 JDBC 插入固定号后若不清理，后面的 `QualityFlowTest` 取号就会撞唯一索引（`uk_qa_inspection_order_doc_no`）。`@AfterEach` 必须 `DELETE FROM qa_inspection_order`，固定号也别落在 `0001..000n` 区间
 32. **ERP 前端 dev 端口不是 5173**：本机 5173 被「易宸短剧」占用，ERP UI 实际跑在 **5176**；写浏览器回归脚本前先 `curl / | grep title` 确认端口，否则登录页选择器全对也会超时
 
-## 7. 当前进度（2026-12-15，M7-B 完成）
+32. **PG 不接受「参数为 NULL 的类型推断」**：`AND (:equipmentId IS NULL OR col = :equipmentId)` 在 H2 里跑得通，PG 会报 `could not determine data type of parameter $N`。可选筛选参数必须 `addValue("equipmentId", equipmentId, java.sql.Types.BIGINT)` 显式给类型——这类问题只在真机暴露，H2 测试永远绿
+33. **开区间不要「顺延」**：`dev_state_span` 的 `end_time IS NULL` 本身就是开区间，同状态重复上报写 `end_time` 等于闭合，下一次同状态又会新开，切出碎片。同状态信号一律 no-op
+34. **闲置不计入可用性是 ISO 口径，但要另给时间利用率**：`planned = 运行 + 停机`，设备一天只跑 8 分钟可用性仍是 100%，因此 `EquipmentOeeRow` 额外输出 `utilization = run / 窗口`，页面单独一列，否则报表会给出乐观假象
+
+## 7. 当前进度（2026-12-16，M9-B 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -159,7 +163,9 @@ mvn test    # H2 内存库，无需 Docker
 - **M8-E 倒冲负差异与工单用料差异**：`GET /execution/orders/{id}/material-variance` 按 **ACTIVE BOM** 逐行对比「标准需求（`BomQty.demand`，与领料建议/齐套/倒冲同源）vs 实耗（已发 − 已退）」，返回 `demandQty/issuedQty/returnedQty/netQty/variance/verdict`（`OVER/UNDER/MATCH`）+ `extraLines`（BOM 外领料）；`wo_backflush` 不新增列，`BackflushRecord` 加 `issuedQty/returnedQty/netQty` 三个非库字段由 `listByWorkOrder` 汇总领料行回填。**关键口径**：部分退料只减净耗用、**不减少已倒冲量**，所以退料不会重新打开补领缺口（否则补领会把刚退的料补回去）；整单红冲才作废累计。领料侧已有「累计发料 ≤ 需求」封顶（30026），故差异方向只会 ≤ 0，`OVER` 只作异常暴露。前端工单抽屉加「用料差异」表（差异标签：超耗红/少耗绿/相符灰）+ 倒冲记录「已扣/已退/净耗」列，倒冲单退料弹窗加负差异提示。设计见 `docs/material-variance-design.md`
 - **前端 16 个页面**：登录、主框架、工作台、角色、事件投递、厂区、工艺路线、制造 BOM、设备接入、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
-**测试**：129 个 `@Test`，24 个测试类——采集信号 8、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 5、倒冲差异补领 5、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
+- **M9-B 设备实时 OEE（V22，采集口径）**：新增 `dev_state_span`（状态变化关旧开新，`end_time IS NULL` = 进行中；同状态信号 no-op 不切碎片；PG 部分唯一索引保证「一设备一开区间」）。`STATE` 信号在 `handleState` 写完设备状态后落区间。报表新增 `GET /api/v1/report/equipment-oee`（`summary` + `rows` + `note`）与 `GET /api/v1/report/equipment-spans`（明细抽屉），口径按 ISO 22400：`planned = run + down`、`A = run/planned`、`ideal = Σ(合格数 × 工序标准工时)`、`P = min(1, ideal/run)`（另给 `performanceRaw`）、`Q = 合格/(合格+报废)`、`OEE = A×P×Q`（任一为 null 则 null）；无采集覆盖的时间计 IDLE；另给 `utilization = run/窗口` 暴露长期空转；`dataSource` 区分 `COLLECTOR` / `REPORT_ONLY`。纯函数 `EquipmentOeeCalculator` 单测 6 例。前端 `/report/oee` 加「工单口径 / 设备口径（采集）」切换 + 设备表 + 明细抽屉，复用 `rpt:oee` 权限。设计见 `docs/equipment-oee-design.md`
+
+**测试**：138 个 `@Test`，25 个测试类——采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 5、倒冲差异补领 5、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
 
 **前端质量**：16 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
@@ -192,7 +198,7 @@ mvn test    # H2 内存库，无需 Docker
 2. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲，需与 ERP 成本口径一起定
 3. 质检库存维度（`inv_stock` 加库存状态：非限制/质检/冻结），把「不合格品照常入账」升级为 SAP 式质检库存
 
-**验收标准**：`mvn test` 通过（129 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（138 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

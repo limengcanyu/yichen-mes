@@ -10,6 +10,12 @@ export const reportApi = {
   trend: (days = 7) => request.get(`${base}/output-trend`, { params: { days } }),
   /** OEE 三率 */
   oee: (days = 30) => request.get(`${base}/oee`, { params: { days } }),
+  /** 设备口径 OEE（采集的真实运行/停机时间） */
+  equipmentOee: (params: { from?: string; to?: string; equipmentId?: number | string }) =>
+    request.get(`${base}/equipment-oee`, { params }),
+  /** 设备状态区间（OEE 明细抽屉） */
+  equipmentSpans: (params: { equipmentId: number | string; from?: string; to?: string }) =>
+    request.get(`${base}/equipment-spans`, { params }),
   /** 可做 SPC 分析的检验项 */
   spcItems: () => request.get(`${base}/spc/items`),
   /** SPC 单值控制图 + Cp/Cpk */

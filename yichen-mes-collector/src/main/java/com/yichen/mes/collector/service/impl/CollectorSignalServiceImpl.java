@@ -14,6 +14,7 @@ import com.yichen.mes.collector.mapper.DevCounterMapper;
 import com.yichen.mes.collector.mapper.DevSignalMapper;
 import com.yichen.mes.collector.service.CollectorFlushService;
 import com.yichen.mes.collector.service.CollectorSignalService;
+import com.yichen.mes.collector.service.StateSpanService;
 import com.yichen.mes.execution.entity.ExceptionEvent;
 import com.yichen.mes.execution.entity.OperationTask;
 import com.yichen.mes.execution.service.ExceptionEventService;
@@ -51,6 +52,7 @@ public class CollectorSignalServiceImpl implements CollectorSignalService {
     private final ExceptionEventService exceptionEventService;
     private final EquipmentService equipmentService;
     private final CollectorFlushService flushService;
+    private final StateSpanService stateSpanService;
 
     @Override
     public List<SignalResult> ingest(CollectorDevice device, SignalBatchRequest request) {
@@ -151,6 +153,8 @@ public class CollectorSignalServiceImpl implements CollectorSignalService {
         equipment.setStatus(state);
         equipmentService.updateById(equipment);
         signal.setTaskId(null);
+        // 状态区间：设备 OEE 的时间底座（同状态不新开区间，状态变化才切分）
+        stateSpanService.apply(equipment.getId(), state, signal.getOccurredAt());
 
         OperationTask task = matchTask(device);
         if ("DOWN".equals(state)) {
