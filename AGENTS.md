@@ -118,6 +118,8 @@ mvn test    # H2 内存库，无需 Docker
 18. **`updateById` 跳过 null**：把 `next_retry_at` 置空（重投清退避）时 `updateById` 静默不写，必须再补一次 `lambdaUpdate().set(列, null)`。Outbox 重投首版就因此让事件干等到原退避时间
 19. **容器时区是 UTC，psql 的 `now()` 比本地早 8 小时**：手工造"未来重试时间"要用 `now() + interval '10 hours'` 才等价本地 +2h；按本地直觉写 `+1 hour` 实际是过去时间，投递器会立刻把事件捡走，联调现象会看不懂
 20. **PostgreSQL `LIKE` 区分大小写**：`like(Material::getCode, kw)` 生成的 `LIKE '%mes%'` 查不到 `MES-E2E-001`。现场习惯小写搜索，统一用 `LOWER(col) LIKE LOWER(?)`
+21. **ERP 读接口要单独授 scope**：MES 开放应用默认只有 `inventory:write,base:read`，调 `/open/v1/inventory/stocks` 返回「无权限访问」。新增读能力时先补 `sys_open_app.scopes`（如 `inventory:read`），否则协议全对、业务全挂
+22. **ERP 签名校验依赖 Redis（nonce）**：Redis 容器停机时所有开放接口 503「签名校验服务暂不可用」；且 ERP 进程若在 Redis 恢复前启动过，Lettuce 不会自愈，必须重启 ERP 进程。联调顺序：先起 `yc-redis`/`yichen-postgres`，再起 ERP，最后起 MES
 
 ## 7. 当前进度（2026-12-15，M7-B 完成）
 
@@ -135,9 +137,10 @@ mvn test    # H2 内存库，无需 Docker
 - **M7-D 领料红冲/退料（V14）**：`wo_material_issue` 增 `reverse_time/reversed_by`，`ISSUED → REVERSED`；红冲同事务回补批次（`CONSUMED → AVAILABLE`，`EXPIRED` 只补数量不改状态）+ 写 `RETURN` 谱系边 + 写 Outbox `MATERIAL_RETURNED`，`MaterialReturnHandler` 逐行推 ERP `inventory/inbound`（幂等键 `MR:<单号>:<行号>:RET`，不传 price）；前端 `ISSUED` 行「红冲」按钮；整单红冲，部分退料留到 BOM 之后
 - **M8-A Outbox 运维页（V15）**：`/system/outbox`「事件投递」——按状态/主题/关键词查失败事件、看完整载荷、单条与批量重投（仅 FAILED/DEAD 可重置为 NEW，SENT/NEW 返回 30028）；运维只改状态，投递仍只走 `OutboxDispatcher`
 - **M8-B1 制造 BOM 主数据（V16）**：`/base/bom`「制造 BOM」——头行同表单编辑、DRAFT→ACTIVE→ARCHIVED 版本状态机、复制新版本（末位 +1）、发布校验（组件非自身/不重复/用量>0/损耗率 0≤x<1）、**环检测按通用递归写**（一期单层，为多级留口）、同产品 ACTIVE 唯一（库层部分唯一索引 + 30029）、Active 只读只能归档（30031）、成环 30030
+- **M8-B2 工单 ↔ BOM 联动 + 领料建议**：工单创建自动带出 ACTIVE BOM 的 `bom_id`（空则按产品回退，前端不改）；`GET /api/v1/execution/orders/{id}/material-suggest` 按 BOM 算建议行（`qtyPer×planQty÷baseQty×(1+lossRate)`，4 位），ERP 结存走 `execution.stock.MaterialStockPort` ← openapi 适配器（失败一律 null＝库存未知，不阻断）；领料抽屉「按 BOM 生成明细」由人确认，附带结存/缺口列；BOM 归档后不给行
 - **前端 15 个页面**：登录、主框架、工作台、角色、事件投递、厂区、工艺路线、制造 BOM、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
-**测试**：84 个 `@Test`，15 个测试类——报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
+**测试**：88 个 `@Test`，16 个测试类——报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、领料建议 4、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
 
 **前端质量**：15 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
@@ -145,17 +148,19 @@ mvn test    # H2 内存库，无需 Docker
 
 **真机验收（M8-B1 BOM）**：V16 迁移成功；curl 建 2 行 BOM（关键件 + 5% 损耗）→ 发布 → 同产品再发布 30029 → 复制得 1.1 DRAFT → 组件填自身 30030；浏览器 19 条断言全绿（菜单、列表、远程选物料自动带名称/单位、保存、详情、发布、ACTIVE 只读、复制、重复发布提示、归档、草稿筛选、无 pageerror），脚本 `/tmp/pw/browser-m14.cjs`。过程中修掉页面 `await` 未包 `catch` 导致重复发布时冒 `pageerror: Object`（踩坑 14 的同类问题）。
 
+**真机验收（M8-B2 领料建议）**：老工单（`bom_id` 为空）按产品回退命中 `BOM-MES-E2E 1.0`，`MAT-001` 建议 105；原料仓造 100 结存后返回 `结存 100 / 缺口 5`（`MAT-002` 无库存 → null 不报缺料）；新建工单自动带出 `bomId`，产品无 BOM 的工单 `bomId=null`；浏览器 13 条断言全绿（按钮、2 行明细、105 建议量、结存缺口、BOM 提示、保存回列表、无 BOM 警告不灌行、无 pageerror），脚本 `/tmp/pw/browser-m15.cjs`。
+
 **真机验收（M7-D 红冲）**：ERP 18080 + MES 18081 实跑，发料 5 → ERP 库存 70→65、批次 20→15、`MATERIAL_ISSUED` SENT；红冲 → 单据 REVERSED、批次回 20、`RETURN` 谱系边、`MATERIAL_RETURNED` SENT（`MI20261215-004`）、ERP 65→70 且 `cost_price` 仍 10（未传 price 未稀释成本）；重复红冲 30025。浏览器 13 条断言全绿（脚本 `/tmp/pw/browser-m12.cjs`）。
 
 **空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
 
 **下一步（按顺序）：**
-1. **M8-B2 工单联动**（设计见 `docs/bom-design.md` §5）：工单创建带出 `bom_id`、`GET /execution/work-orders/{id}/material-suggest` 按 BOM 算领料建议（口径 `qtyPer×planQty÷baseQty×(1+lossRate)`）、领料页「按 BOM 生成明细」按钮
-2. 部分退料（按行退）：需新单据类型，等 BOM 联动跑顺、有"批领批退"真实需求再做
-3. BOM 倒冲领料（M8-C，另起设计：完工按实际产出自动扣料 + 差异回补）
+1. **M8-C BOM 倒冲领料**（另起设计：完工按实际产出自动扣料 + 差异回补，需先定 ERP 侧倒冲流水语义）
+2. 物料齐套校验（下达前按 BOM + ERP 结存算缺料，缺料走 `MATERIAL_SHORTAGE` 异常审批强制下达——`WorkOrderServiceImpl.release` 已留注释位）
+3. 部分退料（按行退）：需新单据类型，等"批领批退"有真实需求再做
 4. 设备采集网关（collector）与工位数据自动上报
 
-**验收标准**：`mvn test` 通过（84 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（88 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

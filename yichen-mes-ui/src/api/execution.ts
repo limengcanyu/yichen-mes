@@ -8,6 +8,8 @@ export const workOrderApi = {
   get: (id: number) => request.get(`${base}/orders/${id}`),
   create: (data: any) => request.post(`${base}/orders`, data),
   tasks: (id: number) => request.get(`${base}/orders/${id}/tasks`),
+  /** 按工单 BOM 生成领料建议（不落库） */
+  materialSuggest: (id: number | string) => request.get(`${base}/orders/${id}/material-suggest`),
   schedule: (id: number) => request.post(`${base}/orders/${id}/schedule`),
   release: (id: number) => request.post(`${base}/orders/${id}/release`),
   hold: (id: number, exceptionId: number) =>

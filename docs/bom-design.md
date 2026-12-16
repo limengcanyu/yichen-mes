@@ -86,9 +86,9 @@ DRAFT ──发布──> ACTIVE ──归档──> ARCHIVED（终态）
 | POST | `/api/v1/base/boms/{id}/archive` | `base:bom` | 归档 ACTIVE → ARCHIVED |
 | POST | `/api/v1/base/boms/{id}/copy` | `base:bom` | 复制为新版本 DRAFT（body 可带 `bomVersion`） |
 | DELETE | `/api/v1/base/boms/{id}` | `base:bom` | 删（仅 DRAFT，逻辑删除头行） |
-| GET | `/api/v1/execution/work-orders/{id}/material-suggest` | `exe:material:issue` | 按工单的 BOM 算领料建议行（不落库） |
+| GET | `/api/v1/execution/orders/{id}/material-suggest` | `exe:material:issue` | 按工单的 BOM 算领料建议行（不落库；路径沿用 `orders` 控制器） |
 
-`material-suggest` 返回结构：`{bomId, bomCode, bomVersion, planQty, lines:[{lineNo, materialId, code, name, unit, qtyPer, lossRate, isKey, suggestQty, onHandQty, shortage}]}`。
+`material-suggest` 返回结构：`{workOrderId, bomId, bomCode, bomVersion, planQty, baseQty, message, lines:[{lineNo, materialId, materialCode, materialName, unit, qtyPer, lossRate, isKey, suggestQty, onHandQty, shortage, level}]}`。
 
 计算口径（**唯一权威，写在文档里避免前后端各算一套**）：
 
@@ -98,7 +98,9 @@ suggestQty = qtyPer × planQty ÷ base_qty × (1 + lossRate)，四舍五入保�
 
 `onHandQty` 取 ERP 库存读接口的原料仓结存，`shortage = suggestQty - onHandQty`（>0 才提示）。库存接口不可用时 `onHandQty=null`、`shortage=null`，**不能阻断建议生成**——领料建议是辅助，ERP 挂了也要能手工开单。
 
-工单没有 BOM 时返回 `bomId=null` + 空行 + `message="该产品未配置生效 BOM"`，前端提示后让人手工录入，不报错。
+工单没有 BOM 时返回 `bomId=null` + 空行 + `message="该产品未配置生效 BOM"`，前端提示后让人手工录入，不报错。工单引用的 BOM 已归档时同样不给行，`message` 说明已归档——历史工单不因为版本下线而算出过期用量。
+
+库存从哪来：执行域**不能依赖** openapi 模块（openapi 依赖 execution），所以 `execution.stock.MaterialStockPort` 声明端口，`openapi.adapter.ErpMaterialStockAdapter` 实现（`GET /api/v1/open/v1/inventory/stocks`，按 `defaultIssueWarehouseId` 过滤，取第一条）。适配器契约是**任何失败都返回 null**（未启用 / 超时 / 无记录 / 无权限），调用方按"库存未知"处理，绝不把 0 当缺料。
 
 ## 5. 工单联动
 
@@ -138,18 +140,17 @@ suggestQty = qtyPer × planQty ÷ base_qty × (1 + lossRate)，四舍五入保�
 
 | 用例类 | 数量 | 覆盖 |
 |---|---|---|
-| `BomServiceTest` | 6 | 建草稿（头行同存）；发布成功并锁 ACTIVE 唯一（第二次 30029）；自环组件被拒；同组件重复行被拒；ACTIVE 不可编辑/不可删；归档后不可再发布；复制新版本行完整 |
-| `BomSuggestTest` | 3 | 有 BOM：按 `qtyPer×planQty÷baseQty×(1+loss)` 算准（含 base_qty=100 场景）；无 BOM：返回空行不报错；库存接口异常：`onHandQty=null` 仍返回建议 |
-| `BomApiTest`（可选，并入 HTTP 端到端） | 1 | 建→发布→建议→领料 全链路 |
+| `BomServiceTest` | 7 | 建草稿（头行同存）；发布成功并锁 ACTIVE 唯一（第二次 30029）；行校验四连；两产品成环 30030；ACTIVE 只读与归档后重发；复制新版本；列表关键词与行数 |
+| `MaterialSuggestTest`（原计划名 `BomSuggestTest`） | 4 | 建工单自动带出 ACTIVE BOM；`qtyPer×planQty÷baseQty×(1+loss)` 算准（base_qty=100 + 缺口 0.55）；工单无 `bom_id` 按产品回退、产品无 BOM 给提示空行；引用 BOM 已归档给提示 |
 
-预计 MES 77 → 87 个 `@Test`，测试类 14 → 16。
+实际：MES 84 → **88 个 `@Test` / 16 个测试类**（库存用例用 `@Primary` 端口桩替掉 ERP 适配器，ERP 不参与单测）。
 
 ## 10. 验收标准
 
-1. `mvn test` 全绿（87 tests），前端 `npm run build` 通过；
+1. `mvn test` 全绿（88 tests），前端 `npm run build` 通过；
 2. 真机：建一个 3 行 BOM（含 1 个关键件、1 行带 5% 损耗）→ 发布 → 同一产品再发布被拒 30029 → 建工单自动带出 `bom_id` → 领料页点「按 BOM 生成明细」得到 3 行且用量与手算一致 → 改数量后正常发料，ERP 库存扣减与领料单一致；
-3. 浏览器回归 12 条：菜单入口、建 BOM、行增删、发布、ACTIVE 只读、归档、复制、领料建议填充、缺料标红、无 pageerror；
-4. AGENTS.md 同步（页面 15、测试 87/16、BOM 条目、下一步改为「BOM 倒冲」）。
+3. 浏览器回归：菜单入口、建 BOM、行增删、发布、ACTIVE 只读、归档、复制、领料建议填充、缺料标红、无 pageerror；
+4. AGENTS.md 同步（页面 15、测试 88/16、BOM 条目、下一步改为「BOM 倒冲」）。
 
 ## 11. 对标基线
 
@@ -162,7 +163,7 @@ suggestQty = qtyPer × planQty ÷ base_qty × (1 + lossRate)，四舍五入保�
 ## 12. 实施顺序（一次一个组件）
 
 1. **M8-B1 主数据**：V16 迁移 + 实体/Mapper/Service/Controller + `BomServiceTest`（6 例）+ 前端 BOM 页 + 浏览器回归；
-2. **M8-B2 工单联动与领料建议**：`wo_order.bom_id`、工单创建带出、`material-suggest` 接口、领料页按钮 + `BomSuggestTest`（3 例）；
+2. ✅ **M8-B2 工单联动与领料建议**（已完成，见 §15）：`wo_order.bom_id`、工单创建带出、`material-suggest` 接口、领料页按钮 + `MaterialSuggestTest`（4 例）；
 3. **M8-C（下一个组件，另起设计）**：BOM 倒冲领料（完工按实际产出自动扣料 + 差异回补），届时才需要 ERP 侧的"倒冲流水"语义确认。
 
 ## 13. 风险与取舍
@@ -183,3 +184,14 @@ suggestQty = qtyPer × planQty ÷ base_qty × (1 + lossRate)，四舍五入保�
 - 真机：V16 迁移成功；curl 建 2 行 BOM（关键件 + 5% 损耗）→ 发布 → 同产品再发布 `30029` → 复制得 `1.1 DRAFT` → 组件填自身 `30030`
 - 浏览器：Playwright **19 条断言**全绿（菜单、列表、远程选物料自动带名称/单位、保存、详情、发布、ACTIVE 只读、复制、重复发布提示、归档、草稿筛选、无 pageerror），脚本 `/tmp/pw/browser-m14.cjs`
 - 过程中修掉：页面 `await bomApi.*` 未包 `catch`，重复发布被拒时冒 `pageerror: Object`（同 AGENTS 踩坑 15）
+
+## 15. 实现与验收（M8-B2，2026-12-16）
+
+- 实体：`WorkOrder` 补 `bomId`（V16 已建列，之前只缺字段）；`WorkOrderServiceImpl.create` 在 `bomId` 为空且 `productMaterialId` 有值时查 ACTIVE BOM 自动带出
+- 建议链路：`MaterialSuggestService` / `Impl`（`/api/v1/execution/orders/{id}/material-suggest`）+ `MaterialSuggest` / `MaterialSuggestLine` DTO；只用 `line.status=ACTIVE` 的行，`level` 恒 1
+- 端口适配：`execution.stock.MaterialStockPort`（只按物料查默认领料仓结存，仓库维度暂不暴露）← `openapi.adapter.ErpMaterialStockAdapter`；客户端补 `ErpOpenApiClient.fetchStock` + `ErpStockDto`
+- 前端：领料抽屉加「按 BOM 生成明细」按钮 + BOM 版本/缺料数提示 + 「ERP 结存 / 缺口」列（未知显示"库存未知"而不是 0）；不自动灌行，必须人点按钮
+- 测试：`MaterialSuggestTest` **4 用例**，MES 全量 **88 个 `@Test` / 16 类** 全绿
+- 真机：老工单（`bom_id` 为空）按产品回退命中 `BOM-MES-E2E 1.0`，`MAT-001` 建议 105；在 ERP 原料仓造 100 结存后同一接口返回 `结存 100 / 缺口 5`；新建工单自动带出 `bomId=2133024051227115521`，产品无 BOM 的工单 `bomId=null`
+- 浏览器：Playwright **13 条断言**全绿（进入页面、按钮可用、2 行明细、105 建议量、结存缺口、BOM 提示、保存回列表、无 BOM 警告不灌行、无 pageerror），脚本 `/tmp/pw/browser-m15.cjs`
+- 环境坑：ERP 开放应用缺 `inventory:read` → 「无权限访问」（补 scope 即好）；ERP Redis 停机导致签名校验 503，且 ERP 进程早于 Redis 启动时需重启才恢复（详见 AGENTS 踩坑 21/22）

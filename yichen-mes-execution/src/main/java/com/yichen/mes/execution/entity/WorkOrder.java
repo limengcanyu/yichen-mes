@@ -31,6 +31,9 @@ public class WorkOrder extends BaseEntity {
     /** 引用的工艺路线版本 */
     private Long routingId;
 
+    /** 引用的制造 BOM（发布后不可改，故 id 即确定版本；可为空：产品未配 BOM） */
+    private Long bomId;
+
     /** 计划数量（BigDecimal，禁止 double） */
     private BigDecimal planQty;
 

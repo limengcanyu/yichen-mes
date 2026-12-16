@@ -3,10 +3,12 @@ package com.yichen.mes.execution.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yichen.mes.base.entity.Bom;
 import com.yichen.mes.base.entity.Operation;
 import com.yichen.mes.base.entity.Routing;
 import com.yichen.mes.base.mapper.OperationMapper;
 import com.yichen.mes.base.mapper.RoutingMapper;
+import com.yichen.mes.base.service.BomService;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.entity.ExceptionEvent;
@@ -48,6 +50,7 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
 
     private final RoutingMapper routingMapper;
+    private final BomService bomService;
     private final OperationMapper operationMapper;
     private final OperationTaskMapper taskMapper;
     private final ExceptionEventMapper exceptionEventMapper;
@@ -68,6 +71,13 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
         if (order.getPlanQty() == null
                 || order.getPlanQty().compareTo(BigDecimal.ZERO) <= 0) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "计划数量必须大于 0");
+        }
+        // 工单只存 BOM id：BOM 发布后不可改，id 天然对应确定版本
+        if (order.getBomId() == null && order.getProductMaterialId() != null) {
+            Bom active = bomService.findActiveByProduct(order.getProductMaterialId());
+            if (active != null) {
+                order.setBomId(active.getId());
+            }
         }
         order.setDocNo(nextDocNo("WO"));
         order.setSourceType(order.getSourceType() == null ? "MANUAL" : order.getSourceType());

@@ -6,7 +6,9 @@ import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.common.Result;
 import com.yichen.mes.execution.entity.OperationTask;
+import com.yichen.mes.execution.dto.MaterialSuggest;
 import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.service.MaterialSuggestService;
 import com.yichen.mes.execution.service.WorkOrderService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -20,6 +22,7 @@ import java.util.List;
 public class WorkOrderController {
 
     private final WorkOrderService service;
+    private final MaterialSuggestService suggestService;
 
     @GetMapping
     public Result<IPage<WorkOrder>> list(@RequestParam(defaultValue = "1") long pageNum,
@@ -30,6 +33,12 @@ public class WorkOrderController {
     @GetMapping("/{id}")
     public Result<WorkOrder> get(@PathVariable Long id) {
         return Result.ok(service.getById(id));
+    }
+
+    /** 按工单 BOM 生成领料建议（只算不落库，页面填表用） */
+    @GetMapping("/{id}/material-suggest")
+    public Result<MaterialSuggest> materialSuggest(@PathVariable Long id) {
+        return Result.ok(suggestService.suggest(id));
     }
 
     @PostMapping

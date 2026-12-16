@@ -367,3 +367,19 @@ GET /api/v1/openapi/production-orders?status=RELEASED&updatedTimeAfter={ts}&page
 **联调结果**：定时与手动同步均通过，MES 缓存条数与 ERP 存活物料一致（10 条，13 条已删除被接口过滤）；领料页改为远程搜索下拉，发料后 ERP 流水 `biz_no=MR202612150008`、`quantity=-3` 正常生成。
 
 细节见 `docs/material-cache-design.md` 第 9 章。
+
+## 11. 实现方案：结存查询（M8-B2，反向读）
+
+领料建议要显示"够不够"，MES 需要按物料读 ERP 结存。方向与物料主数据相同（ERP 权威、MES 只读），但不落库——库存随时变，缓存反而误导。
+
+**接口**：`GET /api/v1/open/v1/inventory/stocks?pageNum&pageSize&materialId&warehouseId`，**scope `inventory:read`**，返回 `OpenPage<InvStock>`。
+
+**scope 是易漏点**：MES 开放应用最初只授了 `inventory:write,base:read`（回写够用），新增读能力后必须先补库：
+```sql
+UPDATE sys_open_app SET scopes = scopes || ',inventory:read' WHERE app_key = '<MES 的 appKey>';
+```
+否则签名与路径都正确，却返回「无权限访问」，排查时容易误判成签名问题。
+
+**代码落位**：执行域只声明 `execution.stock.MaterialStockPort` 端口，`openapi.adapter.ErpMaterialStockAdapter` 实现（`ErpOpenApiClient.fetchStock` → 按 `defaultIssueWarehouseId` 过滤取首条）。契约：**未启用 / 超时 / 无记录 / 无权限一律返回 null**，前端显示"库存未知"，绝不把 null 当 0 报缺料。
+
+**依赖顺序**：ERP 的开放接口签名校验依赖 Redis（nonce 去重）。Redis 不在线时 ERP 对所有开放接口回 503「签名校验服务暂不可用」；若 ERP 进程早于 Redis 启动过，Lettuce 不会自愈，**必须重启 ERP**。联调顺序：`yc-redis` + `yichen-postgres` → ERP(18080) → MES(18081)。

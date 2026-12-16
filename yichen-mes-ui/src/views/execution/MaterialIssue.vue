@@ -76,6 +76,14 @@
             <el-input-number v-model="row.issueQty" :min="0.0001" :precision="4" :controls="false" style="width: 100%" />
           </template>
         </el-table-column>
+        <el-table-column label="ERP 结存 / 缺口" width="170">
+          <template #default="{ row }">
+            <span v-if="row.onHandQty != null" :class="{ 'short-line': row.shortage != null && row.shortage > 0 }">
+              {{ row.onHandQty }} / {{ row.shortage }}
+            </span>
+            <span v-else class="unit-tip">库存未知</span>
+          </template>
+        </el-table-column>
         <el-table-column label="批次（可空）" min-width="220">
           <template #default="{ row }">
             <el-select v-model="row.batchId" clearable filterable placeholder="不做批次管理可留空"
@@ -91,7 +99,12 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-button class="add-line" plain @click="addLine">+ 添加明细行</el-button>
+      <div class="line-actions">
+        <el-button plain @click="addLine">+ 添加明细行</el-button>
+        <el-button type="primary" plain :loading="suggestLoading" :disabled="!form.workOrderId"
+          @click="fillFromBom">按 BOM 生成明细</el-button>
+        <span v-if="suggestMeta" class="unit-tip">{{ suggestMeta }}</span>
+      </div>
 
       <template #footer>
         <el-button @click="formVisible = false">取消</el-button>
@@ -152,6 +165,8 @@ const materialOptions = ref<any[]>([])
 const matLoading = ref(false)
 const syncLoading = ref(false)
 
+const suggestLoading = ref(false)
+const suggestMeta = ref('')
 const formVisible = ref(false)
 const saving = ref(false)
 const form = reactive<any>({ id: null, workOrderId: null, remark: '', lines: [] })
@@ -226,7 +241,8 @@ async function syncMaterials() {
 }
 
 function newLine() {
-  return { materialId: '', materialCode: '', requiredQty: null, issueQty: null, batchId: null }
+  return { materialId: '', materialCode: '', requiredQty: null, issueQty: null, batchId: null,
+    onHandQty: null, shortage: null }
 }
 
 function addLine() {
@@ -264,7 +280,44 @@ async function openDetail(row: any) {
 }
 
 function onOrderChange() {
-  // 工单切换不自动带行（暂无 BOM），仅保留手填
+  // 不自动灌行：BOM 建议必须由人点「按 BOM 生成明细」确认，避免覆盖手填内容
+  suggestMeta.value = ''
+}
+
+/** 按工单 BOM 生成领料明细：建议量由后端算，前端只做填充 */
+async function fillFromBom() {
+  if (!form.workOrderId) return ElMessage.warning('请先选择工单')
+  suggestLoading.value = true
+  try {
+    const data: any = await workOrderApi.materialSuggest(String(form.workOrderId))
+    if (data.message) {
+      suggestMeta.value = ''
+      ElMessage.warning(data.message)
+      return
+    }
+    form.lines = (data.lines || []).map((l: any) => ({
+      // ID 一律字符串：雪花 ID 超 JS 安全整数
+      materialId: l.materialId == null ? '' : String(l.materialId),
+      materialCode: l.materialCode,
+      requiredQty: Number(l.suggestQty),
+      issueQty: Number(l.suggestQty),
+      batchId: null,
+      onHandQty: l.onHandQty == null ? null : Number(l.onHandQty),
+      shortage: l.shortage == null ? null : Number(l.shortage)
+    }))
+    const shortageCount = (data.lines || []).filter((l: any) => l.shortage != null && Number(l.shortage) > 0).length
+    suggestMeta.value = `BOM ${data.bomCode} ${data.bomVersion}（基准 ${data.baseQty}，工单 ${data.planQty}）`
+      + (shortageCount ? `，${shortageCount} 项缺料` : '')
+    if (shortageCount) {
+      ElMessage.warning(`已按 BOM 生成 ${form.lines.length} 行，其中 ${shortageCount} 项库存不足`)
+    } else {
+      ElMessage.success(`已按 BOM 生成 ${form.lines.length} 行明细`)
+    }
+  } catch {
+    /* 请求拦截器已统一提示 */
+  } finally {
+    suggestLoading.value = false
+  }
 }
 
 function batchOptions(line: any) {
@@ -366,8 +419,15 @@ onMounted(() => load(1))
   color: var(--el-text-color-secondary);
   font-size: 12px;
 }
-.add-line {
+.line-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-top: 12px;
+  flex-wrap: wrap;
+}
+.short-line {
+  color: var(--el-color-danger);
 }
 .detail-table {
   margin-top: 12px;

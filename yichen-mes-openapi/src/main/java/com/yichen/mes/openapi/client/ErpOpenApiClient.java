@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
 import com.yichen.mes.openapi.dto.ErpMaterialDto;
 import com.yichen.mes.openapi.dto.ErpPage;
+import com.yichen.mes.openapi.dto.ErpStockDto;
 import com.yichen.mes.openapi.dto.StockWriteRequest;
 import com.yichen.mes.openapi.dto.StockWriteResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -47,6 +48,9 @@ public class ErpOpenApiClient {
     /** 物料主数据（ERP 读接口，scope base:read） */
     static final String MATERIALS_PATH = "/api/v1/open/v1/base/materials";
 
+    /** 库存结存（ERP 读接口，scope inventory:read） */
+    static final String STOCKS_PATH = "/api/v1/open/v1/inventory/stocks";
+
     private final ErpIntegrationProperties properties;
     private final ObjectMapper objectMapper;
     private final RestClient restClient;
@@ -83,6 +87,28 @@ public class ErpOpenApiClient {
             return objectMapper.treeToValue(data, StockWriteResponse.class);
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /** 查某物料在某仓的结存；无记录返回 null（不是 0，调用方按“未知”处理） */
+    public ErpStockDto fetchStock(Long materialId, Long warehouseId) {
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("pageNum", "1");
+        query.put("pageSize", "50");
+        query.put("materialId", String.valueOf(materialId));
+        if (warehouseId != null) {
+            query.put("warehouseId", String.valueOf(warehouseId));
+        }
+        JsonNode data = get(STOCKS_PATH, query);
+        if (data == null || data.isNull()) {
+            return null;
+        }
+        try {
+            ErpPage<ErpStockDto> page = objectMapper.convertValue(data,
+                    objectMapper.getTypeFactory().constructParametricType(ErpPage.class, ErpStockDto.class));
+            return page.getRecords().isEmpty() ? null : page.getRecords().get(0);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 库存响应解析失败：" + e.getMessage(), false);
         }
     }
 
