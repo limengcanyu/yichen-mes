@@ -9,6 +9,8 @@ import com.yichen.mes.execution.dto.RequisitionPushResponse;
 import com.yichen.mes.execution.entity.PurchaseRequisitionPush;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.procurement.PurchaseRequisitionPort;
+import com.yichen.mes.execution.procurement.RequisitionProgress;
+import com.yichen.mes.execution.procurement.RequisitionProgressPort;
 import com.yichen.mes.execution.procurement.RequisitionPushCommand;
 import com.yichen.mes.execution.procurement.RequisitionPushLine;
 import com.yichen.mes.execution.procurement.RequisitionPushResult;
@@ -241,6 +243,46 @@ class RequirementPushTest {
     }
 
     @Test
+    @DisplayName("M12-A 推送记录带 ERP 执行进度：审批/转单/入库一次查回")
+    void pushesWithProgress() {
+        order("10");
+        PortStub.stockValues.put(SHEET, BigDecimal.ZERO);
+        PortStub.stockValues.put(BOLT, new BigDecimal("1000"));
+        pushService.push(null, null, null, true, null, "带进度");
+        PortStub.progressValues.put("PR-TEST-001", new RequisitionProgress(
+                "PR-TEST-001", "CONVERTED", "PO-TEST-001", "DRAFT",
+                new BigDecimal("22"), new BigDecimal("10"), false));
+
+        List<PurchaseRequisitionPush> records = pushService.recent(10, true);
+
+        assertEquals(1, records.size());
+        PurchaseRequisitionPush record = records.get(0);
+        assertNotNull(record.getProgress(), "要带回 ERP 进度");
+        assertEquals("CONVERTED", record.getProgress().status());
+        assertEquals("PO-TEST-001", record.getProgress().orderNo());
+        assertEquals(0, new BigDecimal("10").compareTo(record.getProgress().receivedQty()));
+        assertNull(record.getProgressError());
+    }
+
+    @Test
+    @DisplayName("M12-A 进度查询失败降级：列表照常返回，只标状态未知")
+    void pushesProgressDegrades() {
+        order("10");
+        PortStub.stockValues.put(SHEET, BigDecimal.ZERO);
+        PortStub.stockValues.put(BOLT, new BigDecimal("1000"));
+        pushService.push(null, null, null, true, null, "会失败");
+        PortStub.progressFails = true;
+
+        List<PurchaseRequisitionPush> records = pushService.recent(10, true);
+
+        assertEquals(1, records.size(), "ERP 查询失败不能把列表打空");
+        PurchaseRequisitionPush record = records.get(0);
+        assertNotNull(record.getProgressError(), "要告诉页面状态未知");
+        assertNull(record.getProgress());
+        assertEquals("SUCCESS", record.getStatus(), "推送本身的结果不受影响");
+    }
+
+    @Test
     @DisplayName("M11-D 重复点击：同明细快照当天复用批次，不新建也不打 ERP")
     void duplicatePushReusesBatch() {
         order("10");
@@ -329,12 +371,16 @@ class RequirementPushTest {
 
         static final List<RequisitionPushCommand> commands = new ArrayList<>();
         static final Map<Long, BigDecimal> stockValues = new HashMap<>();
+        static final Map<String, RequisitionProgress> progressValues = new HashMap<>();
         static boolean failNext = false;
+        static boolean progressFails = false;
         static int seq = 0;
 
         static void reset() {
             commands.clear();
+            progressValues.clear();
             failNext = false;
+            progressFails = false;
             seq = 0;
         }
 
@@ -360,6 +406,24 @@ class RequirementPushTest {
                 }
                 result.setTotalAmount(total);
                 result.setIdempotent(false);
+                return result;
+            };
+        }
+
+        @Bean
+        @Primary
+        RequisitionProgressPort stubProgressPort() {
+            return docNos -> {
+                if (progressFails) {
+                    throw new BusinessException(ErrorCode.ERP_UNAVAILABLE, "模拟 ERP 不可用");
+                }
+                Map<String, RequisitionProgress> result = new HashMap<>();
+                for (String docNo : docNos) {
+                    RequisitionProgress value = progressValues.get(docNo);
+                    if (value != null) {
+                        result.put(docNo, value);
+                    }
+                }
                 return result;
             };
         }

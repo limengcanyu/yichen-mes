@@ -69,8 +69,9 @@ public class RequirementController {
     /** 最近的推送记录（页面「最近的推送」） */
     @GetMapping("/pushes")
     @PreAuthorize("hasAuthority('exe:workorder')")
-    public Result<List<PurchaseRequisitionPush>> pushes(@RequestParam(defaultValue = "10") int limit) {
-        return Result.ok(pushService.recent(limit));
+    public Result<List<PurchaseRequisitionPush>> pushes(@RequestParam(defaultValue = "10") int limit,
+                                                        @RequestParam(defaultValue = "false") boolean withErp) {
+        return Result.ok(pushService.recent(limit, withErp));
     }
 
     /** 日期两种写法都收：`2026-12-16`（按天）与 `2026-12-16 08:00:00`；空串当没传 */

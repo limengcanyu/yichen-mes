@@ -383,3 +383,28 @@ UPDATE sys_open_app SET scopes = scopes || ',inventory:read' WHERE app_key = '<M
 **代码落位**：执行域只声明 `execution.stock.MaterialStockPort` 端口，`openapi.adapter.ErpMaterialStockAdapter` 实现（`ErpOpenApiClient.fetchStock` → 按 `defaultIssueWarehouseId` 过滤取首条）。契约：**未启用 / 超时 / 无记录 / 无权限一律返回 null**，前端显示"库存未知"，绝不把 null 当 0 报缺料。
 
 **依赖顺序**：ERP 的开放接口签名校验依赖 Redis（nonce 去重）。Redis 不在线时 ERP 对所有开放接口回 503「签名校验服务暂不可用」；若 ERP 进程早于 Redis 启动过，Lettuce 不会自愈，**必须重启 ERP**。联调顺序：`yc-redis` + `yichen-postgres` → ERP(18080) → MES(18081)。
+
+## 12. 实现方案：采购执行状态回查（M12-A，按需读）
+
+MES 推完请购单后不知道后续进展，页面需要「PR 审了没 → 转 PO 没 → 到了多少」。
+
+**接口**：`GET /api/v1/open/v1/purchase/requisitions/status?docNos=PR…,PR…`，**scope `purchase:read`**，最多 20 个单号，返回：
+
+| 字段 | 说明 |
+|---|---|
+| `docNo` | PR 单号（回显） |
+| `status` | PR 状态；查不到给 `MISSING`（被删或跨租户），与「未转单」区分 |
+| `orderNo` / `orderStatus` | 转出的 PO 单号与状态，未转单为 null |
+| `requestedQty` | PR 全部行数量合计 |
+| `receivedQty` | 对应 PO 中**同物料**行 `received_qty` 合计（部分转单也不会错配） |
+| `closed` | 是否已关闭 |
+
+**scope 同款坑**：MES 应用要补 `purchase:read`（M11-B 补的是 `purchase:write`），否则 403：
+```sql
+UPDATE sys_open_app SET scopes = scopes || ',purchase:read'
+ WHERE app_key = '<MES 的 appKey>' AND scopes NOT LIKE '%purchase:read%';
+```
+
+**签名坑（GET 带逗号）**：签名串里的 query 值按 `URLEncoder` 编码，逗号必须写成 `%2C`。手工用脚本验证时若传裸逗号，会得到 401「签名不匹配」，看起来像密钥错。Java 客户端 `canonicalQuery` 已自动编码，只有手工联调要注意。
+
+**契约**：只读、可降级。执行域声明 `execution.procurement.RequisitionProgressPort`，`openapi.adapter.ErpRequisitionProgressAdapter` 实现；未启用集成注入 Noop（空进度），调用异常由 `PurchaseRequisitionPushService.recent(limit, withErp)` 捕获后只写 `progressError`，列表照常返回。**不落库**——状态以 ERP 为权威，避免两份真相。细节见 `docs/requisition-progress-design.md`。

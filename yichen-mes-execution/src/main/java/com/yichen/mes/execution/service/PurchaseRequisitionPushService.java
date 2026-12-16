@@ -9,6 +9,8 @@ import com.yichen.mes.execution.dto.RequirementResult;
 import com.yichen.mes.execution.entity.PurchaseRequisitionPush;
 import com.yichen.mes.execution.mapper.PurchaseRequisitionPushMapper;
 import com.yichen.mes.execution.procurement.PurchaseRequisitionPort;
+import com.yichen.mes.execution.procurement.RequisitionProgress;
+import com.yichen.mes.execution.procurement.RequisitionProgressPort;
 import com.yichen.mes.execution.procurement.RequisitionPushCommand;
 import com.yichen.mes.execution.procurement.RequisitionPushLine;
 import com.yichen.mes.execution.procurement.RequisitionPushResult;
@@ -24,6 +26,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 净需求 → ERP 采购申请（请购单）的推送编排。对标 SAP MD04 → PR。
@@ -43,6 +46,7 @@ public class PurchaseRequisitionPushService {
     private final RequirementPlanService requirementPlanService;
     private final PurchaseRequisitionPushMapper pushMapper;
     private final PurchaseRequisitionPort port;
+    private final RequisitionProgressPort progressPort;
     private final ObjectMapper objectMapper;
 
     /**
@@ -137,6 +141,49 @@ public class PurchaseRequisitionPushService {
                 .orderByDesc(PurchaseRequisitionPush::getCreatedTime)
                 .orderByDesc(PurchaseRequisitionPush::getId)
                 .last("LIMIT " + size));
+    }
+
+    /**
+     * 最近推送 + ERP 执行进度（M12-A）：一次批量查回「审批/转单/入库」。
+     *
+     * <p>按需查不落库（状态以 ERP 为权威）；查询失败只给 progressError，列表照常返回。
+     */
+    public List<PurchaseRequisitionPush> recent(int limit, boolean withErp) {
+        List<PurchaseRequisitionPush> records = recent(limit);
+        if (!withErp || records.isEmpty()) {
+            return records;
+        }
+        List<String> docNos = records.stream()
+                .map(PurchaseRequisitionPush::getErpBizNo)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        if (docNos.isEmpty()) {
+            return records;
+        }
+        Map<String, RequisitionProgress> progress;
+        try {
+            progress = progressPort.fetch(docNos);
+        } catch (RuntimeException e) {
+            String message = abbreviate(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            log.warn("查询 ERP 采购进度失败，页面降级显示状态未知, err={}", message);
+            records.stream()
+                    .filter(record -> StringUtils.hasText(record.getErpBizNo()))
+                    .forEach(record -> record.setProgressError(message));
+            return records;
+        }
+        for (PurchaseRequisitionPush record : records) {
+            if (!StringUtils.hasText(record.getErpBizNo())) {
+                continue;
+            }
+            RequisitionProgress value = progress.get(record.getErpBizNo());
+            if (value == null) {
+                record.setProgressError("ERP 未返回该单状态");
+            } else {
+                record.setProgress(value);
+            }
+        }
+        return records;
     }
 
     /** 当天已成功的同明细批次：重复点击的直接复用，不再往 ERP 推第二张单 */

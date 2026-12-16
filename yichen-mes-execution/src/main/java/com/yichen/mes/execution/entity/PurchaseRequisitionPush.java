@@ -1,6 +1,8 @@
 package com.yichen.mes.execution.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.yichen.mes.execution.procurement.RequisitionProgress;
 import com.yichen.mes.common.BaseEntity;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -39,4 +41,12 @@ public class PurchaseRequisitionPush extends BaseEntity {
     private String payloadJson;
 
     private Long requestedBy;
+
+    /** ERP 侧执行进度（M12-A，现查不落库） */
+    @TableField(exist = false)
+    private RequisitionProgress progress;
+
+    /** 查进度失败时的原因（页面显示「状态未知」+ tooltip） */
+    @TableField(exist = false)
+    private String progressError;
 }

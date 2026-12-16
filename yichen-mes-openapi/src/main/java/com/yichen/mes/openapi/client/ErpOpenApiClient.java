@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
 import com.yichen.mes.openapi.dto.ErpMaterialDto;
 import com.yichen.mes.openapi.dto.ErpPage;
+import com.yichen.mes.openapi.dto.ErpRequisitionProgress;
 import com.yichen.mes.openapi.dto.ErpRequisitionRequest;
 import com.yichen.mes.openapi.dto.ErpRequisitionResponse;
 import com.yichen.mes.openapi.dto.ErpStockDto;
@@ -27,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -55,6 +57,9 @@ public class ErpOpenApiClient {
 
     /** 采购申请（ERP 写接口，scope purchase:write，M11-B） */
     static final String REQUISITIONS_PATH = "/api/v1/open/v1/purchase/requisitions";
+
+    /** 采购申请执行进度（ERP 读接口，scope purchase:read，M12-A） */
+    static final String REQUISITIONS_STATUS_PATH = "/api/v1/open/v1/purchase/requisitions/status";
 
     private final ErpIntegrationProperties properties;
     private final ObjectMapper objectMapper;
@@ -105,6 +110,25 @@ public class ErpOpenApiClient {
             return objectMapper.treeToValue(data, ErpRequisitionResponse.class);
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 请购单响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /** 批量查采购申请执行进度（PR → PO → 入库）；最多 20 个单号，ERP 侧截断 */
+    public List<ErpRequisitionProgress> fetchRequisitionProgress(List<String> docNos) {
+        if (docNos == null || docNos.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("docNos", String.join(",", docNos));
+        JsonNode data = get(REQUISITIONS_STATUS_PATH, query);
+        if (data == null || data.isNull()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, ErpRequisitionProgress.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 采购进度响应解析失败：" + e.getMessage(), false);
         }
     }
 

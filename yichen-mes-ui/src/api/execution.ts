@@ -68,6 +68,7 @@ export const requirementApi = {
   /** 把当前筛选下的净需求推成 ERP 采购申请；pushNo 传失败批次号即重试 */
   push: (data: { statuses?: string[]; from?: string; to?: string; onlyShortage?: boolean; pushNo?: string; remark?: string }) =>
     request.post(`${base}/requirements/push`, data),
-  /** 最近的推送批次（倒序，最多 50 条） */
-  pushes: (limit = 10) => request.get(`${base}/requirements/pushes`, { params: { limit } })
+  /** 最近的推送批次（倒序，最多 50 条）；withErp 时附带 ERP 执行进度（现查，可降级） */
+  pushes: (limit = 10, withErp = true) =>
+    request.get(`${base}/requirements/pushes`, { params: { limit, withErp } })
 }

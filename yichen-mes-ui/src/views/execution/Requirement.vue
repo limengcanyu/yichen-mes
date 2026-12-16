@@ -82,6 +82,23 @@
       <el-table-column prop="erpBizNo" label="ERP 请购单号" width="160">
         <template #default="{ row }">{{ row.erpBizNo || '—' }}</template>
       </el-table-column>
+      <el-table-column label="ERP 状态" width="130">
+        <template #default="{ row }">
+          <el-tooltip v-if="row.progressError" :content="row.progressError" placement="top">
+            <el-tag type="info" size="small">状态未知</el-tag>
+          </el-tooltip>
+          <el-tag v-else-if="row.progress" :type="prStatusType(row.progress.status)" size="small">
+            {{ prStatusLabel(row.progress.status) }}
+          </el-tag>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="采购订单" width="160">
+        <template #default="{ row }">{{ row.progress?.orderNo || '—' }}</template>
+      </el-table-column>
+      <el-table-column label="入库进度" width="130" align="right">
+        <template #default="{ row }">{{ receiveProgress(row) }}</template>
+      </el-table-column>
       <el-table-column label="状态" width="110">
         <template #default="{ row }">
           <el-tag :type="row.status === 'SUCCESS' ? 'success' : row.status === 'FAILED' ? 'danger' : 'info'"
@@ -200,6 +217,22 @@ const pushing = ref(false)
 
 const pushStatusLabel = (status: string) =>
   ({ SUCCESS: '已推送', FAILED: '失败', PENDING: '推送中' }[status] || status)
+
+/** ERP 请购单状态（与 ERP 侧文案一致） */
+const prStatusLabel = (status?: string) =>
+  ({ DRAFT: '草稿', SUBMITTED: '待审批', APPROVED: '已审批', REJECTED: '已驳回',
+    CONVERTED: '已转单', CLOSED: '已关闭', MISSING: 'ERP 查无此单' }[status || ''] || status || '—')
+
+const prStatusType = (status?: string) =>
+  ({ CONVERTED: 'success', APPROVED: 'success', SUBMITTED: 'warning', REJECTED: 'danger',
+    MISSING: 'danger', CLOSED: 'info' }[status || ''] || 'info')
+
+/** 入库进度：转单后显示「已入库 / 请购数量」，未转单没有意义 */
+function receiveProgress(row: any) {
+  const progress = row.progress
+  if (!progress || !progress.orderNo) return '—'
+  return `${fmt(progress.receivedQty ?? 0)} / ${fmt(progress.requestedQty ?? 0)}`
+}
 
 async function loadPushes() {
   pushLoading.value = true
