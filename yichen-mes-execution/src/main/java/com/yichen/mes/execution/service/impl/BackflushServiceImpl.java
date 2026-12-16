@@ -1,0 +1,307 @@
+package com.yichen.mes.execution.service.impl;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.yichen.mes.base.dto.BomLineView;
+import com.yichen.mes.base.entity.Bom;
+import com.yichen.mes.base.service.BomService;
+import com.yichen.mes.base.support.BomQty;
+import com.yichen.mes.execution.dto.MaterialIssueCreateRequest;
+import com.yichen.mes.execution.dto.MaterialIssueDetail;
+import com.yichen.mes.execution.dto.MaterialIssueLineRequest;
+import com.yichen.mes.execution.entity.BackflushRecord;
+import com.yichen.mes.execution.entity.ExceptionEvent;
+import com.yichen.mes.execution.entity.MaterialIssue;
+import com.yichen.mes.execution.entity.MaterialIssueLine;
+import com.yichen.mes.execution.entity.OperationTask;
+import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.entity.WorkReport;
+import com.yichen.mes.execution.mapper.BackflushRecordMapper;
+import com.yichen.mes.execution.mapper.MaterialIssueLineMapper;
+import com.yichen.mes.execution.mapper.MaterialIssueMapper;
+import com.yichen.mes.execution.mapper.OperationTaskMapper;
+import com.yichen.mes.execution.mapper.WorkOrderMapper;
+import com.yichen.mes.execution.mapper.WorkReportMapper;
+import com.yichen.mes.execution.service.BackflushService;
+import com.yichen.mes.execution.service.ExceptionEventService;
+import com.yichen.mes.execution.service.MaterialIssueService;
+import com.yichen.mes.execution.service.WorkOrderService;
+import com.yichen.mes.execution.trace.BatchAllocation;
+import com.yichen.mes.execution.trace.MaterialConsumePort;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 倒冲实现：末工序报工提交后按产出扣料，扣减复用领料单链路（M7-B），本类只负责算量、选批、留痕。
+ * <p>
+ * 设计取舍：
+ * - 不阻塞报工：失败/缺料只落 {@code wo_backflush} + 异常事件，报工与工单状态不受影响；
+ * - 需求口径复用 {@link BomQty}，与领料建议、齐套校验同一公式；
+ * - 累计封顶：已倒冲量从「BACKFLUSH 且 ISSUED 的领料行」实时求，避免重复扣料。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, BackflushRecord>
+        implements BackflushService {
+
+    private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
+    private static final String DONE = "DONE";
+    private static final String PARTIAL = "PARTIAL";
+    private static final String FAILED = "FAILED";
+    private static final String BACKFLUSH = "BACKFLUSH";
+    private static final String ISSUED = "ISSUED";
+    private static final String ACTIVE = "ACTIVE";
+
+    private final WorkReportMapper reportMapper;
+    private final OperationTaskMapper taskMapper;
+    private final WorkOrderMapper workOrderMapper;
+    private final MaterialIssueMapper issueMapper;
+    private final MaterialIssueLineMapper issueLineMapper;
+    private final BomService bomService;
+    private final WorkOrderService workOrderService;
+    private final MaterialIssueService materialIssueService;
+    private final MaterialConsumePort consumePort;
+    private final ExceptionEventService exceptionEventService;
+
+    @Override
+    public BackflushRecord run(Long reportId) {
+        BackflushRecord existing = findByReport(reportId);
+        if (existing != null && !FAILED.equals(existing.getStatus())) {
+            return existing;
+        }
+        WorkReport report = reportId == null ? null : reportMapper.selectById(reportId);
+        if (report == null || report.getQualifiedQty() == null
+                || report.getQualifiedQty().compareTo(BigDecimal.ZERO) <= 0) {
+            log.debug("倒冲跳过：报工 {} 不存在或合格数为 0", reportId);
+            return existing;
+        }
+        OperationTask task = taskMapper.selectById(report.getOperationTaskId());
+        WorkOrder order = task == null ? null : workOrderMapper.selectById(task.getWorkOrderId());
+        if (task == null || order == null) {
+            log.debug("倒冲跳过：报工 {} 的工序任务或工单不存在", reportId);
+            return existing;
+        }
+        // 只认末工序：一期单层 BOM，组件在成品形成时才真正被消耗
+        int maxSeq = workOrderService.tasks(order.getId()).stream()
+                .mapToInt(OperationTask::getSeq).max().orElse(task.getSeq());
+        if (task.getSeq() != maxSeq) {
+            log.debug("倒冲跳过：工序 {} 不是末工序（maxSeq={}）", task.getSeq(), maxSeq);
+            return existing;
+        }
+
+        Bom bom = resolveBom(order);
+        if (bom == null) {
+            log.debug("倒冲跳过：产品 {} 没有生效 BOM", order.getProductMaterialId());
+            return existing;
+        }
+        if (!ACTIVE.equals(bom.getStatus())) {
+            return fail(existing, order, task, report, "BACKFLUSH_FAILED",
+                    "BOM " + bom.getCode() + " 已归档，不能倒冲");
+        }
+        List<BomLineView> backflushLines = bomService.detail(bom.getId()).getLines().stream()
+                .filter(l -> ACTIVE.equals(l.getStatus()) && Boolean.TRUE.equals(l.getBackflush()))
+                .toList();
+        if (backflushLines.isEmpty()) {
+            log.debug("倒冲跳过：BOM {} 没有开启倒冲的组件", bom.getCode());
+            return existing;
+        }
+
+        Map<Long, BigDecimal> alreadyIssued = issuedBackflushQty(order.getId());
+        List<MaterialIssueLineRequest> lines = new ArrayList<>();
+        List<String> shortages = new ArrayList<>();
+        for (BomLineView line : backflushLines) {
+            BigDecimal totalDemand = BomQty.demand(line.getQtyPer(), line.getLossRate(),
+                    order.getPlanQty(), bom.getBaseQty());
+            BigDecimal roundDemand = BomQty.demand(line.getQtyPer(), line.getLossRate(),
+                    report.getQualifiedQty(), bom.getBaseQty());
+            BigDecimal cap = totalDemand.subtract(
+                    alreadyIssued.getOrDefault(line.getComponentMaterialId(), BigDecimal.ZERO));
+            if (cap.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            BigDecimal need = roundDemand.min(cap);
+            if (need.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            List<BatchAllocation> allocations = consumePort.allocate(line.getComponentMaterialId(), need);
+            BigDecimal allocated = allocations.stream()
+                    .map(BatchAllocation::getQty).reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (allocated.compareTo(need) < 0) {
+                shortages.add(label(line) + " 需 " + plain(need) + " 实扣 " + plain(allocated)
+                        + "（差 " + plain(need.subtract(allocated)) + "）");
+            }
+            boolean first = true;
+            for (BatchAllocation allocation : allocations) {
+                MaterialIssueLineRequest req = new MaterialIssueLineRequest();
+                req.setMaterialId(line.getComponentMaterialId());
+                req.setMaterialCode(line.getMaterialCode());
+                // 需求只在本物料第一行登记一次，供领料单的累计超领校验使用
+                req.setRequiredQty(first ? need : null);
+                first = false;
+                req.setIssueQty(allocation.getQty());
+                req.setBatchId(allocation.getBatchId());
+                req.setOperationTaskId(task.getId());
+                lines.add(req);
+            }
+        }
+
+        String shortageMsg = String.join("；", shortages);
+        if (lines.isEmpty()) {
+            return fail(existing, order, task, report, "BACKFLUSH_SHORTAGE",
+                    "倒冲缺料：" + (shortageMsg.isEmpty() ? "没有可扣批次" : shortageMsg));
+        }
+
+        MaterialIssueDetail issued;
+        try {
+            MaterialIssueCreateRequest request = new MaterialIssueCreateRequest();
+            request.setWorkOrderId(order.getId());
+            request.setSourceTaskId(task.getId());
+            request.setRemark("倒冲：报工 " + report.getDocNo() + "，合格 " + plain(report.getQualifiedQty()));
+            request.setLines(lines);
+            issued = materialIssueService.issueBackflush(request);
+        } catch (Exception e) {
+            log.warn("倒冲建单失败 reportId={}", reportId, e);
+            return fail(existing, order, task, report, "BACKFLUSH_FAILED",
+                    "倒冲失败：" + e.getMessage());
+        }
+
+        BackflushRecord record = saveRecord(existing, order, task, report, issued.getHeader().getId(),
+                shortages.isEmpty() ? DONE : PARTIAL, shortageMsg);
+        if (!shortages.isEmpty()) {
+            openEvent(order.getId(), task.getId(), "BACKFLUSH_SHORTAGE",
+                    "倒冲缺料：" + shortageMsg + "，工单 " + order.getDocNo());
+        }
+        return record;
+    }
+
+    @Override
+    public List<BackflushRecord> listByWorkOrder(Long workOrderId) {
+        List<BackflushRecord> records = list(Wrappers.<BackflushRecord>lambdaQuery()
+                .eq(BackflushRecord::getWorkOrderId, workOrderId)
+                .orderByDesc(BackflushRecord::getId));
+        // 回填生成的领料单号，页面不用再点一次
+        Set<Long> issueIds = records.stream().map(BackflushRecord::getIssueId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        if (!issueIds.isEmpty()) {
+            Map<Long, String> docNos = issueMapper.selectBatchIds(issueIds).stream()
+                    .collect(Collectors.toMap(MaterialIssue::getId, MaterialIssue::getDocNo));
+            records.forEach(r -> r.setIssueDocNo(docNos.get(r.getIssueId())));
+        }
+        return records;
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    private BackflushRecord findByReport(Long reportId) {
+        if (reportId == null) {
+            return null;
+        }
+        return getOne(Wrappers.<BackflushRecord>lambdaQuery()
+                .eq(BackflushRecord::getReportId, reportId), false);
+    }
+
+    /**
+     * 已倒冲量：按物料汇总本工单所有「BACKFLUSH 且已发料」的领料行。
+     * 红冲后的单据状态为 REVERSED，天然不计入，退回的量可以再被下一轮倒冲。
+     */
+    private Map<Long, BigDecimal> issuedBackflushQty(Long workOrderId) {
+        List<MaterialIssue> docs = issueMapper.selectList(Wrappers.<MaterialIssue>lambdaQuery()
+                .eq(MaterialIssue::getWorkOrderId, workOrderId)
+                .eq(MaterialIssue::getIssueType, BACKFLUSH)
+                .eq(MaterialIssue::getStatus, ISSUED));
+        if (docs.isEmpty()) {
+            return Map.of();
+        }
+        Set<Long> ids = docs.stream().map(MaterialIssue::getId).collect(Collectors.toSet());
+        List<MaterialIssueLine> lines = issueLineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
+                .in(MaterialIssueLine::getIssueId, ids));
+        Map<Long, BigDecimal> sums = new HashMap<>();
+        for (MaterialIssueLine line : lines) {
+            sums.merge(line.getMaterialId(), line.getIssueQty(), BigDecimal::add);
+        }
+        // toMap 的 value 不能为 null；这里全部是已发料行，getIssueQty 必有值
+        return new LinkedHashMap<>(sums);
+    }
+
+    private Bom resolveBom(WorkOrder order) {
+        if (order.getBomId() != null) {
+            return bomService.getById(order.getBomId());
+        }
+        return order.getProductMaterialId() == null
+                ? null : bomService.findActiveByProduct(order.getProductMaterialId());
+    }
+
+    private BackflushRecord saveRecord(BackflushRecord existing, WorkOrder order, OperationTask task,
+                                       WorkReport report, Long issueId, String status, String message) {
+        BackflushRecord record = existing == null ? new BackflushRecord() : existing;
+        if (record.getDocNo() == null) {
+            record.setDocNo(nextDocNo());
+        }
+        record.setWorkOrderId(order.getId());
+        record.setWorkOrderDocNo(order.getDocNo());
+        record.setTaskId(task.getId());
+        record.setReportId(report.getId());
+        record.setIssueId(issueId);
+        record.setStatus(status);
+        record.setMessage(StringUtils.hasText(message) ? truncate(message) : null);
+        if (existing == null) {
+            save(record);
+        } else {
+            updateById(record);
+        }
+        return record;
+    }
+
+    /** 失败也要留痕：流水 FAILED + 异常事件，报工本身不受影响 */
+    private BackflushRecord fail(BackflushRecord existing, WorkOrder order, OperationTask task,
+                                 WorkReport report, String type, String message) {
+        BackflushRecord record = saveRecord(existing, order, task, report, null, FAILED, message);
+        openEvent(order.getId(), task.getId(), type, message + "，工单 " + order.getDocNo());
+        return record;
+    }
+
+    private void openEvent(Long workOrderId, Long taskId, String type, String description) {
+        ExceptionEvent event = new ExceptionEvent();
+        event.setWorkOrderId(workOrderId);
+        event.setOperationTaskId(taskId);
+        event.setType(type);
+        event.setDescription(truncate(description));
+        exceptionEventService.open(event);
+    }
+
+    private String label(BomLineView line) {
+        return StringUtils.hasText(line.getMaterialCode())
+                ? line.getMaterialCode() : String.valueOf(line.getComponentMaterialId());
+    }
+
+    private String plain(BigDecimal value) {
+        return value.stripTrailingZeros().toPlainString();
+    }
+
+    private String truncate(String value) {
+        return value != null && value.length() > 480 ? value.substring(0, 480) : value;
+    }
+
+    /** 单号：BF + yyyyMMdd + 4 位当日序号 */
+    private String nextDocNo() {
+        String head = "BF" + LocalDate.now().format(DATE);
+        long count = count(Wrappers.<BackflushRecord>lambdaQuery()
+                .likeRight(BackflushRecord::getDocNo, head));
+        return head + String.format("%04d", count + 1);
+    }
+}

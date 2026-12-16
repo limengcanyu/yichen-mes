@@ -15,6 +15,10 @@ export const workOrderApi = {
     request.post(`${base}/orders/${id}/release`, null, { params: { force } }),
   /** 齐套检查：按 BOM 需求对比 ERP 领料仓结存 */
   shortageCheck: (id: number | string) => request.get(`${base}/orders/${id}/shortage-check`),
+  /** 工单倒冲流水（末工序报工后自动扣料的结果） */
+  backflush: (id: number | string) => request.get(`${base}/orders/${id}/backflush`),
+  /** 手工补倒冲：只对 FAILED 的报工重试，幂等 */
+  retryBackflush: (reportId: number | string) => request.post(`${base}/reports/${reportId}/backflush`),
   hold: (id: number, exceptionId: number) =>
     request.post(`${base}/orders/${id}/hold`, null, { params: { exceptionId } }),
   resume: (id: number, exceptionId: number) =>

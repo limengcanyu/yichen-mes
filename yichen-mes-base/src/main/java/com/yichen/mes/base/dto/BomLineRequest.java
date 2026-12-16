@@ -16,5 +16,8 @@ public class BomLineRequest {
 
     private Boolean isKey;
 
+    /** 是否倒冲（可空，按 false 处理） */
+    private Boolean backflush;
+
     private String remark;
 }

@@ -12,14 +12,18 @@ import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.entity.WorkReport;
 import com.yichen.mes.execution.mapper.OperationTaskMapper;
 import com.yichen.mes.execution.mapper.WorkReportMapper;
+import com.yichen.mes.execution.service.BackflushService;
 import com.yichen.mes.execution.service.OperationInspectionGuard;
 import com.yichen.mes.execution.service.OperationTaskService;
 import com.yichen.mes.execution.service.WorkOrderService;
 import com.yichen.mes.execution.statemachine.States;
 import com.yichen.mes.framework.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -32,6 +36,7 @@ import java.util.List;
  * 数量不变量（docs/domain-model.md）：累计合格数 + 报废数 ≤ 计划数量；
  * 顺序不变量：前序工序未完成不可派工；已确认报工只可冲销。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class OperationTaskServiceImpl extends ServiceImpl<OperationTaskMapper, OperationTask>
@@ -40,6 +45,7 @@ public class OperationTaskServiceImpl extends ServiceImpl<OperationTaskMapper, O
     private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
 
     private final WorkReportMapper reportMapper;
+    private final BackflushService backflushService;
     private final OperationMapper operationMapper;
     private final WorkOrderService workOrderService;
     private final OperationInspectionGuard inspectionGuard;
@@ -159,6 +165,11 @@ public class OperationTaskServiceImpl extends ServiceImpl<OperationTaskMapper, O
             order.setActualStartTime(LocalDateTime.now());
         }
         workOrderService.updateById(order);
+
+        // 末工序有产出 → 提交后倒冲（独立事务，失败只落流水与异常，不影响本次报工）
+        if (task.getSeq() == maxSeq && qualified.compareTo(BigDecimal.ZERO) > 0) {
+            triggerBackflush(report.getId());
+        }
         return report;
     }
 
@@ -195,6 +206,31 @@ public class OperationTaskServiceImpl extends ServiceImpl<OperationTaskMapper, O
         return reportMapper.selectList(Wrappers.<WorkReport>lambdaQuery()
                 .eq(WorkReport::getOperationTaskId, taskId)
                 .orderByDesc(WorkReport::getReportedAt));
+    }
+
+    /**
+     * 报工提交后触发倒冲：afterCommit 保证事务已落地（倒冲的独立事务能看到本次报工与工单累计），
+     * 且倒冲异常不会反向污染报工事务。
+     */
+    private void triggerBackflush(Long reportId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            safeBackflush(reportId);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                safeBackflush(reportId);
+            }
+        });
+    }
+
+    private void safeBackflush(Long reportId) {
+        try {
+            backflushService.run(reportId);
+        } catch (Exception e) {
+            log.error("倒冲执行失败，报工 {}，已不影响报工结果", reportId, e);
+        }
     }
 
     private OperationTask mustGet(Long id) {

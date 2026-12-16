@@ -122,6 +122,8 @@ mvn test    # H2 内存库，无需 Docker
 22. **ERP 签名校验依赖 Redis（nonce）**：Redis 容器停机时所有开放接口 503「签名校验服务暂不可用」；且 ERP 进程若在 Redis 恢复前启动过，Lettuce 不会自愈，必须重启 ERP 进程。联调顺序：先起 `yc-redis`/`yichen-postgres`，再起 ERP，最后起 MES
 23. **`pageNum` 这类 ref 不能直接塞进请求参数**：`api.list({ pageNum, pageSize })` 会把 ref 对象序列化成 `pageNum=[objectObject]`，后端 `Integer` 解析失败统一转 `10005 系统错误`，页面看起来"列表空 + 报系统错误"。写 `pageNum.value`。本仓一次扫出 5 处（工单、`CrudList`（厂区/工艺路线共用）、批次追溯、检验、角色），新增列表页时先搜 `pageNum,`
 24. **`sys_role` 表漏 `doc_no` 是历史坑（V17 补）**：角色实体继承 `BaseEntity`，但 V1 建表时没建 `doc_no`，角色页一直 500 直到补齐。**新建继承 `BaseEntity` 的实体前，先 `information_schema.columns` 对一遍基类列**（id/tenant_id/doc_no/status/version/审计/deleted/remark）
+25. **倒冲挂在报工事务的 `afterCommit` 上，测试方法不能加 `@Transactional`**：加了就永不提交，倒冲一条都不会跑，断言会看到「报工成功但没扣料」。清表仍用 `JdbcTemplate` 物理 DELETE，靠测试方法自身无事务保证提交
+26. **ACTIVE BOM 只读，改倒冲开关必须走「复制新版本 → 改 → 归档旧版 → 发布」**：直接 PUT 生效 BOM 会被 30031 拒；发布新版本前也得先归档同产品旧 ACTIVE（否则 30029）。真机演倒冲时别指望改一下老 BOM 就生效
 
 ## 7. 当前进度（2026-12-15，M7-B 完成）
 
@@ -141,9 +143,10 @@ mvn test    # H2 内存库，无需 Docker
 - **M8-B1 制造 BOM 主数据（V16）**：`/base/bom`「制造 BOM」——头行同表单编辑、DRAFT→ACTIVE→ARCHIVED 版本状态机、复制新版本（末位 +1）、发布校验（组件非自身/不重复/用量>0/损耗率 0≤x<1）、**环检测按通用递归写**（一期单层，为多级留口）、同产品 ACTIVE 唯一（库层部分唯一索引 + 30029）、Active 只读只能归档（30031）、成环 30030
 - **M8-B2 工单 ↔ BOM 联动 + 领料建议**：工单创建自动带出 ACTIVE BOM 的 `bom_id`（空则按产品回退，前端不改）；`GET /api/v1/execution/orders/{id}/material-suggest` 按 BOM 算建议行（`qtyPer×planQty÷baseQty×(1+lossRate)`，4 位），ERP 结存走 `execution.stock.MaterialStockPort` ← openapi 适配器（失败一律 null＝库存未知，不阻断）；领料抽屉「按 BOM 生成明细」由人确认，附带结存/缺口列；BOM 归档后不给行
 - **M8-B3 物料齐套校验（V17）**：`GET /api/v1/execution/orders/{id}/shortage-check` 按 BOM 算需求（复用 `MaterialSuggestService`，与领料建议同源）、结存走 `MaterialStockPort`，返回 `ready/unknownCount/message/lines`；`ready=true` 当且仅当无 `shortage>0` 行，**结存未知（null）不算缺料**只计 `unknownCount`，无 BOM 直接 ready 不拦；下达改为 `release(id, force)`：非齐套抛 `30032 MATERIAL_SHORTAGE`（消息列前 3 条缺料），`force=true` 则生成 `MATERIAL_SHORTAGE/OPEN` 异常事件留痕后放行；工单页 `SCHEDULED` 行「齐套 / 下达」弹窗展示结论 + 明细，缺料只给「强制下达」二次确认
+- **M8-C BOM 倒冲领料（V18）**：BOM 行 `backflush` 开关（默认关）+ 末工序报工按产出自动扣料——报工事务 `afterCommit` 触发，独立事务建 `MB` 领料单并立即发料（复用 M7-B 扣批次/谱系/Outbox），失败只落 `wo_backflush`（DONE/PARTIAL/FAILED）与 `BACKFLUSH_SHORTAGE`/`BACKFLUSH_FAILED` 异常，**绝不阻塞报工**；批次 FEFO 自动选批、不足部分扣；累计按「BACKFLUSH 且 ISSUED 的领料行」封顶防超领；用量公式统一收敛到 `base.support.BomQty`（领料建议/齐套/倒冲同一份）；前端 BOM 页倒冲开关+标签、工单抽屉倒冲记录（FAILED 可补倒冲）、领料页来源列与筛选
 - **前端 15 个页面**：登录、主框架、工作台、角色、事件投递、厂区、工艺路线、制造 BOM、工单、领料发料、批次追溯、检验、PDA、看板、分析
 
-**测试**：92 个 `@Test`，17 个测试类——报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、领料建议 4、齐套校验 4、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
+**测试**：97 个 `@Test`，18 个测试类——报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 8（含红冲投递 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、齐套校验 4、质量流程 4、Demo 4、签名 3、工单流程 3、追溯流程 3、M1 集成 2、冒烟 2。
 
 **前端质量**：15 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
@@ -155,16 +158,18 @@ mvn test    # H2 内存库，无需 Docker
 
 **真机验收（M8-B3 齐套校验）**：V17 迁移成功（`sys_role` 补 `doc_no`）；探针工单（计划 50）`shortage-check` 返回 `ready=false`、`MAT-001` 需求 105 / 结存 100 / 缺口 5、`unknownCount=1`；直接下达返回 `30032 物料不齐套：MAT-001 缺 5` 且状态仍 `SCHEDULED` 无任务；`force=true` 下达成功、生成 1 个任务并落 `wo_exception_event`（`MATERIAL_SHORTAGE / OPEN / 强制下达（缺料）：MAT-001 缺 5`）；计划 20 的工单 `ready=true` 正常下达。浏览器 14 条断言全绿（缺料标记、明细缺口、库存未知提示、仅强制下达、二次确认含异常提示、强制下达后已下达、齐套正常下达、0 pageerror），脚本 `/tmp/pw/browser-m16.cjs`；6 路由冒烟 `/tmp/pw/smoke-pages.cjs` 全 PASS。回归中顺带修掉 5 个页面「ref 直接塞进请求参数」导致列表 500（踩坑 23）。
 
+**真机验收（M8-C 倒冲）**：V18 迁移成功。**ACTIVE BOM 只读**，实际做法是复制 `BOM-MES-E2E 1.0 → 1.1 DRAFT`、把 `MAT-001` 行开倒冲、归档 1.0 后发布 1.1。造 `MAT-001` 批次 100，新工单（计划 10）下达→派工→开工→**末工序报工 10**：`BF202612160001 DONE` 生成 `MB202612160001`（`BACKFLUSH`/`ISSUED`，行 21.0000 全走一个批次），MES 批次 100→79、`MATERIAL_ISSUED` SENT、ERP `inv_stock` 100→79 且 `inv_transaction.biz_no=MB202612160001`（`MES_ISSUE -21`）。缺料路径：计划 40（需求 84 > 结存 79）被齐套闸门拦 `30032`，`force=true` 下达后报工 → `BF...0002 PARTIAL`、`MB...0002` 扣 79、批次归零、`BACKFLUSH_SHORTAGE`（`MAT-001 需 84 实扣 79（差 5）`）、报工仍成功；重复补倒冲返回 PARTIAL 不追加（符合设计）。浏览器 11 条断言全绿（BOM 详情倒冲标签、工单抽屉倒冲记录+MB 单号、领料页来源筛选与标签、0 pageerror），脚本 `/tmp/pw/browser-m17.cjs`。
+
 **真机验收（M7-D 红冲）**：ERP 18080 + MES 18081 实跑，发料 5 → ERP 库存 70→65、批次 20→15、`MATERIAL_ISSUED` SENT；红冲 → 单据 REVERSED、批次回 20、`RETURN` 谱系边、`MATERIAL_RETURNED` SENT（`MI20261215-004`）、ERP 65→70 且 `cost_price` 仍 10（未传 price 未稀释成本）；重复红冲 30025。浏览器 13 条断言全绿（脚本 `/tmp/pw/browser-m12.cjs`）。
 
 **空壳模块**：`yichen-mes-collector`（二期设备采集）。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
 
 **下一步（按顺序）：**
-1. **M8-C BOM 倒冲领料**（另起设计：完工按实际产出自动扣料 + 差异回补，需先定 ERP 侧倒冲流水语义；齐套校验已就位，是其前置）
-2. 部分退料（按行退）：需新单据类型，等"批领批退"有真实需求再做
+1. 部分退料（按行退）：需新单据类型，等"批领批退"有真实需求再做
+2. 倒冲差异回补（实际耗用 vs 标准用量调整，需与盘点/成本口径一起做）
 3. 设备采集网关（collector）与工位数据自动上报
 
-**验收标准**：`mvn test` 通过（92 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（97 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

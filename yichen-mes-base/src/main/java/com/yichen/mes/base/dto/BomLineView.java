@@ -26,6 +26,8 @@ public class BomLineView {
 
     private Boolean isKey;
 
+    private Boolean backflush;
+
     private String status;
 
     private String remark;

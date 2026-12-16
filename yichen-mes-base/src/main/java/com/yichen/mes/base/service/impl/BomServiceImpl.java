@@ -135,6 +135,7 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
             v.setQtyPer(line.getQtyPer());
             v.setLossRate(line.getLossRate());
             v.setIsKey(line.getIsKey());
+            v.setBackflush(Boolean.TRUE.equals(line.getBackflush()));
             v.setStatus(line.getStatus());
             v.setUnit(line.getUnit());
             v.setRemark(line.getRemark());
@@ -286,6 +287,7 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
             line.setQtyPer(src.getQtyPer());
             line.setLossRate(src.getLossRate());
             line.setIsKey(src.getIsKey());
+            line.setBackflush(Boolean.TRUE.equals(src.getBackflush()));
             line.setUnit(src.getUnit());
             line.setStatus(DRAFT);
             line.setRemark(src.getRemark());
@@ -392,6 +394,7 @@ public class BomServiceImpl extends ServiceImpl<BomMapper, Bom> implements BomSe
             line.setQtyPer(item.getQtyPer());
             line.setLossRate(lossRate);
             line.setIsKey(Boolean.TRUE.equals(item.getIsKey()));
+            line.setBackflush(Boolean.TRUE.equals(item.getBackflush()));
             line.setUnit(material.getUnit());
             line.setStatus(status);
             line.setRemark(item.getRemark());

@@ -53,6 +53,7 @@ public enum ErrorCode {
     BOM_CYCLE(30030, "BOM 结构成环"),
     BOM_STATUS_ERROR(30031, "BOM 状态不允许该操作"),
     MATERIAL_SHORTAGE(30032, "物料不齐套，缺料时不能下达"),
+    BACKFLUSH_FAILED(30033, "倒冲失败，请检查 BOM 与批次库存"),
 
     ERP_UNAVAILABLE(40001, "ERP 不可用"),
     ERP_AUTH_FAILED(40002, "ERP 认证失败"),

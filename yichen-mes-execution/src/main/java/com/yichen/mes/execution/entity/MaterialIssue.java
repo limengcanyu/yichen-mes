@@ -31,6 +31,12 @@ public class MaterialIssue extends BaseEntity {
     /** 红冲时间（ISSUED → REVERSED 时写入） */
     private LocalDateTime reverseTime;
 
+    /** MANUAL 手工开单 / BACKFLUSH 倒冲自动生成 */
+    private String issueType;
+
+    /** 倒冲来源工序任务（手工单为空） */
+    private Long sourceTaskId;
+
     /** 红冲操作人 */
     private Long reversedBy;
 }

@@ -248,6 +248,7 @@ CREATE TABLE IF NOT EXISTS wo_material_issue (
     id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
     work_order_id BIGINT NOT NULL, work_order_doc_no VARCHAR(32), issue_time TIMESTAMP, issued_by BIGINT,
     reverse_time TIMESTAMP, reversed_by BIGINT,
+    issue_type VARCHAR(16) DEFAULT 'MANUAL', source_task_id BIGINT,
     created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
     status VARCHAR(16) DEFAULT 'DRAFT'
@@ -291,6 +292,7 @@ CREATE TABLE IF NOT EXISTS base_bom_line (
     id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
     bom_id BIGINT NOT NULL, line_no INT NOT NULL, component_material_id BIGINT NOT NULL,
     qty_per DECIMAL(18,4) NOT NULL, loss_rate DECIMAL(6,4) DEFAULT 0, is_key BOOLEAN DEFAULT FALSE,
+    backflush BOOLEAN DEFAULT FALSE,
     unit VARCHAR(32), status VARCHAR(16) DEFAULT 'DRAFT',
     created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -298,3 +300,11 @@ CREATE TABLE IF NOT EXISTS base_bom_line (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_base_bom_line_comp_test ON base_bom_line (bom_id, component_material_id, deleted);
 ALTER TABLE wo_order ADD COLUMN IF NOT EXISTS bom_id BIGINT;
+
+CREATE TABLE IF NOT EXISTS wo_backflush (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    work_order_id BIGINT NOT NULL, work_order_doc_no VARCHAR(32), task_id BIGINT NOT NULL, report_id BIGINT NOT NULL,
+    issue_id BIGINT, status VARCHAR(16) NOT NULL, message VARCHAR(500),
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);

@@ -57,6 +57,8 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
     private static final String TOPIC_MATERIAL_ISSUED = "MATERIAL_ISSUED";
     private static final String TOPIC_MATERIAL_RETURNED = "MATERIAL_RETURNED";
     private static final String REVERSED = "REVERSED";
+    private static final String MANUAL = "MANUAL";
+    private static final String BACKFLUSH = "BACKFLUSH";
 
     private final MaterialIssueLineMapper lineMapper;
     private final WorkOrderMapper workOrderMapper;
@@ -70,8 +72,11 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         WorkOrder order = mustWorkOrder(request.getWorkOrderId());
         List<MaterialIssueLineRequest> lines = validateLines(request.getLines());
 
+        String issueType = StringUtils.hasText(request.getIssueType()) ? request.getIssueType() : MANUAL;
         MaterialIssue header = new MaterialIssue();
-        header.setDocNo(nextDocNo());
+        header.setIssueType(issueType);
+        header.setSourceTaskId(request.getSourceTaskId());
+        header.setDocNo(nextDocNo(issueType));
         header.setWorkOrderId(order.getId());
         header.setWorkOrderDocNo(order.getDocNo());
         header.setStatus(DRAFT);
@@ -107,9 +112,11 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
     }
 
     @Override
-    public IPage<MaterialIssue> page(long pageNum, long pageSize, String status, String keyword) {
+    public IPage<MaterialIssue> page(long pageNum, long pageSize, String status, String keyword,
+                                     String issueType) {
         return page(new Page<>(pageNum, pageSize), Wrappers.<MaterialIssue>lambdaQuery()
                 .eq(StringUtils.hasText(status), MaterialIssue::getStatus, status)
+                .eq(StringUtils.hasText(issueType), MaterialIssue::getIssueType, issueType)
                 .and(StringUtils.hasText(keyword), w -> w
                         .like(MaterialIssue::getDocNo, keyword)
                         .or().like(MaterialIssue::getWorkOrderDocNo, keyword))
@@ -190,6 +197,16 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         updateById(header);
 
         writeOutbox(header, lines, TOPIC_MATERIAL_RETURNED);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public MaterialIssueDetail issueBackflush(MaterialIssueCreateRequest request) {
+        // 类内自调用：create/issue 上的 @Transactional 不生效，但外层事务已开启，语义等价于同一事务
+        request.setIssueType(BACKFLUSH);
+        MaterialIssueDetail created = create(request);
+        issue(created.getHeader().getId());
+        return detail(created.getHeader().getId());
     }
 
     // ---------------------------------------------------------------- 内部
@@ -349,9 +366,9 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         }
     }
 
-    /** 单号：MR + yyyyMMdd + 4 位当日序号（并发重号由 (tenant_id, doc_no) 唯一索引兜底） */
-    private String nextDocNo() {
-        String head = "MR" + LocalDate.now().format(DATE);
+    /** 单号：MR（手工）/ MB（倒冲）+ yyyyMMdd + 4 位当日序号（并发重号由 (tenant_id, doc_no) 唯一索引兜底） */
+    private String nextDocNo(String issueType) {
+        String head = (BACKFLUSH.equals(issueType) ? "MB" : "MR") + LocalDate.now().format(DATE);
         long count = count(Wrappers.<MaterialIssue>lambdaQuery()
                 .likeRight(MaterialIssue::getDocNo, head));
         return head + String.format("%04d", count + 1);

@@ -16,7 +16,7 @@ public interface MaterialIssueService extends IService<MaterialIssue> {
 
     MaterialIssueDetail detail(Long id);
 
-    IPage<MaterialIssue> page(long pageNum, long pageSize, String status, String keyword);
+    IPage<MaterialIssue> page(long pageNum, long pageSize, String status, String keyword, String issueType);
 
     /** 发料确认：扣减批次、写谱系边、写 ERP 出库事件（同一事务） */
     void issue(Long id);
@@ -25,4 +25,10 @@ public interface MaterialIssueService extends IService<MaterialIssue> {
 
     /** 红冲（退料）：ISSUED → REVERSED，回补批次、写 RETURN 谱系、推 ERP 反向入库 */
     void reverse(Long id);
+
+    /**
+     * 倒冲：建单 + 立即发料，同一事务（失败整单回滚，不留 DRAFT 垃圾）。
+     * 来源固定 BACKFLUSH，单号走 MB 前缀；调用方负责算量与选批。
+     */
+    MaterialIssueDetail issueBackflush(MaterialIssueCreateRequest request);
 }

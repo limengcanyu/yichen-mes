@@ -4,6 +4,7 @@ import com.yichen.mes.base.dto.BomDetail;
 import com.yichen.mes.base.dto.BomLineView;
 import com.yichen.mes.base.entity.Bom;
 import com.yichen.mes.base.service.BomService;
+import com.yichen.mes.base.support.BomQty;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.dto.MaterialSuggest;
@@ -97,10 +98,7 @@ public class MaterialSuggestServiceImpl implements MaterialSuggestService {
 
     private BigDecimal suggestQty(BigDecimal qtyPer, BigDecimal lossRate, BigDecimal planQty,
                                   BigDecimal baseQty) {
-        BigDecimal rate = BigDecimal.ONE.add(lossRate == null ? BigDecimal.ZERO : lossRate);
-        BigDecimal base = (baseQty == null || baseQty.compareTo(BigDecimal.ZERO) == 0)
-                ? BigDecimal.ONE : baseQty;
-        return qtyPer.multiply(planQty).divide(base, SCALE, RoundingMode.HALF_UP)
-                .multiply(rate).setScale(SCALE, RoundingMode.HALF_UP);
+        // 口径唯一实现在 base.support.BomQty，倒冲与齐套校验共用，防止三处各乘一遍
+        return BomQty.demand(qtyPer, lossRate, planQty, baseQty);
     }
 }

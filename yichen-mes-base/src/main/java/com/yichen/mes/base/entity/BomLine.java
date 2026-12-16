@@ -32,6 +32,9 @@ public class BomLine extends BaseEntity {
     /** 关键件：发料必须扫批次（一期只做标记与页面提示） */
     private Boolean isKey;
 
+    /** 是否倒冲：末工序报工后按产出自动扣料（默认 false，显式开启才动库存） */
+    private Boolean backflush;
+
     /** 冗余单位，来自物料缓存 */
     private String unit;
 }

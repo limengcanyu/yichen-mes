@@ -5,6 +5,10 @@
       <el-select v-model="statusFilter" placeholder="状态筛选" clearable style="width: 150px; margin-left: 12px" @change="load(1)">
         <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
       </el-select>
+      <el-select v-model="typeFilter" placeholder="来源筛选" clearable style="width: 150px; margin-left: 12px" @change="load(1)">
+        <el-option label="手工开单" value="MANUAL" />
+        <el-option label="倒冲生成" value="BACKFLUSH" />
+      </el-select>
       <el-input v-model="keyword" placeholder="单号 / 工单号" clearable style="width: 200px; margin-left: 12px"
         @keyup.enter="load(1)" @clear="load(1)" />
       <el-button style="margin-left: 8px" @click="load(1)">查询</el-button>
@@ -14,6 +18,12 @@
     <el-table :data="records" v-loading="loading" border>
       <el-table-column prop="docNo" label="领料单号" min-width="170" />
       <el-table-column prop="workOrderDocNo" label="工单号" min-width="170" />
+      <el-table-column label="来源" width="100">
+        <template #default="{ row }">
+          <el-tag v-if="row.issueType === 'BACKFLUSH'" type="warning" size="small">倒冲</el-tag>
+          <span v-else>手工</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="status" label="状态" width="110">
         <template #default="{ row }">
           <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
@@ -156,6 +166,7 @@ const pageNum = ref(1)
 const pageSize = ref(20)
 const loading = ref(false)
 const statusFilter = ref('')
+const typeFilter = ref('')
 const keyword = ref('')
 const actingId = ref<string | null>(null)
 
@@ -180,6 +191,7 @@ async function load(page = pageNum.value) {
     const data: any = await materialIssueApi.list({
       pageNum: page, pageSize: pageSize.value,
       status: statusFilter.value || undefined,
+      issueType: typeFilter.value || undefined,
       keyword: keyword.value || undefined
     })
     records.value = data.records

@@ -96,6 +96,33 @@
           </template>
         </el-table-column>
       </el-table>
+      <div class="backflush-box">
+        <el-divider content-position="left">倒冲记录（末工序报工后按 BOM 自动扣料）</el-divider>
+        <el-table :data="backflushRecords" border size="small" v-loading="backflushLoading">
+          <el-table-column prop="docNo" label="倒冲流水" min-width="150" />
+          <el-table-column prop="issueDocNo" label="生成领料单" min-width="160">
+            <template #default="{ row }">{{ row.issueDocNo || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="status" label="结果" width="100">
+            <template #default="{ row }">
+              <el-tag :type="row.status === 'DONE' ? 'success' : row.status === 'PARTIAL' ? 'warning' : 'danger'" size="small">
+                {{ row.status === 'DONE' ? '已扣料' : row.status === 'PARTIAL' ? '部分扣料' : '失败' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="message" label="说明" min-width="260" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.message || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="110">
+            <template #default="{ row }">
+              <el-button v-if="row.status === 'FAILED'" link type="primary"
+                :loading="backflushRetrying === row.id" @click="retryBackflush(row)">补倒冲</el-button>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+
       <div class="exception-box">
         <el-divider content-position="left">异常事件</el-divider>
         <el-form :inline="true" :model="exceptionForm">
@@ -215,6 +242,9 @@ const taskDrawer = ref(false)
 const taskLoading = ref(false)
 const currentOrder = ref<Row | null>(null)
 const tasks = ref<any[]>([])
+const backflushRecords = ref<any[]>([])
+const backflushLoading = ref(false)
+const backflushRetrying = ref<string | null>(null)
 const operations = ref<any[]>([])
 const exceptionForm = reactive({ type: 'EQUIPMENT_DOWN', description: '' })
 const resolution = ref('')
@@ -328,6 +358,29 @@ async function openTasks(row: Row) {
   currentOrder.value = row
   taskDrawer.value = true
   await loadTasks()
+  await loadBackflush()
+}
+
+async function loadBackflush() {
+  if (!currentOrder.value) return
+  backflushLoading.value = true
+  try {
+    backflushRecords.value = await workOrderApi.backflush(currentOrder.value.id) as unknown as any[]
+  } catch { /* 请求拦截器已统一提示 */
+  } finally { backflushLoading.value = false }
+}
+
+async function retryBackflush(record: any) {
+  try {
+    await ElMessageBox.confirm(`补倒冲：重试报工流水 ${record.docNo} 的倒冲？`, '补倒冲', { type: 'warning' })
+    backflushRetrying.value = record.id
+    const res: any = await workOrderApi.retryBackflush(record.reportId)
+    if (res && res.status === 'DONE') ElMessage.success('补倒冲成功')
+    else if (res && res.status === 'PARTIAL') ElMessage.warning('仍缺料，已部分扣料，请补料后再试')
+    else ElMessage.error(res?.message || '补倒冲仍失败')
+    await loadBackflush()
+  } catch { /* 取消或业务错误已提示 */
+  } finally { backflushRetrying.value = null }
 }
 
 async function loadTasks() {

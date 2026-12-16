@@ -171,6 +171,11 @@
               <el-switch v-model="row.isKey" />
             </template>
           </el-table-column>
+          <el-table-column label="倒冲" width="90">
+            <template #default="{ row }">
+              <el-switch v-model="row.backflush" />
+            </template>
+          </el-table-column>
           <el-table-column label="操作" width="70">
             <template #default="{ $index }">
               <el-button link type="danger" @click="form.items.splice($index, 1)">删除</el-button>
@@ -179,6 +184,7 @@
         </el-table>
         <div class="hint">
           用量口径：每个基准产出的组件用量；发布后不可修改，需复制新版本。
+          倒冲开启后，末工序报工会按产出自动扣该组件，不需要人工领料。
         </div>
       </el-form>
       <template #footer>
@@ -214,6 +220,12 @@
           <el-table-column prop="lossRate" label="损耗率" width="90" />
           <el-table-column label="关键件" width="80">
             <template #default="{ row }">{{ row.isKey ? '是' : '否' }}</template>
+          </el-table-column>
+          <el-table-column label="倒冲" width="80">
+            <template #default="{ row }">
+              <el-tag v-if="row.backflush" type="warning" size="small">倒冲</el-tag>
+              <span v-else>-</span>
+            </template>
           </el-table-column>
         </el-table>
       </template>
@@ -321,7 +333,7 @@ function onComponentChange(row: any, val: any) {
 }
 
 function addLine() {
-  form.value.items.push({ componentMaterialId: null, qtyPer: 1, lossRate: 0, isKey: false, unit: '' })
+  form.value.items.push({ componentMaterialId: null, qtyPer: 1, lossRate: 0, isKey: false, backflush: false, unit: '' })
 }
 
 function openCreate() {
@@ -346,6 +358,7 @@ async function openEdit(row: any) {
       qtyPer: Number(l.qtyPer),
       lossRate: Number(l.lossRate ?? 0),
       isKey: !!l.isKey,
+      backflush: !!l.backflush,
       unit: l.unit
     }))
   }
@@ -387,7 +400,8 @@ async function save() {
       componentMaterialId: i.componentMaterialId,
       qtyPer: i.qtyPer,
       lossRate: i.lossRate,
-      isKey: i.isKey
+      isKey: i.isKey,
+      backflush: i.backflush
     }))
   }
   saving.value = true

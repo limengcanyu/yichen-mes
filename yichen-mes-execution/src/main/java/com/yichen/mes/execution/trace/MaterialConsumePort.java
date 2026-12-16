@@ -1,6 +1,7 @@
 package com.yichen.mes.execution.trace;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /**
  * 批次消耗端口：执行域只声明契约，实现放在追溯模块（trace 依赖 execution，反向不可依赖）。
@@ -28,4 +29,12 @@ public interface MaterialConsumePort {
      */
     String restoreForIssue(Long batchId, Long materialId, BigDecimal qty,
                            Long workOrderId, Long operationTaskId, String reason);
+
+    /**
+     * 倒冲选批（FEFO）：在可用批次里按「先到期先出，无到期日按先进先出」分配。
+     * 库存不足时按可用量部分分配，不抛异常——缺口由调用方记异常事件。
+     *
+     * @return 分配结果，可能为空列表（一件都没有）
+     */
+    List<BatchAllocation> allocate(Long materialId, BigDecimal qty);
 }

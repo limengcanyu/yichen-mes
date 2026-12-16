@@ -21,8 +21,9 @@ public class MaterialIssueController {
     public Result<IPage<MaterialIssue>> list(@RequestParam(defaultValue = "1") long pageNum,
                                              @RequestParam(defaultValue = "20") long pageSize,
                                              @RequestParam(required = false) String status,
-                                             @RequestParam(required = false) String keyword) {
-        return Result.ok(service.page(pageNum, pageSize, status, keyword));
+                                             @RequestParam(required = false) String keyword,
+                                             @RequestParam(required = false) String issueType) {
+        return Result.ok(service.page(pageNum, pageSize, status, keyword, issueType));
     }
 
     @GetMapping("/{id}")
@@ -32,6 +33,9 @@ public class MaterialIssueController {
 
     @PostMapping
     public Result<MaterialIssueDetail> create(@RequestBody MaterialIssueCreateRequest request) {
+        // 来源只能由服务端决定：页面开单一律手工，倒冲单由 BackflushService 内部指定
+        request.setIssueType("MANUAL");
+        request.setSourceTaskId(null);
         return Result.ok(service.create(request));
     }
 
