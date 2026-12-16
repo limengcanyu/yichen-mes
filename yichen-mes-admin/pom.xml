@@ -41,6 +41,10 @@
         </dependency>
         <dependency>
             <groupId>com.yichen</groupId>
+            <artifactId>yichen-mes-collector</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.yichen</groupId>
             <artifactId>yichen-mes-openapi</artifactId>
         </dependency>
         <dependency>

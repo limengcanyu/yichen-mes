@@ -26,3 +26,7 @@ yichen:
     admin:
       username: admin
       password: E2eTest@2026
+    # 采集兜底冲账在测试里关掉：它会后台捞「首信号超 60 秒」的桶，
+    # 与用例手动构造的超时场景抢同一批数据（把断言从 1 张报工单变成 2 张）
+    collector:
+      flush-interval-ms: 3600000

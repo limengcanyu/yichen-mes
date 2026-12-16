@@ -45,7 +45,7 @@ YICHEN_MES_ADMIN_PASSWORD='Your@Pass123' \
 ### 4. 跑测试（无需 Docker，H2 内存库）
 
 ```bash
-mvn test        # 116 个测试全绿
+mvn test        # 129 个测试全绿
 ```
 
 完整部署说明（环境变量、PDA、生产提示、FAQ）见 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
@@ -88,6 +88,7 @@ mvn test        # 116 个测试全绿
 - [x] **M8-D 倒冲差异补领**：缺料倒冲只扣到能扣的量，库存到位后按工单累计缺口补扣（`POST /execution/backflush/{id}/supplement`），生成新 `MB` 单、补齐置 `DONE`、累计不超 BOM 总需求
 - [x] **M7-D 补全 按行部分退料**：`RT` 退料单一次过账，累计退量封顶实发、回补原批次并写 RETURN 谱系，ERP 按 `MATERIAL_RETURNED` 入库；已有退料的领料单禁止整单红冲（30035）
 - [x] **M7-D 领料红冲**：`ISSUED → REVERSED`，同事务回补批次（写 RETURN 谱系边）+ `MATERIAL_RETURNED` 反向入库，幂等键 `MR:<单号>:<行号>:RET`
+- [x] **M9-A 工位数据采集网关**：`/api/v1/openapi/collector/signals` 设备 HMAC 签名推 `COUNT/SCRAP/STATE` 信号 → 原始流水幂等落库 → 按设备/工位匹配在制任务聚合成桶 → 达批量或超时**自动生报工单**（超产拒绝不死循环）；`STATE=DOWN` 自动开停机异常、恢复自动关；「设备接入」页管理密钥（明文只显示一次）与信号流水
 - [x] **M7-A ERP 完工回写**：HMAC 签名客户端 + Outbox 投递器（指数退避、不可恢复错误置 DEAD），
       工单完工自动入库 ERP（幂等键按工单号，重投不重复入库）；见 `docs/erp-integration.md` 第 8 章
 
@@ -104,7 +105,7 @@ yichen-mes/
 ├── yichen-mes-quality/            # 质量检验
 ├── yichen-mes-trace/              # 批次追溯
 ├── yichen-mes-report/             # 报表看板：车间看板、OEE、SPC
-├── yichen-mes-collector/          # 采集网关（二期）
+├── yichen-mes-collector/          # 工位数据采集网关：设备信号 → 自动报工
 ├── yichen-mes-openapi/            # ERP 集成（二期）
 ├── yichen-mes-admin/              # 启动模块
 ├── docker-compose.yml

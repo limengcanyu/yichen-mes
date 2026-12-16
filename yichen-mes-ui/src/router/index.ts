@@ -24,6 +24,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'base/factory', component: () => import('@/views/base/Factory.vue'), meta: { title: '厂区管理', permission: 'base:factory' } },
       { path: 'base/routing', component: () => import('@/views/base/Routing.vue'), meta: { title: '工艺路线', permission: 'base:routing' } },
       { path: 'base/bom', component: () => import('@/views/base/Bom.vue'), meta: { title: '制造 BOM', permission: 'base:bom' } },
+      { path: 'collector/devices', component: () => import('@/views/collector/DeviceList.vue'), meta: { title: '设备接入', permission: 'collector:device' } },
       { path: 'execution/wo', component: () => import('@/views/execution/WorkOrder.vue'), meta: { title: '工单管理', permission: 'exe:workorder' } },
       { path: 'execution/issues', component: () => import('@/views/execution/MaterialIssue.vue'), meta: { title: '领料发料', permission: 'exe:material:issue' } },
       { path: 'trace/batch', component: () => import('@/views/trace/BatchTrace.vue'), meta: { title: '批次追溯', permission: 'tra:batch' } },

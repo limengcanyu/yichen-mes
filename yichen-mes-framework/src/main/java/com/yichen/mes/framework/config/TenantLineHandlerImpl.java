@@ -16,7 +16,8 @@ public class TenantLineHandlerImpl implements TenantLineHandler {
             "sys_tenant",
             "sys_permission",
             "sys_user_role",
-            "sys_role_permission"
+            "sys_role_permission",
+            "md_collector_device"
     );
 
     @Override

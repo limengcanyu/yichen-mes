@@ -170,7 +170,7 @@ CREATE TABLE IF NOT EXISTS wo_work_report (
 );
 CREATE TABLE IF NOT EXISTS wo_exception_event (
     id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
-    work_order_id BIGINT NOT NULL, operation_task_id BIGINT, type VARCHAR(32) NOT NULL,
+    work_order_id BIGINT NOT NULL, operation_task_id BIGINT, equipment_id BIGINT, type VARCHAR(32) NOT NULL,
     description VARCHAR(1000), resolution VARCHAR(1000), closed_at TIMESTAMP,
     created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
@@ -326,3 +326,32 @@ CREATE TABLE IF NOT EXISTS wo_material_return_line (
     created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
 );
+
+-- V21 采集网关
+CREATE TABLE IF NOT EXISTS md_collector_device (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    status VARCHAR(16) DEFAULT 'ENABLED', app_key VARCHAR(64) NOT NULL, secret_enc VARCHAR(512) NOT NULL,
+    equipment_id BIGINT NOT NULL, station_id BIGINT, batch_size INT DEFAULT 10, flush_seconds INT DEFAULT 60,
+    last_signal_time TIMESTAMP,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_md_collector_device_app_key ON md_collector_device (app_key);
+CREATE TABLE IF NOT EXISTS dev_signal (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    status VARCHAR(16), device_id BIGINT NOT NULL, app_key VARCHAR(64), signal_id VARCHAR(64) NOT NULL,
+    signal_type VARCHAR(16) NOT NULL, qty DECIMAL(18,4), state VARCHAR(16), occurred_at TIMESTAMP, task_id BIGINT,
+    process_status VARCHAR(16) DEFAULT 'QUEUED', process_msg VARCHAR(500),
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_dev_signal ON dev_signal (tenant_id, device_id, signal_id);
+CREATE TABLE IF NOT EXISTS dev_counter (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    status VARCHAR(16), task_id BIGINT NOT NULL, device_id BIGINT,
+    pending_qualified DECIMAL(18,4) DEFAULT 0, pending_scrap DECIMAL(18,4) DEFAULT 0,
+    first_signal_time TIMESTAMP, last_flush_time TIMESTAMP, fail_count INT DEFAULT 0,
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_dev_counter_task ON dev_counter (tenant_id, task_id);

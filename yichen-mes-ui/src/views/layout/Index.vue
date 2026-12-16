@@ -16,6 +16,7 @@
           <el-menu-item v-if="hasPermission('base:factory')" index="/base/factory">厂区管理</el-menu-item>
           <el-menu-item v-if="hasPermission('base:routing')" index="/base/routing">工艺路线</el-menu-item>
           <el-menu-item v-if="hasPermission('base:bom')" index="/base/bom">制造 BOM</el-menu-item>
+          <el-menu-item v-if="hasPermission('collector:device')" index="/collector/devices">设备接入</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="hasPermission('exe:manage')" index="execution">
           <template #title><el-icon><Tickets /></el-icon><span>生产执行</span></template>

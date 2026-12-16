@@ -21,7 +21,10 @@ public class ExceptionEvent extends BaseEntity {
     /** 关联工序任务（可空：工单级异常） */
     private Long operationTaskId;
 
-    /** MATERIAL_SHORTAGE / EQUIPMENT_DOWN / QUALITY_ISSUE / OTHER */
+    /** 关联设备（停机事件由采集网关自动开/关时用它反查） */
+    private Long equipmentId;
+
+    /** MATERIAL_SHORTAGE / BACKFLUSH_SHORTAGE / BACKFLUSH_FAILED / DOWNTIME / QUALITY_ISSUE / OTHER */
     private String type;
 
     private String description;

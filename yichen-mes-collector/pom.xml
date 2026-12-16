@@ -9,11 +9,31 @@
         <version>0.1.0-SNAPSHOT</version>
     </parent>
     <artifactId>yichen-mes-collector</artifactId>
-    <name>yichen-mes-collector · 占位模块</name>
+    <name>yichen-mes-collector · 工位数据采集网关</name>
     <dependencies>
         <dependency>
             <groupId>com.yichen</groupId>
             <artifactId>yichen-mes-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.yichen</groupId>
+            <artifactId>yichen-mes-framework</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.yichen</groupId>
+            <artifactId>yichen-mes-base</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.yichen</groupId>
+            <artifactId>yichen-mes-execution</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
         </dependency>
         <dependency>
             <groupId>org.projectlombok</groupId>
