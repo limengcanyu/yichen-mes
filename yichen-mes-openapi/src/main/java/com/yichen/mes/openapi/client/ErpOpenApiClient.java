@@ -3,6 +3,7 @@ package com.yichen.mes.openapi.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
+import com.yichen.mes.openapi.dto.ErpInTransitDto;
 import com.yichen.mes.openapi.dto.ErpMaterialDto;
 import com.yichen.mes.openapi.dto.ErpPage;
 import com.yichen.mes.openapi.dto.ErpRequisitionProgress;
@@ -60,6 +61,9 @@ public class ErpOpenApiClient {
 
     /** 采购申请执行进度（ERP 读接口，scope purchase:read，M12-A） */
     static final String REQUISITIONS_STATUS_PATH = "/api/v1/open/v1/purchase/requisitions/status";
+
+    /** 采购在途（ERP 读接口，scope purchase:read，M12-B） */
+    static final String IN_TRANSIT_PATH = "/api/v1/open/v1/purchase/in-transit";
 
     private final ErpIntegrationProperties properties;
     private final ObjectMapper objectMapper;
@@ -129,6 +133,25 @@ public class ErpOpenApiClient {
                     .constructCollectionType(List.class, ErpRequisitionProgress.class));
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 采购进度响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /** 批量查物料采购在途（已审核未收货 PO + 未转单 PR）；只返回有在途的物料 */
+    public List<ErpInTransitDto> fetchInTransit(List<Long> materialIds) {
+        if (materialIds == null || materialIds.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("materialIds", materialIds.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",")));
+        JsonNode data = get(IN_TRANSIT_PATH, query);
+        if (data == null || data.isNull()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, ErpInTransitDto.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 采购在途响应解析失败：" + e.getMessage(), false);
         }
     }
 

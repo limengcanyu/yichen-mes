@@ -59,6 +59,8 @@ public class PurchaseRequisitionPushService {
         RequirementResult plan = requirementPlanService.plan(statuses, from, to, onlyShortage);
         List<RequirementLine> pushable = plan.getLines().stream()
                 .filter(line -> !Boolean.TRUE.equals(line.getUnknown()))
+                // 在途查不到时宁可少推：推出去就是重复采购
+                .filter(line -> !Boolean.TRUE.equals(line.getInTransitUnknown()))
                 .filter(line -> line.getNetQty() != null && line.getNetQty().compareTo(BigDecimal.ZERO) > 0)
                 .toList();
         if (pushable.isEmpty()) {

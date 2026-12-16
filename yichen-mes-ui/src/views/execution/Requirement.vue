@@ -29,6 +29,11 @@
       </div>
     </el-alert>
 
+    <el-alert v-if="result.inTransitUnknownCount" type="error" :closable="false" show-icon class="skip-alert"
+      :title="`${result.inTransitUnknownCount} 行在途未能查询，建议采购量不可用`">
+      <div class="skip-line">ERP 在途查询失败（不可用或缺采购读权限），为避免重复采购，这些行不会进入「生成请购单」。</div>
+    </el-alert>
+
     <el-table :data="result.lines" v-loading="loading" border size="small" empty-text="没有净需求行">
       <el-table-column prop="materialCode" label="物料编码" min-width="130" />
       <el-table-column prop="materialName" label="物料名称" min-width="150" show-overflow-tooltip />
@@ -45,10 +50,18 @@
           <el-tag v-else type="info" size="small">库存未知</el-tag>
         </template>
       </el-table-column>
+      <el-table-column label="在途（未到货）" width="130" align="right">
+        <template #default="{ row }">
+          <el-tooltip v-if="row.inTransitUnknown" content="ERP 在途查询失败，不能当作 0" placement="top">
+            <el-tag type="info" size="small">在途未知</el-tag>
+          </el-tooltip>
+          <span v-else :class="{ 'short-qty': row.inTransitQty > 0 }">{{ fmt(row.inTransitQty) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="未出库需求" width="120" align="right">
         <template #default="{ row }">{{ fmt(row.openDemandQty) }}</template>
       </el-table-column>
-      <el-table-column label="净需求（要买）" width="140" align="right">
+      <el-table-column label="建议采购量" width="140" align="right">
         <template #default="{ row }">
           <span v-if="row.netQty != null" :class="{ 'short-qty': row.netQty > 0 }">{{ fmt(row.netQty) }}</span>
           <span v-else class="unknown-tip">—</span>
@@ -63,16 +76,18 @@
       <el-table-column prop="orderCount" label="涉及工单" width="90" align="center" />
       <el-table-column label="结论" width="100">
         <template #default="{ row }">
-          <el-tag v-if="row.unknown" type="info" size="small">待确认</el-tag>
+          <el-tag v-if="row.inTransitUnknown" type="info" size="small">在途未知</el-tag>
+          <el-tag v-else-if="row.unknown" type="info" size="small">待确认</el-tag>
           <el-tag v-else-if="row.netQty > 0" type="danger" size="small">缺料</el-tag>
+          <el-tag v-else-if="row.openDemandQty > 0" type="warning" size="small">在途可补</el-tag>
           <el-tag v-else type="success" size="small">充足</el-tag>
         </template>
       </el-table-column>
     </el-table>
 
     <div class="hint">
-      口径：需求 = 未完工工单按各自的 BOM 多级展开（只算采购件）；净需求 = 未出库需求 − ERP 领料仓结存。
-      不含采购在途，也不做批量取整。
+      口径：需求 = 未完工工单按各自的 BOM 多级展开（只算采购件）；建议采购量 = 未出库需求 − ERP 领料仓结存 − 采购在途。
+      在途 = 已审核采购订单未收货量 + 未转单请购量（已到货的已在结存里，不重复算）；不做批量取整。
     </div>
 
     <el-divider content-position="left">最近的推送（MES → ERP 采购申请）</el-divider>
@@ -146,6 +161,7 @@ const result = reactive({
   lineCount: 0,
   shortageCount: 0,
   unknownCount: 0,
+  inTransitUnknownCount: 0,
   amountTotal: 0,
   lines: [] as any[],
   skipped: [] as any[]
@@ -179,7 +195,7 @@ async function load() {
 }
 
 function exportCsv() {
-  const header = ['物料编码', '物料名称', '单位', '需求', '已发料', 'ERP结存', '未出库需求', '净需求',
+  const header = ['物料编码', '物料名称', '单位', '需求', '已发料', 'ERP结存', '在途', '未出库需求', '建议采购量',
     '采购价', '建议金额', '涉及工单数', '结论']
   const rows = result.lines.map((row) => [
     row.materialCode,
@@ -188,6 +204,7 @@ function exportCsv() {
     row.demandQty,
     row.issuedQty,
     row.onHandQty === null ? '' : row.onHandQty,
+    row.inTransitUnknown ? '' : (row.inTransitQty == null ? '' : row.inTransitQty),
     row.openDemandQty,
     row.netQty === null ? '' : row.netQty,
     row.purchasePrice,
@@ -206,7 +223,8 @@ onMounted(() => {
 
 /** 可推送的行：净需求 > 0 且结存已知，与后端口径一致 */
 const shortageLines = computed(() =>
-  result.lines.filter((row: any) => !row.unknown && row.netQty != null && Number(row.netQty) > 0))
+  result.lines.filter((row: any) => !row.unknown && !row.inTransitUnknown
+    && row.netQty != null && Number(row.netQty) > 0))
 
 const pushAmount = computed(() =>
   shortageLines.value.reduce((sum: number, row: any) => sum + Number(row.amount || 0), 0))

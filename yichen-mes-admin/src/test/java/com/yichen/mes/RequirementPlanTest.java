@@ -13,6 +13,7 @@ import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.service.MaterialIssueService;
 import com.yichen.mes.execution.service.RequirementPlanService;
 import com.yichen.mes.execution.service.WorkOrderService;
+import com.yichen.mes.execution.stock.MaterialInTransitPort;
 import com.yichen.mes.execution.stock.MaterialStockPort;
 import com.yichen.mes.framework.config.TenantContext;
 import org.junit.jupiter.api.AfterEach;
@@ -71,6 +72,8 @@ class RequirementPlanTest {
     void setUp() {
         TenantContext.setTenantId(1L);
         StockStub.values.clear();
+        TransitStub.values.clear();
+        TransitStub.fail = false;
         jdbc.update("DELETE FROM wo_material_issue_line");
         jdbc.update("DELETE FROM wo_material_issue");
         jdbc.update("DELETE FROM wo_exception_event");
@@ -101,6 +104,8 @@ class RequirementPlanTest {
     @AfterEach
     void tearDown() {
         StockStub.values.clear();
+        TransitStub.values.clear();
+        TransitStub.fail = false;
         TenantContext.clear();
     }
 
@@ -179,6 +184,43 @@ class RequirementPlanTest {
         assertEquals(0, matA.getNetQty().compareTo(new BigDecimal("7.0000")));
         // 建议金额 = 净需求 × 采购价
         assertEquals(0, matA.getAmount().compareTo(new BigDecimal("35.00")));
+    }
+
+    @Test
+    @DisplayName("M12-B 建议采购量扣在途：在途够则不再买，不足只补差额")
+    void inTransitReducesPurchaseQty() {
+        order(ROOT, RT_ROOT, "10");
+        StockStub.values.put(MAT_A, new BigDecimal("5"));
+        // 未出库需求 22 − 结存 5 = 17
+        TransitStub.values.put(MAT_A, new BigDecimal("10"));
+
+        RequirementLine partial = byCode(planService.plan(null, null, null, false)).get("RP-MATA");
+        assertEquals(0, partial.getInTransitQty().compareTo(new BigDecimal("10.0000")));
+        assertEquals(0, partial.getNetQty().compareTo(new BigDecimal("7.0000")));
+        assertEquals(0, partial.getAmount().compareTo(new BigDecimal("35.00")));
+
+        TransitStub.values.put(MAT_A, new BigDecimal("17"));
+        RequirementResult covered = planService.plan(null, null, null, false);
+        RequirementLine full = byCode(covered).get("RP-MATA");
+        assertEquals(0, full.getNetQty().compareTo(BigDecimal.ZERO), "在途补齐后不建议采购");
+        assertEquals(0, covered.getShortageCount());
+        assertEquals(0, covered.getAmountTotal().compareTo(BigDecimal.ZERO));
+    }
+
+    @Test
+    @DisplayName("M12-B 在途查不到：建议采购量为 null 且标记在途未知，不当 0 算")
+    void inTransitUnknownDegrades() {
+        order(ROOT, RT_ROOT, "10");
+        StockStub.values.put(MAT_A, new BigDecimal("5"));
+        TransitStub.fail = true;
+
+        RequirementResult result = planService.plan(null, null, null, false);
+        RequirementLine matA = byCode(result).get("RP-MATA");
+        assertNull(matA.getNetQty(), "在途未知时不能给出建议采购量");
+        assertTrue(Boolean.TRUE.equals(matA.getInTransitUnknown()));
+        assertEquals(1, result.getInTransitUnknownCount());
+        assertEquals(0, result.getShortageCount(), "未知不算缺料");
+        assertFalse(Boolean.TRUE.equals(matA.getUnknown()), "结存本身是查到的，不能标库存未知");
     }
 
     @Test
@@ -321,6 +363,31 @@ class RequirementPlanTest {
         @Primary
         MaterialStockPort stubStockPort() {
             return values::get;
+        }
+    }
+
+    @TestConfiguration
+    static class TransitStub {
+
+        static final Map<Long, BigDecimal> values = new HashMap<>();
+        static boolean fail = false;
+
+        @Bean
+        @Primary
+        MaterialInTransitPort stubInTransitPort() {
+            return materialIds -> {
+                if (fail) {
+                    throw new IllegalStateException("模拟 ERP 不可用");
+                }
+                Map<Long, BigDecimal> result = new HashMap<>();
+                for (Long materialId : materialIds) {
+                    BigDecimal value = values.get(materialId);
+                    if (value != null) {
+                        result.put(materialId, value);
+                    }
+                }
+                return result;
+            };
         }
     }
 }

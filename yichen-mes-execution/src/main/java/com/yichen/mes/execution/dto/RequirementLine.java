@@ -31,7 +31,13 @@ public class RequirementLine {
     /** 还没出库的需求 = max(0, demand − issued) */
     private BigDecimal openDemandQty;
 
-    /** 净需求（要买的量），库存未知时为 null */
+    /** 采购在途（已审核未收货 PO + 未转单 PR），查不到时 0 且 inTransitUnknown=true */
+    private BigDecimal inTransitQty;
+
+    /** 在途查询失败：这一行不能用来下采购单（否则重复买） */
+    private Boolean inTransitUnknown;
+
+    /** 建议采购量 = max(0, 未出库需求 − 结存 − 在途)，库存未知时为 null */
     private BigDecimal netQty;
 
     /** ERP 采购价，null = 主数据没价 */

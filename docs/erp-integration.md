@@ -408,3 +408,20 @@ UPDATE sys_open_app SET scopes = scopes || ',purchase:read'
 **签名坑（GET 带逗号）**：签名串里的 query 值按 `URLEncoder` 编码，逗号必须写成 `%2C`。手工用脚本验证时若传裸逗号，会得到 401「签名不匹配」，看起来像密钥错。Java 客户端 `canonicalQuery` 已自动编码，只有手工联调要注意。
 
 **契约**：只读、可降级。执行域声明 `execution.procurement.RequisitionProgressPort`，`openapi.adapter.ErpRequisitionProgressAdapter` 实现；未启用集成注入 Noop（空进度），调用异常由 `PurchaseRequisitionPushService.recent(limit, withErp)` 捕获后只写 `progressError`，列表照常返回。**不落库**——状态以 ERP 为权威，避免两份真相。细节见 `docs/requisition-progress-design.md`。
+
+## 13. 实现方案：采购在途回读（M12-B，按需读）
+
+净需求只扣结存会导致「昨天推过 PR、今天再推一次」的重复采购，因此 MES 算建议采购量时要再扣一层**在途**。
+
+**接口**：`GET /api/v1/open/v1/purchase/in-transit?materialIds=1,2,3`，**scope `purchase:read`**，最多 50 个物料，只返回有在途的物料：
+
+| 字段 | 口径 |
+|---|---|
+| `purchaseOrderQty` | `purchase_order.status=APPROVED` 且行 `quantity > received_qty` 的差额合计 |
+| `requisitionQty` | `pur_requisition.status ∈ (SUBMITTED, APPROVED)` 的行数量合计（未转单；已转单交给 PO，不重复） |
+| `inTransitQty` | 上两者相加 |
+| `openOrderCount` | 涉及采购订单张数 |
+
+**「没返回」不等于 0**：接口只回有在途的物料，所以 MES 侧必须把「接口失败」与「确实没有在途」分开。`RequirementPlanServiceImpl` 在端口抛异常时给每行打 `inTransitUnknown`、结果打 `inTransitUnknownCount`，`netQty` 置 null，且 `push` 过滤掉这些行——**宁可少推，不可重复买**。真机验证：临时摘掉 `purchase:read` → 页面行变「在途未知」、建议采购量为空；恢复 scope 后立刻回到 `314 / 100`。
+
+**已到货不重复算**：到货入库后数量已进 ERP 结存（`inv_stock`），在途只统计未收货差额。所以齐套校验保持只按结存判断（在途不能放工单进车间）。细节见 `docs/in-transit-supply-design.md`。

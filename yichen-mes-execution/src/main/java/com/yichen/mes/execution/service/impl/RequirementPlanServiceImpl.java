@@ -17,6 +17,7 @@ import com.yichen.mes.execution.mapper.MaterialIssueLineMapper;
 import com.yichen.mes.execution.mapper.MaterialIssueMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.RequirementPlanService;
+import com.yichen.mes.execution.stock.MaterialInTransitPort;
 import com.yichen.mes.execution.stock.MaterialStockPort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -60,6 +61,7 @@ public class RequirementPlanServiceImpl implements RequirementPlanService {
     private final MaterialMapper materialMapper;
     private final BomService bomService;
     private final MaterialStockPort stockPort;
+    private final MaterialInTransitPort inTransitPort;
 
     @Override
     public RequirementResult plan(List<String> statuses, LocalDateTime from, LocalDateTime to,
@@ -122,6 +124,15 @@ public class RequirementPlanServiceImpl implements RequirementPlanService {
 
         applyIssued(orders, byMaterial);
         Map<Long, Material> materials = loadMaterials(byMaterial.keySet());
+        // 在途查不到 ≠ 没有在途：失败时打标记，别当 0 算（会重复下采购单）
+        boolean inTransitUnknown = false;
+        Map<Long, BigDecimal> inTransit = new HashMap<>();
+        try {
+            inTransit = inTransitPort.inTransit(new ArrayList<>(byMaterial.keySet()));
+        } catch (RuntimeException e) {
+            inTransitUnknown = true;
+            log.warn("查询 ERP 采购在途失败，建议采购量暂不可用, err={}", e.getMessage());
+        }
 
         List<RequirementLine> lines = new ArrayList<>();
         Set<String> unknownCodes = new HashSet<>();
@@ -133,10 +144,13 @@ public class RequirementPlanServiceImpl implements RequirementPlanService {
             BigDecimal issued = agg.issued.setScale(SCALE, RoundingMode.HALF_UP);
             BigDecimal open = demand.subtract(issued).max(BigDecimal.ZERO).setScale(SCALE, RoundingMode.HALF_UP);
             BigDecimal onHand = stockPort.onHandQty(entry.getKey());
+            BigDecimal transit = inTransit.getOrDefault(entry.getKey(), BigDecimal.ZERO)
+                    .setScale(SCALE, RoundingMode.HALF_UP);
             BigDecimal net = null;
-            if (onHand != null) {
+            if (onHand != null && !inTransitUnknown) {
                 onHand = onHand.setScale(SCALE, RoundingMode.HALF_UP);
-                net = open.subtract(onHand).max(BigDecimal.ZERO).setScale(SCALE, RoundingMode.HALF_UP);
+                net = open.subtract(onHand).subtract(transit).max(BigDecimal.ZERO)
+                        .setScale(SCALE, RoundingMode.HALF_UP);
             }
             BigDecimal price = material == null ? null : material.getPurchasePrice();
             BigDecimal amount = (net == null || price == null)
@@ -151,6 +165,8 @@ public class RequirementPlanServiceImpl implements RequirementPlanService {
             row.setIssuedQty(issued);
             row.setOnHandQty(onHand);
             row.setOpenDemandQty(open);
+            row.setInTransitQty(transit);
+            row.setInTransitUnknown(inTransitUnknown);
             row.setNetQty(net);
             row.setPurchasePrice(price);
             row.setAmount(amount);
@@ -178,6 +194,8 @@ public class RequirementPlanServiceImpl implements RequirementPlanService {
                 .count());
         result.setUnknownCount((int) lines.stream().filter(row -> Boolean.TRUE.equals(row.getUnknown()))
                 .count());
+        result.setInTransitUnknownCount((int) lines.stream()
+                .filter(row -> Boolean.TRUE.equals(row.getInTransitUnknown())).count());
         result.setAmountTotal(amountTotal);
         if (!unknownCodes.isEmpty()) {
             // 库存未知不是缺料，但必须让人看见"有几行没查到底"

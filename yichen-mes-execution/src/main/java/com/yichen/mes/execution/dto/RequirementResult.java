@@ -21,6 +21,9 @@ public class RequirementResult {
     /** 结存未知的行数 */
     private Integer unknownCount = 0;
 
+    /** 在途查询失败的行数（这些行不会被推成请购单） */
+    private Integer inTransitUnknownCount = 0;
+
     /** 建议采购金额合计（无采购价的行不计入） */
     private BigDecimal amountTotal = BigDecimal.ZERO;
 
