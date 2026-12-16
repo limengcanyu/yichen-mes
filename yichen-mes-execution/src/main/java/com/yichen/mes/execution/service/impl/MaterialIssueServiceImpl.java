@@ -17,6 +17,7 @@ import com.yichen.mes.execution.entity.OutboxEvent;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.mapper.MaterialIssueLineMapper;
 import com.yichen.mes.execution.mapper.MaterialIssueMapper;
+import com.yichen.mes.execution.mapper.MaterialReturnMapper;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.MaterialIssueService;
@@ -64,6 +65,7 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
     private final WorkOrderMapper workOrderMapper;
     private final MaterialConsumePort consumePort;
     private final OutboxEventMapper outboxMapper;
+    private final MaterialReturnMapper returnMapper;
     private final ObjectMapper objectMapper;
 
     @Override
@@ -173,6 +175,14 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         if (!ISSUED.equals(header.getStatus())) {
             throw new BusinessException(ErrorCode.MATERIAL_ISSUE_STATUS_ERROR,
                     "领料单 " + header.getDocNo() + " 当前状态 " + header.getStatus() + "，只有已发料才能红冲");
+        }
+        // 与部分退料互斥：已有退料记录再整单红冲会把同一批料回补两次
+        long returns = returnMapper.selectCount(Wrappers.<com.yichen.mes.execution.entity.MaterialReturn>lambdaQuery()
+                .eq(com.yichen.mes.execution.entity.MaterialReturn::getIssueId, id));
+        if (returns > 0) {
+            throw new BusinessException(ErrorCode.MATERIAL_RETURN_CONFLICT,
+                    "领料单 " + header.getDocNo() + " 已有 " + returns + " 笔退料记录，不能整单红冲；"
+                            + "剩余已领未用请继续按行退料");
         }
         List<MaterialIssueLine> lines = lineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
                 .eq(MaterialIssueLine::getIssueId, id).orderByAsc(MaterialIssueLine::getLineNo));

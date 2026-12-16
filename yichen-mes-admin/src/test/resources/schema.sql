@@ -256,7 +256,8 @@ CREATE TABLE IF NOT EXISTS wo_material_issue (
 CREATE TABLE IF NOT EXISTS wo_material_issue_line (
     id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
     issue_id BIGINT NOT NULL, line_no INT NOT NULL, material_id BIGINT NOT NULL, material_code VARCHAR(64),
-    required_qty DECIMAL(18,4), issue_qty DECIMAL(18,4) NOT NULL, batch_id BIGINT, batch_no VARCHAR(64),
+    required_qty DECIMAL(18,4), issue_qty DECIMAL(18,4) NOT NULL, returned_qty DECIMAL(18,4) DEFAULT 0,
+    batch_id BIGINT, batch_no VARCHAR(64),
     operation_task_id BIGINT,
     created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500),
@@ -305,6 +306,22 @@ CREATE TABLE IF NOT EXISTS wo_backflush (
     id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
     work_order_id BIGINT NOT NULL, work_order_doc_no VARCHAR(32), task_id BIGINT NOT NULL, report_id BIGINT NOT NULL,
     issue_id BIGINT, status VARCHAR(16) NOT NULL, message VARCHAR(500),
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+
+CREATE TABLE IF NOT EXISTS wo_material_return (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    work_order_id BIGINT NOT NULL, work_order_doc_no VARCHAR(32), issue_id BIGINT NOT NULL, issue_doc_no VARCHAR(32),
+    return_time TIMESTAMP, returned_by BIGINT, status VARCHAR(16) DEFAULT 'RETURNED',
+    created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
+);
+CREATE TABLE IF NOT EXISTS wo_material_return_line (
+    id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, doc_no VARCHAR(32), version INT DEFAULT 0,
+    return_id BIGINT NOT NULL, line_no INT NOT NULL, issue_line_id BIGINT NOT NULL,
+    material_id BIGINT, material_code VARCHAR(64), batch_id BIGINT, batch_no VARCHAR(64), qty DECIMAL(18,4) NOT NULL,
+    status VARCHAR(16) DEFAULT 'RETURNED',
     created_by BIGINT, created_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by BIGINT, updated_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted BOOLEAN DEFAULT FALSE, remark VARCHAR(500)
 );

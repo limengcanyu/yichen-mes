@@ -139,16 +139,83 @@
         <el-table-column prop="requiredQty" label="需求量" width="110" />
         <el-table-column prop="issueQty" label="实发量" width="110" />
         <el-table-column prop="batchNo" label="批次号" min-width="180" />
-        <el-table-column prop="status" label="行状态" width="100" />
+        <el-table-column label="已退" width="100">
+          <template #default="{ row }">{{ row.returnedQty ?? 0 }}</template>
+        </el-table-column>
+        <el-table-column label="可退" width="100">
+          <template #default="{ row }">{{ returnableOf(row) }}</template>
+        </el-table-column>
+        <el-table-column prop="status" label="行状态" width="130">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 'RETURNED' ? 'info' : row.status === 'PARTIAL_RETURNED' ? 'warning' : 'success'" size="small">
+              {{ lineStatusLabel(row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="return-head">
+        <span>退料记录</span>
+        <el-button
+          v-if="detail?.header?.status === 'ISSUED' && returnableLines.length"
+          type="warning" size="small" @click="openReturn">退料</el-button>
+      </div>
+      <el-table :data="returns" border size="small" empty-text="暂无退料记录">
+        <el-table-column prop="docNo" label="退料单号" min-width="170" />
+        <el-table-column prop="returnTime" label="退料时间" min-width="170" />
+        <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip />
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openReturnDetail(row)">明细</el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </el-drawer>
+
+    <!-- 退料 -->
+    <el-dialog v-model="returnVisible" title="退料（按领料行退数量）" width="720px">
+      <el-alert type="info" :closable="false" show-icon
+        title="退料一次过账：回补原批次并推送 ERP 入库；已有退料的领料单不能再整单红冲。" class="mb12" />
+      <el-table :data="returnForm.lines" border size="small">
+        <el-table-column prop="materialCode" label="物料编码" min-width="130" />
+        <el-table-column prop="batchNo" label="批次号" min-width="170">
+          <template #default="{ row }">{{ row.batchNo || '无批次' }}</template>
+        </el-table-column>
+        <el-table-column label="已发" width="100">
+          <template #default="{ row }">{{ row.issueQty }}</template>
+        </el-table-column>
+        <el-table-column label="可退" width="100">
+          <template #default="{ row }">{{ row.returnable }}</template>
+        </el-table-column>
+        <el-table-column label="退料数量" width="150">
+          <template #default="{ row }">
+            <el-input-number v-model="row.qty" :min="0" :max="Number(row.returnable)" :precision="4" :controls="false" size="small" style="width: 100%" />
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-input v-model="returnForm.remark" class="mt12" placeholder="退料原因（可选）" maxlength="200" />
+      <template #footer>
+        <el-button @click="returnVisible = false">取消</el-button>
+        <el-button type="primary" :loading="returnSaving" @click="submitReturn">确认退料</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 退料单明细 -->
+    <el-dialog v-model="returnDetailVisible" :title="`退料单 - ${returnDetail?.header?.docNo || ''}`" width="620px">
+      <el-table :data="returnDetail?.lines || []" border size="small">
+        <el-table-column prop="lineNo" label="行号" width="70" />
+        <el-table-column prop="materialCode" label="物料编码" min-width="130" />
+        <el-table-column prop="batchNo" label="批次号" min-width="170" />
+        <el-table-column prop="qty" label="退料数量" width="120" />
+      </el-table>
+    </el-dialog>
   </el-card>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { materialIssueApi } from '@/api/issue'
+import { materialIssueApi, materialReturnApi } from '@/api/issue'
 import { workOrderApi } from '@/api/execution'
 import { batchApi } from '@/api/trace'
 import { materialApi } from '@/api/material'
@@ -183,6 +250,12 @@ const saving = ref(false)
 const form = reactive<any>({ id: null, workOrderId: null, remark: '', lines: [] })
 
 const detailVisible = ref(false)
+const returns = ref<any[]>([])
+const returnVisible = ref(false)
+const returnSaving = ref(false)
+const returnForm = reactive<any>({ issueId: null, remark: '', lines: [] })
+const returnDetailVisible = ref(false)
+const returnDetail = ref<any>(null)
 const detail = ref<any>(null)
 
 async function load(page = pageNum.value) {
@@ -288,7 +361,70 @@ async function openEdit(row: any) {
 
 async function openDetail(row: any) {
   detail.value = await materialIssueApi.detail(row.id)
+  returns.value = []
   detailVisible.value = true
+  try {
+    returns.value = (await materialIssueApi.returns(row.id)) as any
+  } catch (e: any) {
+    ElMessage.error(e?.message || '退料记录加载失败')
+  }
+}
+
+/** 一行的可退量：已发 - 已退，行已整行退回则为 0 */
+function returnableOf(row: any) {
+  if (row.status === 'RETURNED' || row.status === 'REVERSED') return 0
+  const left = Number(row.issueQty || 0) - Number(row.returnedQty || 0)
+  return left > 0 ? Number(left.toFixed(4)) : 0
+}
+
+const returnableLines = computed(() => (detail.value?.lines || []).filter((l: any) => returnableOf(l) > 0))
+
+function lineStatusLabel(status: string) {
+  return ({ ISSUED: '已发料', PARTIAL_RETURNED: '部分退回', RETURNED: '已退回', REVERSED: '已红冲' } as any)[status] || status
+}
+
+function openReturn() {
+  returnForm.issueId = detail.value?.header?.id
+  returnForm.remark = ''
+  returnForm.lines = returnableLines.value.map((l: any) => ({
+    issueLineId: l.id,
+    materialCode: l.materialCode,
+    batchNo: l.batchNo,
+    issueQty: l.issueQty,
+    returnable: returnableOf(l),
+    qty: 0
+  }))
+  returnVisible.value = true
+}
+
+async function submitReturn() {
+  const picked = returnForm.lines.filter((l: any) => Number(l.qty) > 0)
+  if (!picked.length) return ElMessage.warning('请填写至少一行的退料数量')
+  if (picked.some((l: any) => Number(l.qty) > Number(l.returnable))) return ElMessage.warning('退料数量不能超过可退量')
+  returnSaving.value = true
+  try {
+    await materialIssueApi.createReturn(returnForm.issueId, {
+      remark: returnForm.remark || null,
+      lines: picked.map((l: any) => ({ issueLineId: String(l.issueLineId), qty: Number(l.qty), remark: null }))
+    })
+    ElMessage.success('已退料')
+    returnVisible.value = false
+    await openDetail({ id: returnForm.issueId })
+    load()
+  } catch (e: any) {
+    ElMessage.error(e?.message || '退料失败')
+  } finally {
+    returnSaving.value = false
+  }
+}
+
+async function openReturnDetail(row: any) {
+  try {
+    returnDetail.value = await materialReturnApi.detail(row.id)
+    returnDetailVisible.value = true
+  } catch (e: any) {
+    ElMessage.error(e?.message || '退料明细加载失败')
+  }
 }
 
 function onOrderChange() {
@@ -399,6 +535,9 @@ async function act(row: any, action: 'issue' | 'cancel' | 'reverse') {
     await (materialIssueApi as any)[action](row.id)
     ElMessage.success({ issue: '已发料', cancel: '已取消', reverse: '已红冲' }[action])
     load()
+  } catch (e: any) {
+    // 失败原因已由 request 拦截器统一提示；这里必须吞掉，否则变成 unhandledrejection
+    if (!e?.message) ElMessage.error('操作失败')
   } finally {
     actingId.value = null
   }
@@ -441,6 +580,17 @@ onMounted(() => load(1))
 .short-line {
   color: var(--el-color-danger);
 }
+.return-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 16px 0 8px;
+  font-weight: 600;
+}
+
+.mb12 { margin-bottom: 12px; }
+.mt12 { margin-top: 12px; }
+
 .detail-table {
   margin-top: 12px;
 }

@@ -28,6 +28,9 @@ public class MaterialIssueLine extends BaseEntity {
     /** 实发量，必须 > 0 */
     private BigDecimal issueQty;
 
+    /** 累计已退数量：可退量 = issueQty − returnedQty */
+    private BigDecimal returnedQty;
+
     private Long batchId;
 
     private String batchNo;

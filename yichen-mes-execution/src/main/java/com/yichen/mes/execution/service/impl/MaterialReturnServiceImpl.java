@@ -1,0 +1,233 @@
+package com.yichen.mes.execution.service.impl;
+
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yichen.mes.common.BusinessException;
+import com.yichen.mes.common.ErrorCode;
+import com.yichen.mes.execution.dto.MaterialReturnDetail;
+import com.yichen.mes.execution.dto.MaterialReturnRequest;
+import com.yichen.mes.execution.entity.MaterialIssue;
+import com.yichen.mes.execution.entity.MaterialIssueLine;
+import com.yichen.mes.execution.entity.MaterialReturn;
+import com.yichen.mes.execution.entity.MaterialReturnLine;
+import com.yichen.mes.execution.entity.OutboxEvent;
+import com.yichen.mes.execution.mapper.MaterialIssueLineMapper;
+import com.yichen.mes.execution.mapper.MaterialIssueMapper;
+import com.yichen.mes.execution.mapper.MaterialReturnLineMapper;
+import com.yichen.mes.execution.mapper.MaterialReturnMapper;
+import com.yichen.mes.execution.mapper.OutboxEventMapper;
+import com.yichen.mes.execution.service.MaterialReturnService;
+import com.yichen.mes.execution.trace.MaterialConsumePort;
+import com.yichen.mes.framework.security.SecurityUtils;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 部分退料实现：按领料行退数量，回补原批次并推 ERP 入库。
+ * <p>
+ * 与整单红冲（{@code MaterialIssueServiceImpl#reverse}）互斥：只要存在退料记录，红冲一律 30035，
+ * 避免同一批料既按行退又整单退，库存被回补两次。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper, MaterialReturn>
+        implements MaterialReturnService {
+
+    private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
+    private static final String ISSUED = "ISSUED";
+    private static final String PARTIAL_RETURNED = "PARTIAL_RETURNED";
+    private static final String FULLY_RETURNED = "RETURNED";
+    private static final String TOPIC_MATERIAL_RETURNED = "MATERIAL_RETURNED";
+
+    private final MaterialIssueMapper issueMapper;
+    private final MaterialIssueLineMapper issueLineMapper;
+    private final MaterialReturnLineMapper returnLineMapper;
+    private final OutboxEventMapper outboxMapper;
+    private final MaterialConsumePort consumePort;
+    private final ObjectMapper objectMapper;
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public MaterialReturnDetail post(Long issueId, MaterialReturnRequest request) {
+        MaterialIssue issue = issueId == null ? null : issueMapper.selectById(issueId);
+        if (issue == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "领料单不存在");
+        }
+        if (!ISSUED.equals(issue.getStatus())) {
+            throw new BusinessException(ErrorCode.MATERIAL_RETURN_CONFLICT,
+                    "领料单 " + issue.getDocNo() + " 当前状态 " + issue.getStatus() + "，只有已发料才能退料");
+        }
+        if (request.getLines() == null || request.getLines().isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "至少需要一行退料明细");
+        }
+
+        // 先整体校验（数量、归属、可退量），任何一行不合法都不落任何副作用
+        List<MaterialIssueLine> issueLines = new ArrayList<>();
+        for (MaterialReturnRequest.Line line : request.getLines()) {
+            MaterialIssueLine issueLine = line.getIssueLineId() == null
+                    ? null : issueLineMapper.selectById(line.getIssueLineId());
+            if (issueLine == null || !issueId.equals(issueLine.getIssueId())) {
+                throw new BusinessException(ErrorCode.MATERIAL_RETURN_EXCEEDED,
+                        "退料行 " + line.getIssueLineId() + " 不属于领料单 " + issue.getDocNo());
+            }
+            if (!ISSUED.equals(issueLine.getStatus()) && !PARTIAL_RETURNED.equals(issueLine.getStatus())
+                    && !FULLY_RETURNED.equals(issueLine.getStatus())) {
+                throw new BusinessException(ErrorCode.MATERIAL_RETURN_EXCEEDED,
+                        "领料行 " + issueLine.getLineNo() + " 未发放，不能退料");
+            }
+            BigDecimal qty = line.getQty();
+            if (qty == null || qty.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR, "退料数量必须大于 0");
+            }
+            BigDecimal returned = issueLine.getReturnedQty() == null ? BigDecimal.ZERO : issueLine.getReturnedQty();
+            BigDecimal available = issueLine.getIssueQty().subtract(returned);
+            if (qty.compareTo(available) > 0) {
+                throw new BusinessException(ErrorCode.MATERIAL_RETURN_EXCEEDED,
+                        "物料 " + label(issueLine) + " 可退 " + plain(available) + "，本次退 " + plain(qty));
+            }
+            issueLines.add(issueLine);
+        }
+
+        MaterialReturn header = new MaterialReturn();
+        header.setDocNo(nextDocNo());
+        header.setWorkOrderId(issue.getWorkOrderId());
+        header.setWorkOrderDocNo(issue.getWorkOrderDocNo());
+        header.setIssueId(issue.getId());
+        header.setIssueDocNo(issue.getDocNo());
+        header.setReturnTime(LocalDateTime.now());
+        header.setReturnedBy(SecurityUtils.currentUserId());
+        header.setStatus(FULLY_RETURNED);
+        header.setRemark(request.getRemark());
+        save(header);
+
+        List<MaterialReturnLine> saved = new ArrayList<>();
+        int lineNo = 1;
+        for (int i = 0; i < request.getLines().size(); i++) {
+            MaterialReturnRequest.Line req = request.getLines().get(i);
+            MaterialIssueLine issueLine = issueLines.get(i);
+            MaterialReturnLine line = new MaterialReturnLine();
+            line.setReturnId(header.getId());
+            line.setDocNo(header.getDocNo());
+            line.setLineNo(lineNo++);
+            line.setIssueLineId(issueLine.getId());
+            line.setMaterialId(issueLine.getMaterialId());
+            line.setMaterialCode(issueLine.getMaterialCode());
+            line.setBatchId(issueLine.getBatchId());
+            line.setQty(req.getQty());
+            line.setRemark(req.getRemark());
+            if (issueLine.getBatchId() != null) {
+                String batchNo = consumePort.restoreForIssue(issueLine.getBatchId(), issueLine.getMaterialId(),
+                        req.getQty(), issue.getWorkOrderId(), issueLine.getOperationTaskId(),
+                        "部分退料 " + header.getDocNo());
+                line.setBatchNo(batchNo);
+            }
+            returnLineMapper.insert(line);
+            saved.add(line);
+
+            BigDecimal returned = (issueLine.getReturnedQty() == null ? BigDecimal.ZERO : issueLine.getReturnedQty())
+                    .add(req.getQty());
+            issueLine.setReturnedQty(returned);
+            issueLine.setStatus(returned.compareTo(issueLine.getIssueQty()) >= 0
+                    ? FULLY_RETURNED : PARTIAL_RETURNED);
+            issueLineMapper.updateById(issueLine);
+        }
+
+        writeOutbox(header, saved);
+        return detail(header.getId());
+    }
+
+    @Override
+    public IPage<MaterialReturn> page(long pageNum, long pageSize, String keyword) {
+        return page(new Page<>(pageNum, pageSize), Wrappers.<MaterialReturn>lambdaQuery()
+                .and(StringUtils.hasText(keyword), w -> w
+                        .like(MaterialReturn::getDocNo, keyword)
+                        .or().like(MaterialReturn::getIssueDocNo, keyword)
+                        .or().like(MaterialReturn::getWorkOrderDocNo, keyword))
+                .orderByDesc(MaterialReturn::getId));
+    }
+
+    @Override
+    public MaterialReturnDetail detail(Long id) {
+        MaterialReturn header = getById(id);
+        if (header == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "退料单不存在");
+        }
+        List<MaterialReturnLine> lines = returnLineMapper.selectList(Wrappers.<MaterialReturnLine>lambdaQuery()
+                .eq(MaterialReturnLine::getReturnId, id).orderByAsc(MaterialReturnLine::getLineNo));
+        return new MaterialReturnDetail(header, lines);
+    }
+
+    @Override
+    public List<MaterialReturn> listByIssue(Long issueId) {
+        return list(Wrappers.<MaterialReturn>lambdaQuery()
+                .eq(MaterialReturn::getIssueId, issueId)
+                .orderByDesc(MaterialReturn::getId));
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    /**
+     * 推 ERP 入库：载荷与领料出库同构，issueDocNo 填**退料单号**，
+     * 处理器幂等键为 MR:&lt;退料单号&gt;:&lt;行号&gt;:RET，与整单红冲天然不冲突。
+     */
+    private void writeOutbox(MaterialReturn header, List<MaterialReturnLine> lines) {
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("issueDocNo", header.getDocNo());
+            payload.put("workOrderDocNo", header.getWorkOrderDocNo());
+            List<Map<String, Object>> linePayloads = new ArrayList<>();
+            for (MaterialReturnLine line : lines) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("lineNo", line.getLineNo());
+                item.put("materialId", line.getMaterialId());
+                item.put("quantity", line.getQty());
+                item.put("batchNo", line.getBatchNo());
+                linePayloads.add(item);
+            }
+            payload.put("lines", linePayloads);
+
+            OutboxEvent event = new OutboxEvent();
+            event.setTopic(TOPIC_MATERIAL_RETURNED);
+            event.setPayload(objectMapper.writeValueAsString(payload));
+            event.setSendStatus("NEW");
+            event.setRetryCount(0);
+            outboxMapper.insert(event);
+        } catch (Exception e) {
+            log.error("退料 Outbox 序列化失败, returnDocNo={}", header.getDocNo(), e);
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "Outbox 事件写入失败");
+        }
+    }
+
+    private String label(MaterialIssueLine line) {
+        return StringUtils.hasText(line.getMaterialCode())
+                ? line.getMaterialCode() : String.valueOf(line.getMaterialId());
+    }
+
+    private String plain(BigDecimal value) {
+        return value.stripTrailingZeros().toPlainString();
+    }
+
+    /** 单号：RT + yyyyMMdd + 4 位当日序号 */
+    private String nextDocNo() {
+        String head = "RT" + LocalDate.now().format(DATE);
+        long count = count(Wrappers.<MaterialReturn>lambdaQuery()
+                .likeRight(MaterialReturn::getDocNo, head));
+        return head + String.format("%04d", count + 1);
+    }
+}
