@@ -201,6 +201,16 @@ class HttpE2ETest extends PostgresIntegrationTest {
             opIds[i] = json(or).get("data").get("id").asLong();
         }
 
+        // GET 分页（回归：把 service.lambdaQuery() 的 chain wrapper 传给分页插件会 500，报 ew.sqlFirst 不可用）
+        MvcResult ol = mockMvc.perform(get("/api/v1/base/operations")
+                        .param("pageNum", "1").param("pageSize", "500")
+                        .param("routingId", String.valueOf(routeId))
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertEquals(0, json(ol).get("code").asInt());
+        assertEquals(2, json(ol).get("data").get("records").size());
+
         // 创建工单 → 排程 → 下达
         MvcResult wr = mockMvc.perform(post("/api/v1/execution/orders")
                         .header("Authorization", "Bearer " + token)

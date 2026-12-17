@@ -1,6 +1,7 @@
 package com.yichen.mes.base.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.yichen.mes.base.entity.Operation;
 import com.yichen.mes.base.service.OperationService;
@@ -25,7 +26,8 @@ public class OperationController {
                                       @RequestParam(defaultValue = "20") long pageSize,
                                       @RequestParam(required = false) Long routingId) {
         // routingId 可选：BOM 编辑页按路线取工序做「投入工序」下拉
-        var query = service.lambdaQuery();
+        // 注意：必须是 LambdaQueryWrapper，不能用 service.lambdaQuery()（chain wrapper 不支持分页插件的 sqlFirst 求值，直接 500）
+        var query = Wrappers.<Operation>lambdaQuery();
         if (routingId != null) {
             query.eq(Operation::getRoutingId, routingId);
         }
