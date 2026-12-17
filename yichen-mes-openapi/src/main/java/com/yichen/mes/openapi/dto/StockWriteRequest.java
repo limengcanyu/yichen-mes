@@ -17,6 +17,9 @@ public class StockWriteRequest {
 
     private Long warehouseId;
 
+    /** 批次号（M16，可空）：必须与 ERP 侧 StockWriteRequest 同名字段一致，否则 Jackson 静默丢弃 */
+    private String batchNo;
+
     private BigDecimal quantity;
 
     private BigDecimal price;

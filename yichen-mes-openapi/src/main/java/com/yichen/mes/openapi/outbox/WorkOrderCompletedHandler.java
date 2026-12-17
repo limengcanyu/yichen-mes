@@ -61,6 +61,8 @@ public class WorkOrderCompletedHandler {
         request.setExternalNo(payload.getDocNo());
         request.setQualityStatus(payload.getQualityStatus());
         request.setInspectionNo(payload.getInspectionNo());
+        // M16：产出批次真正落到 ERP 库存行（此前只写进 remark，库存一律落 DEFAULT）
+        request.setBatchNo(payload.getProductBatchNo());
         request.setRemark("MES 工单完工入库" + (StringUtils.hasText(payload.getProductBatchNo())
                 ? "，批次 " + payload.getProductBatchNo() : ""));
 
