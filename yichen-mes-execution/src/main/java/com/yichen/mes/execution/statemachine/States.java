@@ -74,6 +74,11 @@ public final class States {
             "CANCELED", Set.of(),
             "REVERSED", Set.of());
 
+    /** 生产报废单状态迁移白名单（M20）：一次过账，只有冲销一个出口（对标 SAP 552） */
+    public static final Map<String, Set<String>> MATERIAL_SCRAP = Map.of(
+            "SCRAPPED", Set.of("REVERSED"),
+            "REVERSED", Set.of());
+
     /** 异常事件状态迁移白名单 */
     public static final Map<String, Set<String>> EXCEPTION_EVENT = Map.of(
             "OPEN", Set.of("PROCESSING"),

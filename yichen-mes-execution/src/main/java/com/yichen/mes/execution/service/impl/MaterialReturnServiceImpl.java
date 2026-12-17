@@ -97,7 +97,9 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
                 throw new BusinessException(ErrorCode.PARAM_ERROR, "退料数量必须大于 0");
             }
             BigDecimal returned = issueLine.getReturnedQty() == null ? BigDecimal.ZERO : issueLine.getReturnedQty();
-            BigDecimal available = issueLine.getIssueQty().subtract(returned);
+            BigDecimal scrapped = issueLine.getScrappedQty() == null ? BigDecimal.ZERO : issueLine.getScrappedQty();
+            // 可退量 = 已发 − 已退 − 已报废：报废的料已经没了，不能再退（M20 与报废共用同一个池）
+            BigDecimal available = issueLine.getIssueQty().subtract(returned).subtract(scrapped);
             if (qty.compareTo(available) > 0) {
                 throw new BusinessException(ErrorCode.MATERIAL_RETURN_EXCEEDED,
                         "物料 " + label(issueLine) + " 可退 " + plain(available) + "，本次退 " + plain(qty));

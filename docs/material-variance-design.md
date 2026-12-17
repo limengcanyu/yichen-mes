@@ -32,6 +32,8 @@
 
 **退料原因（M19）**：退料行带 `return_reason`（料废 / 工艺变更 / 超领退回 / 其他），用来区分「真实的料废损失」和「只是余料退回」。原因**不影响净额与差异计算**，只让差异视图能按原因拆开看谁在退料（整单 `returnedByReason` + 行级同名数组，顺序固定 料废→工艺变更→超领退回→其他，数量 0 的不出现）。设计见 `docs/material-return-reason-design.md`。
 
+**生产报废（M20）**：料在线上坏了 → 报废单 `SC` 只做账（写 `SCRAP` 谱系边 + 累加行 `scrapped_qty`），**不动批次余量、不推 ERP、不改净耗**。差异视图因此多一个独立维度：整单 `scrappedByReason` + 行级 `scrappedQty` / `scrappedByReason`，计划外领料行也带 `scrappedQty`。为什么报废不减净耗：净耗 = 已发 − 已退 是「投了多少料」，报废是「投进去的料废了多少」，把报废扣进净耗会把损失美化成「少耗」，差异反而变小。退料与报废共用可处理池 `已发 − 已退 − 已报废`。设计见 `docs/material-scrap-design.md`。
+
 ## 3. 改动
 
 ### 3.1 用料差异视图（新接口）
@@ -81,13 +83,13 @@
 2. **部分退料 = 负差异且缺口按净额重开**（M18 改名 `partialReturnReopensGapByNetQty`）：同一工单退 2 → `net=19`、`variance=−2`、`UNDER`；倒冲记录 `issuedQty=21 / returnedQty=2 / netQty=19`；差异补领按净额算缺口，能补回 2 而不是抛 `30036`。
 3. **BOM 外领料单列 + 超领被拦**：手工领一个 BOM 外物料 → 出现在 `extraLines`、不进 `lines`；再对 BOM 组件手工领超量 → 抛 `30026`，被拒的领料不落账、差异仍为 `MATCH`。
 
-已有回归：`MaterialReturnTest` 5 例、`BackflushSupplementTest` 5 例必须仍全绿。M19 另加 `ReturnReasonTest` 4 例（原因落库 / 默认其他 / 非法码拒绝 / 差异按原因拆分）。
+已有回归：`MaterialReturnTest` 5 例、`BackflushSupplementTest` 5 例必须仍全绿。M19 另加 `ReturnReasonTest` 4 例（原因落库 / 默认其他 / 非法码拒绝 / 差异按原因拆分）；M20 加 `MaterialScrapTest` 6 例（报废不动批次与库存 / 原因默认与非法码 / 超量 30040 / 与退料共用池 / 冲销与重复冲销 / 差异按报废原因拆分）。
 
 ## 5. 验收标准
 
-- MES `mvn test` 全绿（M19 后 190）；前端 `npm run build` 通过。
+- MES `mvn test` 全绿（M20 后 196）；前端 `npm run build` 通过。
 - 真机：在已倒冲的工单上对 `MB` 单退 1 件 → 用料差异显示 `净耗 = 已扣 − 1`、差异为负；之后差异补领按净额正常补回；ERP 退料行 `cost_amount` 按原发料单价入账。
-- 浏览器：工单抽屉出现「用料差异」表与差异标签、倒冲记录出现已退/净耗列、M19 起差异区上方出现「退料按原因」摘要，0 个 `pageerror`。
+- 浏览器：工单抽屉出现「用料差异」表与差异标签、倒冲记录出现已退/净耗列，M19 起差异区上方出现「退料按原因」摘要、M20 起再出现「报废按原因」摘要与「已报废」列，0 个 `pageerror`。
 
 ## 6. 不做
 

@@ -149,12 +149,18 @@
         <div class="variance-tip">
           <span v-if="variance && variance.bomCode">BOM {{ variance.bomCode }} / {{ variance.bomVersion }}</span>
           <span v-else>工单没有 BOM，只列实际领料</span>
-          <span class="tip-sub">差异为负 = 少耗（负差异）；退料同时释放倒冲额度，未再补领就完工会被拦</span>
+          <span class="tip-sub">差异为负 = 少耗（负差异）；退料释放倒冲额度、不改净耗口径；报废（M20）只记账，不减净耗、不回补批次</span>
         </div>
         <div v-if="(variance?.returnedByReason || []).length" class="reason-summary">
           <span>退料按原因：</span>
           <el-tag v-for="r in variance.returnedByReason" :key="r.reason" size="small"
                   :type="r.reason === 'MATERIAL_DEFECT' ? 'danger' : 'info'" class="reason-tag">
+            {{ r.reasonLabel }} {{ r.qty }}
+          </el-tag>
+        </div>
+        <div v-if="(variance?.scrappedByReason || []).length" class="reason-summary">
+          <span>报废按原因：</span>
+          <el-tag v-for="r in variance.scrappedByReason" :key="r.reason" size="small" type="danger" class="reason-tag">
             {{ r.reasonLabel }} {{ r.qty }}
           </el-tag>
         </div>
@@ -185,6 +191,18 @@
           <el-table-column label="净耗" width="100">
             <template #default="{ row }">{{ row.netQty }}</template>
           </el-table-column>
+          <el-table-column label="已报废" width="110">
+            <template #default="{ row }">
+              <el-tooltip v-if="(row.scrappedByReason || []).length" placement="top">
+                <template #content>
+                  <div v-for="r in row.scrappedByReason" :key="r.reason">{{ r.reasonLabel }} {{ r.qty }}</div>
+                  <div class="tooltip-note">报废只记账：不减净耗、不回补批次</div>
+                </template>
+                <span class="reason-cell">{{ row.scrappedQty }}</span>
+              </el-tooltip>
+              <span v-else>{{ row.scrappedQty ?? 0 }}</span>
+            </template>
+          </el-table-column>
           <el-table-column label="差异" width="110">
             <template #default="{ row }">
               <el-tag :type="row.verdict === 'OVER' ? 'danger' : row.verdict === 'UNDER' ? 'success' : 'info'" size="small">
@@ -205,6 +223,9 @@
           </el-table-column>
           <el-table-column label="净耗" width="110">
             <template #default="{ row }">{{ row.netQty }}</template>
+          </el-table-column>
+          <el-table-column label="已报废" width="110">
+            <template #default="{ row }">{{ row.scrappedQty ?? 0 }}</template>
           </el-table-column>
         </el-table>
       </div>
@@ -732,6 +753,7 @@ onMounted(async () => {
 .reason-summary { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 13px; color: var(--el-text-color-secondary); }
 .reason-summary .reason-tag { margin-right: 2px; }
 .reason-cell { border-bottom: 1px dashed var(--el-border-color); cursor: help; }
+.tooltip-note { margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; }
 .exception-box { margin-top: 20px; }
 .hold-tip { display: flex; align-items: center; gap: 8px; color: #f56c6c; margin-top: 8px; }
 .check-summary {

@@ -58,7 +58,7 @@ public enum ErrorCode {
     BACKFLUSH_GAP_ON_COMPLETE(30039, "存在未清倒冲缺口，不可完工"),
     MATERIAL_RETURN_EXCEEDED(30034, "退料数量超出可退量"),
     MATERIAL_RETURN_CONFLICT(30035, "该领料单已有退料记录，不能整单红冲"),
-
+    MATERIAL_SCRAP_EXCEEDED(30040, "报废数量超出可报废量"),
     COLLECTOR_AUTH_FAILED(30037, "采集设备认证失败"),
     COLLECTOR_SIGNAL_INVALID(30038, "采集信号不合法"),
 

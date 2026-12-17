@@ -35,11 +35,14 @@ public class MaterialVarianceView {
     /** M19：整单退料按原因汇总（只列发生过的原因，顺序：料废 → 工艺变更 → 超领退回 → 其他） */
     private List<ReasonQty> returnedByReason = new ArrayList<>();
 
-    /** 退料按原因拆分的数量（行级与整单级共用） */
+    /** M20：整单报废按原因汇总（顺序：来料不良 → 加工损坏 → 试验消耗 → 其他） */
+    private List<ReasonQty> scrappedByReason = new ArrayList<>();
+
+    /** 退料/报废按原因拆分的数量（行级与整单级共用） */
     @Data
     public static class ReasonQty {
 
-        /** 码：MATERIAL_DEFECT / PROCESS_CHANGE / OVER_ISSUE / OTHER */
+        /** 码：退料用 ReturnReasons，报废用 ScrapReasons */
         private String reason;
 
         /** 中文名 */
@@ -67,6 +70,12 @@ public class MaterialVarianceView {
         /** 该物料退料按原因拆分（M19，仅列发生过的原因） */
         private List<ReasonQty> returnedByReason = new ArrayList<>();
 
+        /** 已报废数量（M20）：料废/损坏，不回可用库存，也不从净耗里扣 */
+        private BigDecimal scrappedQty;
+
+        /** 该物料报废按原因拆分（M20，仅列发生过的原因） */
+        private List<ReasonQty> scrappedByReason = new ArrayList<>();
+
         /** 净耗用 = 已发 − 已退 */
         private BigDecimal netQty;
 
@@ -90,6 +99,9 @@ public class MaterialVarianceView {
         private BigDecimal issuedQty;
 
         private BigDecimal returnedQty;
+
+        /** 已报废数量（M20） */
+        private BigDecimal scrappedQty;
 
         private BigDecimal netQty;
     }

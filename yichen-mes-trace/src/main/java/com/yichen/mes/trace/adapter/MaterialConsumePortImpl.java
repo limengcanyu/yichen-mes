@@ -70,8 +70,35 @@ public class MaterialConsumePortImpl implements MaterialConsumePort {
     }
 
     @Override
-    public List<BatchAllocation> allocate(Long materialId, BigDecimal qty) {
-        List<BatchAllocation> result = new ArrayList<>();
+    public String scrapForIssue(Long batchId, Long materialId, java.math.BigDecimal qty,
+                                Long workOrderId, Long operationTaskId, String reason) {
+        Batch batch = mustMatch(batchId, materialId);
+        batchService.scrap(batchId, qty, workOrderId, operationTaskId, reason);
+        return batch.getBatchNo();
+    }
+
+    @Override
+    public String reverseScrapForIssue(Long batchId, Long materialId, java.math.BigDecimal qty,
+                                       Long workOrderId, Long operationTaskId, String reason) {
+        Batch batch = mustMatch(batchId, materialId);
+        batchService.reverseScrap(batchId, qty, workOrderId, operationTaskId, reason);
+        return batch.getBatchNo();
+    }
+
+    private Batch mustMatch(Long batchId, Long materialId) {
+        Batch batch = batchService.getById(batchId);
+        if (batch == null) {
+            throw new BusinessException(ErrorCode.BATCH_NOT_FOUND);
+        }
+        if (materialId == null || !materialId.equals(batch.getMaterialId())) {
+            throw new BusinessException(ErrorCode.MATERIAL_BATCH_MISMATCH,
+                    "批次 " + batch.getBatchNo() + " 不属于物料 " + materialId);
+        }
+        return batch;
+    }
+
+    @Override
+    public List<BatchAllocation> allocate(Long materialId, BigDecimal qty) {        List<BatchAllocation> result = new ArrayList<>();
         if (materialId == null || qty == null || qty.compareTo(BigDecimal.ZERO) <= 0) {
             return result;
         }

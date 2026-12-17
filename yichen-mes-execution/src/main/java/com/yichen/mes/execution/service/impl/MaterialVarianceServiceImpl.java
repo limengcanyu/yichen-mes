@@ -12,12 +12,17 @@ import com.yichen.mes.execution.entity.MaterialIssue;
 import com.yichen.mes.execution.entity.MaterialIssueLine;
 import com.yichen.mes.execution.entity.MaterialReturn;
 import com.yichen.mes.execution.entity.MaterialReturnLine;
+import com.yichen.mes.execution.entity.MaterialScrap;
+import com.yichen.mes.execution.entity.MaterialScrapLine;
 import com.yichen.mes.execution.entity.ReturnReasons;
+import com.yichen.mes.execution.entity.ScrapReasons;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.mapper.MaterialIssueLineMapper;
 import com.yichen.mes.execution.mapper.MaterialIssueMapper;
 import com.yichen.mes.execution.mapper.MaterialReturnLineMapper;
 import com.yichen.mes.execution.mapper.MaterialReturnMapper;
+import com.yichen.mes.execution.mapper.MaterialScrapLineMapper;
+import com.yichen.mes.execution.mapper.MaterialScrapMapper;
 import com.yichen.mes.execution.service.MaterialVarianceService;
 import com.yichen.mes.execution.service.WorkOrderService;
 import lombok.RequiredArgsConstructor;
@@ -44,6 +49,7 @@ import java.util.Set;
 public class MaterialVarianceServiceImpl implements MaterialVarianceService {
 
     private static final String ISSUED = "ISSUED";
+    private static final String SCRAPPED = "SCRAPPED";
     private static final String ACTIVE = "ACTIVE";
     private static final BigDecimal ZERO = BigDecimal.ZERO;
 
@@ -53,6 +59,8 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
     private final MaterialIssueLineMapper issueLineMapper;
     private final MaterialReturnMapper returnMapper;
     private final MaterialReturnLineMapper returnLineMapper;
+    private final MaterialScrapMapper scrapMapper;
+    private final MaterialScrapLineMapper scrapLineMapper;
 
     @Override
     public MaterialVarianceView byWorkOrder(Long workOrderId) {
@@ -71,6 +79,9 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
         // M19：退料按原因拆分（行级 + 整单级共用一次聚合结果）
         Map<Long, Map<String, BigDecimal>> reasonSums = returnedByReason(docs);
         view.setReturnedByReason(sumAllReasons(reasonSums));
+        // M20：报废按原因拆分（报废不动净耗，只单独呈现"损失了多少"）
+        Map<Long, Map<String, BigDecimal>> scrapSums = scrappedByReason(docs);
+        view.setScrappedByReason(toScrapReasonList(sumAllScrapReasons(scrapSums)));
         Set<Long> planned = new HashSet<>();
 
         Bom bom = resolveBom(order);
@@ -94,6 +105,8 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
                 row.setIssuedQty(agg.issued);
                 row.setReturnedQty(agg.returned);
                 row.setReturnedByReason(toReasonList(reasonSums.get(line.getComponentMaterialId())));
+                row.setScrappedQty(agg.scrapped);
+                row.setScrappedByReason(toScrapReasonList(scrapSums.get(line.getComponentMaterialId())));
                 row.setNetQty(net);
                 row.setVariance(variance);
                 row.setBackflush(Boolean.TRUE.equals(line.getBackflush()));
@@ -114,6 +127,7 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
             extra.setMaterialCode(agg.materialCode);
             extra.setIssuedQty(agg.issued);
             extra.setReturnedQty(agg.returned);
+            extra.setScrappedQty(agg.scrapped);
             extra.setNetQty(agg.issued.subtract(agg.returned));
             view.getExtraLines().add(extra);
         }
@@ -136,6 +150,7 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
             agg.materialCode = line.getMaterialCode();
             agg.issued = agg.issued.add(nullSafe(line.getIssueQty()));
             agg.returned = agg.returned.add(nullSafe(line.getReturnedQty()));
+            agg.scrapped = agg.scrapped.add(nullSafe(line.getScrappedQty()));
         }
         return sums;
     }
@@ -179,6 +194,62 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
         return toReasonList(total);
     }
 
+    /**
+     * 工单报废按 (物料, 原因) 汇总（M20）：只看 SCRAPPED 的报废单，冲销单不计。
+     * 与退料同样两次 in 查询，不写 join。
+     */
+    private Map<Long, Map<String, BigDecimal>> scrappedByReason(List<MaterialIssue> docs) {
+        if (docs.isEmpty()) {
+            return new HashMap<>();
+        }
+        Set<Long> issueIds = new HashSet<>();
+        docs.forEach(doc -> issueIds.add(doc.getId()));
+        List<MaterialScrap> scraps = scrapMapper.selectList(Wrappers.<MaterialScrap>lambdaQuery()
+                .in(MaterialScrap::getIssueId, issueIds)
+                .eq(MaterialScrap::getStatus, SCRAPPED));
+        if (scraps.isEmpty()) {
+            return new HashMap<>();
+        }
+        Set<Long> scrapIds = new HashSet<>();
+        scraps.forEach(s -> scrapIds.add(s.getId()));
+        List<MaterialScrapLine> lines = scrapLineMapper.selectList(Wrappers.<MaterialScrapLine>lambdaQuery()
+                .in(MaterialScrapLine::getScrapId, scrapIds));
+        Map<Long, Map<String, BigDecimal>> sums = new LinkedHashMap<>();
+        for (MaterialScrapLine line : lines) {
+            String reason = line.getScrapReason() == null ? ScrapReasons.OTHER : line.getScrapReason();
+            sums.computeIfAbsent(line.getMaterialId(), key -> new LinkedHashMap<>())
+                    .merge(reason, nullSafe(line.getQty()), BigDecimal::add);
+        }
+        return sums;
+    }
+
+    private Map<String, BigDecimal> sumAllScrapReasons(Map<Long, Map<String, BigDecimal>> reasonSums) {
+        Map<String, BigDecimal> total = new LinkedHashMap<>();
+        reasonSums.values().forEach(byReason ->
+                byReason.forEach((reason, qty) -> total.merge(reason, qty, BigDecimal::add)));
+        return total;
+    }
+
+    /** 报废按 ScrapReasons 顺序输出（来料不良 → 加工损坏 → 试验消耗 → 其他） */
+    private List<MaterialVarianceView.ReasonQty> toScrapReasonList(Map<String, BigDecimal> byReason) {
+        List<MaterialVarianceView.ReasonQty> rows = new ArrayList<>();
+        if (byReason == null || byReason.isEmpty()) {
+            return rows;
+        }
+        for (String code : ScrapReasons.codes()) {
+            BigDecimal qty = byReason.get(code);
+            if (qty == null || qty.compareTo(ZERO) == 0) {
+                continue;
+            }
+            MaterialVarianceView.ReasonQty row = new MaterialVarianceView.ReasonQty();
+            row.setReason(code);
+            row.setReasonLabel(ScrapReasons.label(code));
+            row.setQty(qty);
+            rows.add(row);
+        }
+        return rows;
+    }
+
     /** 按字典顺序输出（料废 → 工艺变更 → 超领退回 → 其他），让「损失」永远排前面 */
     private List<MaterialVarianceView.ReasonQty> toReasonList(Map<String, BigDecimal> byReason) {
         List<MaterialVarianceView.ReasonQty> rows = new ArrayList<>();
@@ -206,7 +277,8 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
                 .eq(MaterialIssue::getStatus, ISSUED));
     }
 
-    private Bom resolveBom(WorkOrder order) {        if (order.getBomId() != null) {
+    private Bom resolveBom(WorkOrder order) {
+        if (order.getBomId() != null) {
             return bomService.getById(order.getBomId());
         }
         return order.getProductMaterialId() == null
@@ -224,5 +296,7 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
         private BigDecimal issued = ZERO;
 
         private BigDecimal returned = ZERO;
+
+        private BigDecimal scrapped = ZERO;
     }
 }

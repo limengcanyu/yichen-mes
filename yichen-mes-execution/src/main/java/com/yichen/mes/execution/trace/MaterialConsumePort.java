@@ -31,6 +31,19 @@ public interface MaterialConsumePort {
                            Long workOrderId, Long operationTaskId, String reason);
 
     /**
+     * 报废标记（M20）：只写 SCRAP 谱系边，**不动批次余量与状态**。
+     * 料在发料那一刻已从批次扣走，再扣一次就是双扣；且批次可能已 CONSUMED，扣不动。
+     *
+     * @return 批次号（回写行上，便于列表展示）
+     */
+    String scrapForIssue(Long batchId, Long materialId, BigDecimal qty,
+                         Long workOrderId, Long operationTaskId, String reason);
+
+    /** 报废冲销（对标 SAP 552）：只写 SCRAP_REVERSE 谱系边，不动批次余量 */
+    String reverseScrapForIssue(Long batchId, Long materialId, BigDecimal qty,
+                                Long workOrderId, Long operationTaskId, String reason);
+
+    /**
      * 倒冲选批（FEFO）：在可用批次里按「先到期先出，无到期日按先进先出」分配。
      * 库存不足时按可用量部分分配，不抛异常——缺口由调用方记异常事件。
      *

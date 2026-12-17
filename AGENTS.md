@@ -161,8 +161,11 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 56. **自定义配置项的环境变量要带完整前缀**：`@ConfigurationProperties(prefix = "yichen.mes.erp")` 只认 `YICHEN_MES_ERP_DEFAULT_WAREHOUSE_ID`；写成 `DEFAULT_WAREHOUSE_ID` 绑不上（`application.yml` 里刻意没写死默认值），表现为完工回写投递失败「未配置 yichen.mes.erp.default-warehouse-id」
 57. **退料原因落行不落头，也不参与净额/成本**：一次退料里不同物料原因不同是常态，原因只在 `wo_material_return_line.return_reason`；它只用于报表拆分，不改变数量、库存、成本口径（硬塞进 ERP `inv_transaction` 只能靠 remark，是倒退）。码表只在后端 `ReturnReasons` 维护一份，前端 `GET /execution/return-reasons` 拉取，别在前端复制
 58. **`wo_material_issue_line.returned_qty` 的「没退过」是 `0.0000` 不是 NULL**：V19 DDL 给了 `DEFAULT 0`，断言「被拒的退料没动过这个数」要写 `compareTo(BigDecimal.ZERO) == 0`，写 `assertNull` 必红
+59. **报废别扣批次，别推 ERP**：料在发料那一刻已从批次与 ERP 原料仓扣过，报废再扣一次是双扣；且 `BatchService.consume()` 会把批次扣到 0 变 `CONSUMED`，之后真要再用就报「批次已消耗」——「料废了却报不出废」。报废只写 `SCRAP` / `SCRAP_REVERSE` 谱系边 + 累加行 `scrapped_qty`，批次余量、批次状态、ERP 库存三者都不碰（验收断言就查这三样没变）
+60. **`States.assertTransition` 对 `from == to` 是幂等放行**：直接靠状态机挡「重复冲销/重复红冲」是挡不住的（`REVERSED → REVERSED` 不报错），二次冲销会把 `scrapped_qty` 再减一遍。凡是「不可重复的终态动作」，都要在进状态机之前显式判 `已冲销` 并抛 `ILLEGAL_TRANSITION`
+61. **同一测试类里两个 `Line` DTO 的私有构造辅助方法不能用同一个名字**：`scrapLine(...)` 与 `returnLine(...)` 参数完全同型（`Long, String, String`），同名即编译期 duplicate method；报废与退料同测时一定撞
 
-## 7. 当前进度（2026-12-17，M19 完成）
+## 7. 当前进度（2026-12-17，M20 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -201,8 +204,9 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 - **M17 完工回写带生产日期（无迁移）**：`StockWriteRequest` 补齐 `supplierBatchNo / productionDate / expiryDate / shelfLifeDays / strategy`（与 ERP 同名类一一对应，缺字段就是「签名通过、接口 200、数据静默丢失」）；`WorkOrderCompletedPayload` 加 `completedDate`，`writeOutbox` 取 `actualEndTime` 的日期（**不用 `planEndTime`**：批次效期是事实记录，按计划日期算会把货架寿命算早），缺失时当天兜底；`WorkOrderCompletedHandler` 透传为 `productionDate`。**MES 不维护保质期也不算失效日期** —— 那是 ERP 物料主数据（SAP MHDHB）的责任，MES 只报「哪天生产的」
 - **M18 用量口径净额化与倒冲收尾（无迁移）**：新增 `BackflushGapCalculator`（`netBackflushIssued` / `gaps` / `describe`）作为唯一净额口径，倒冲封顶、手工领料额度（`assertCumulative`）、完工缺口校验全部按 Σ(已领 − 已退)；`supplement` 加状态守卫（仅 `RELEASED/IN_PROGRESS/ON_HOLD`）并把「DONE 就拒绝」改为按净额算 gap（`planned == 0` 且真冲满才抛 30036）；`POST /orders/{id}/complete` 增 `force`（默认校验缺口抛新码 `30039`，`force=true` 写 `BACKFLUSH_GAP_ON_COMPLETE` 异常事件 + 工单备注留痕）；新增 `GET /orders/{id}/backflush/gap` 让前端直接展示缺口（损耗率公式复刻必走偏、不同物料量纲不可加，不能放前端自己汇总）。顺带修 `GET /base/operations` 的 500（chain wrapper 进分页插件）
 - **M19 退料原因分类（V26）**：`wo_material_return_line` 加 `return_reason VARCHAR(32) DEFAULT 'OTHER'`，四个码 `MATERIAL_DEFECT 料废` / `PROCESS_CHANGE 工艺变更` / `OVER_ISSUE 超领退回` / `OTHER 其他`（对标 SAP 261/262 的 reason for movement、Oracle reason code）。**原因落行不落头**：一次退料里不同物料原因不同是常态；不传默认 `OTHER`、非法码抛 10001 并点名物料与可选范围（整单不落库）。码表只在后端 `ReturnReasons` 维护一份，前端用 `GET /api/v1/execution/return-reasons` 拉取。`GET /orders/{id}/material-variance` 增整单 `returnedByReason` 与行级同名数组（`reason/reasonLabel/qty`，按 料废→工艺变更→超领退回→其他 顺序，数量 0 不出现）。**原因只用于报表拆分，不参与净额/成本/库存**：不设「质量不合格」（与料废库存语义重复）、不做原因量级校验、不按原因走审批流、不做科目映射、不推给 ERP（`inv_transaction` 无原因维度）。前端：退料弹窗「退料原因」下拉（默认其他）、退料单明细原因列、工单差异区「退料按原因」摘要 + 「已退」列 tooltip。设计见 `docs/material-return-reason-design.md`
+- **M20 生产报废单（V27）**：料在线上坏了要有「废掉」的结局，而不是只能退回库房（`wo_material_scrap` / `wo_material_scrap_line`，单号 `SC`，一次过账无草稿）。**报废不动库存**：只写 `SCRAP` 谱系边 + 累加 `wo_material_issue_line.scrapped_qty`，不改 `tr_batch.remaining_qty`/状态、不推 ERP 入库或出库、不生成凭证 —— 料在发料那一刻已经扣过批次与 ERP 原料仓，再算一次就是双扣（`consume()` 还会把批次扣到 0 变 `CONSUMED`，下次真要用就报「批次已消耗」）。**报废不减净耗**：净耗仍是 已发 − 已退，把损失扣进净耗等于把报废美化成「少耗」；差异视图因此单列 `scrappedQty` / `scrappedByReason`（整单 + 行级 + 计划外行）。退料与报废**共用可处理池** `已发 − 已退 − 已报废`，退料校验同步减 scrapped。原因码独立 `ScrapReasons` 四码 `MATERIAL_DEFECT 来料不良` / `PROCESS_DEFECT 加工损坏` / `TEST_CONSUME 试验消耗` / `OTHER 其他`（不复用 `ReturnReasons`：退料的「料废」是退回库房，报废的「来料不良」是不能再用），不传默认 `OTHER`、非法码抛 10001 点名物料与可选范围。冲销（对标 SAP 552）写 `SCRAP_REVERSE` 边并减回数量，**重复冲销显式拒绝**（`States.assertTransition` 对 from==to 幂等放行，二次减回会把额度改错）。不做：工序报废（报工 `scrapQty` 已覆盖）、报废回用/报废入库、审批流、金额与凭证、独立报废列表页。设计见 `docs/material-scrap-design.md`
 
-**测试**：190 个 `@Test`，32 个测试类——倒冲净额 6、净需求推送 10（含 M12-A 进度合并/降级 2）、净需求汇总 11（含 M12-B 扣在途/在途未知 2）、多级 BOM 展开 8、BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 9（含红冲投递 1、M17 生产日期透传 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 6（含 M17 生产日期 1）、倒冲差异补领 5、**退料原因 4（M19）**、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
+**测试**：196 个 `@Test`，33 个测试类——倒冲净额 6、净需求推送 10（含 M12-A 进度合并/降级 2）、净需求汇总 11（含 M12-B 扣在途/在途未知 2）、多级 BOM 展开 8、BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 9（含红冲投递 1、M17 生产日期透传 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 6（含 M17 生产日期 1）、倒冲差异补领 5、**退料原因 4（M19）**、**生产报废 6（M20）**、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
 
 **前端质量**：17 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
@@ -215,6 +219,8 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 **真机验收（M8-B3 齐套校验）**：V17 迁移成功（`sys_role` 补 `doc_no`）；探针工单（计划 50）`shortage-check` 返回 `ready=false`、`MAT-001` 需求 105 / 结存 100 / 缺口 5、`unknownCount=1`；直接下达返回 `30032 物料不齐套：MAT-001 缺 5` 且状态仍 `SCHEDULED` 无任务；`force=true` 下达成功、生成 1 个任务并落 `wo_exception_event`（`MATERIAL_SHORTAGE / OPEN / 强制下达（缺料）：MAT-001 缺 5`）；计划 20 的工单 `ready=true` 正常下达。浏览器 14 条断言全绿（缺料标记、明细缺口、库存未知提示、仅强制下达、二次确认含异常提示、强制下达后已下达、齐套正常下达、0 pageerror），脚本 `/tmp/pw/browser-m16.cjs`；6 路由冒烟 `/tmp/pw/smoke-pages.cjs` 全 PASS。回归中顺带修掉 5 个页面「ref 直接塞进请求参数」导致列表 500（踩坑 23）。
 
 **真机验收（M8-D 倒冲差异补领）**：V20 迁移成功。历史 `BF202612160002`（`WO202612160012`，需 84 实扣 79 差 5）补领 → 新单 `MB202612160003`（`BACKFLUSH/ISSUED`，remark「倒冲差异补领：BF202612160002」）、批次 49→44、累计倒冲 84 = 需求、流水 `DONE`/`supplementedQty=5`；ERP `MES_OUT -5`。再演一轮完整缺料：`WO202612160014`（计划 40，需求 84）报工 → `BF202612160003 PARTIAL`（实扣 44 差 40），补批次 50 后**浏览器点「补领」** → `MB202612160005` 扣 40、状态变「已扣料」、补领量 40、累计仍 84；ERP 侧因结存只有 2 被拒成 `DEAD`，用 ERP 盘点（`CK20261216-001` 调到 200）+ MES Outbox 重投把 `MB...004/005` 补投成功，ERP 台账余额链 200→192→148→108 自洽。浏览器 12 条断言全绿（列表定位、部分扣料标签、补领按钮、确认框口径、成功提示、状态转已扣料、补领量 40、DONE 无补领按钮、0 pageerror），脚本 `/tmp/pw/browser-m19.cjs`
+
+**真机验收（M20 生产报废）**：V27 迁移成功。`GET /execution/scrap-reasons` 返回 4 项（来料不良/加工损坏/试验消耗/其他）；对 `MB202612170004` 传 `reason=BAD_CODE` → `10001 物料 MAT-002 的报废原因 BAD_CODE 不在可选范围（…）` 且不落单；报废 2 件 `MATERIAL_DEFECT` → `SC202612170001`，**批次 `MAT-002-20261216-9001` 余量 8.0000 / 状态 AVAILABLE 前后完全一致**，`tr_genealogy_edge` 只多一条 `SCRAP 2.0000 报废 SC202612170001 来料不良`；再报 8 → `30040 物料 MAT-002 可报废 5，本次报 8`；不传原因报 1 → `SC202612170002 / OTHER / 其他`；此时退 5 → `30034 物料 MAT-002 可退 4，本次退 5`（共用池生效）；`material-variance` 整单 `scrappedByReason = 来料不良 2 / 其他 1`、行级 `已报废 3`、净耗仍 7、差异 −3；冲销 `SC202612170001` → `REVERSED`、`scrapped_qty` 由 3 回 1、写 `SCRAP_REVERSE 2.0000` 且原 `SCRAP` 边保留；重复冲销 → `30003 报废单 SC202612170001 已冲销，不能重复冲销`。浏览器 23 条断言全绿（报废弹窗说明/可报废列/原因默认其他/四选项、报废记录与状态 tag、明细中文原因、工单差异区「报废按原因」+「已报废」列且净耗不变、冲销二次确认与「已冲销」、0 pageerror），脚本 `/tmp/pw/browser-m20.cjs`
 
 **真机验收（M12-B 净需求扣在途）**：`PO20261216-002` 订 414 已收 100 → 签名 GET `in-transit` 回 `purchaseOrderQty=314`；MES 需求汇总页 MAT-002 行显示「需求 514 / 已发 10 / 结存 90 / 在途 314 / 未出库 504 / 建议采购量 100 / 金额 320」并标「缺料」。临时摘掉 `purchase:read` 后该行变「在途未知」、建议采购量为空、`inTransitUnknownCount=1`，恢复 scope 立即回到 `100`。浏览器 10 条断言全绿、0 pageerror，脚本 `/tmp/pw/browser-m32.cjs`
 
@@ -256,7 +262,7 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 3. ~~质检库存维度~~（ERP M14 已完成，V28；放行已由 M15 自动完成，无需人工开转移单）
 4. （M13-D 候选，已决定暂缓）与 ERP 合并部署：共享 network + 顶层 `deploy-all.sh` + 开放平台应用种子，见 `docs/deploy-design.md` §8
 
-**验收标准**：`mvn test` 通过（190 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（196 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

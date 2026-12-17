@@ -38,6 +38,15 @@ public interface BatchService extends IService<Batch> {
     /** 产出成品批次：创建 PRODUCT 批次 + 写谱系边（投入批次 → 产出批次） */
     Batch produce(String materialCode, BigDecimal qty, Long workOrderId, List<Long> inputBatchIds);
 
+    /**
+     * 报废标记（M20）：只写 SCRAP 谱系边，不动 remainingQty、不改状态。
+     * 料在发料时已经从批次扣走，报废是「车间这批料没了」，对可用量没有影响。
+     */
+    GenealogyEdge scrap(Long batchId, BigDecimal qty, Long workOrderId, Long operationTaskId, String reason);
+
+    /** 报废冲销（对标 SAP 552）：只写 SCRAP_REVERSE 谱系边，不动 remainingQty */
+    GenealogyEdge reverseScrap(Long batchId, BigDecimal qty, Long workOrderId, Long operationTaskId, String reason);
+
     /** 按批次号查询 */
     Batch getByBatchNo(String batchNo);
 }

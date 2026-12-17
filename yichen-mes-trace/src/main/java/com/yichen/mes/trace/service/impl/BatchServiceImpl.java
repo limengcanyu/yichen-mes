@@ -167,6 +167,37 @@ public class BatchServiceImpl extends ServiceImpl<BatchMapper, Batch> implements
         return getOne(Wrappers.<Batch>lambdaQuery().eq(Batch::getBatchNo, batchNo), false);
     }
 
+    /**
+     * 报废标记（M20）：只落谱系边，**不动 remainingQty、不改状态**。
+     * 料在发料那一刻已经从批次扣走，报废是车间这批料没了；再扣一次就是双扣，
+     * 且批次扣到 0 会变 CONSUMED，扣不动等于「料废了却报不出废」。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public GenealogyEdge scrap(Long batchId, BigDecimal qty, Long workOrderId,
+                               Long operationTaskId, String reason) {
+        return writeScrapEdge("SCRAP", batchId, qty, workOrderId, operationTaskId, reason);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public GenealogyEdge reverseScrap(Long batchId, BigDecimal qty, Long workOrderId,
+                                      Long operationTaskId, String reason) {
+        return writeScrapEdge("SCRAP_REVERSE", batchId, qty, workOrderId, operationTaskId, reason);
+    }
+
+    private GenealogyEdge writeScrapEdge(String type, Long batchId, BigDecimal qty, Long workOrderId,
+                                         Long operationTaskId, String reason) {
+        mustGet(batchId);
+        if (qty == null || qty.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "报废数量必须大于 0");
+        }
+        GenealogyEdge edge = newEdge(batchId, null, qty, workOrderId, operationTaskId, type);
+        edge.setRemark(reason);
+        edgeMapper.insert(edge);
+        return edge;
+    }
+
     private GenealogyEdge newEdge(Long inputId, Long outputId, BigDecimal qty,
                                   Long orderId, Long taskId, String type) {
         if (inputId == null && outputId == null) {

@@ -15,7 +15,18 @@ export const materialIssueApi = {
   createReturn: (id: number, data: any) => request.post(`${base}/${id}/returns`, data),
   returns: (id: number) => request.get(`${base}/${id}/returns`),
   /** 退料原因字典（M19） */
-  returnReasons: () => request.get('/v1/execution/return-reasons')
+  returnReasons: () => request.get('/v1/execution/return-reasons'),
+  /** 报废（M20）：按领料行报，只记账不动库存 */
+  createScrap: (id: number, data: any) => request.post(`${base}/${id}/scraps`, data),
+  scraps: (id: number) => request.get(`${base}/${id}/scraps`),
+  /** 报废原因字典（M20） */
+  scrapReasons: () => request.get('/v1/execution/scrap-reasons')
+}
+
+/** 报废单列表/详情（跨单据查询用） */
+export const materialScrapApi = {
+  detail: (id: number) => request.get(`/v1/execution/scraps/${id}`),
+  reverse: (id: number) => request.post(`/v1/execution/scraps/${id}/reverse`)
 }
 
 /** 退料单列表/详情（跨单据查询用） */

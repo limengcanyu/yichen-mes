@@ -29,7 +29,9 @@
           <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="issueTime" label="发料时间" min-width="170" />
+      <el-table-column label="发料时间" min-width="160">
+        <template #default="{ row }">{{ fmtTime(row.issueTime) }}</template>
+      </el-table-column>
       <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
       <el-table-column prop="createdTime" label="创建时间" min-width="170" />
       <el-table-column label="操作" width="250" fixed="right">
@@ -129,23 +131,25 @@
           <el-tag :type="statusType(detail.header.status)" size="small">{{ statusLabel(detail.header.status) }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="工单号">{{ detail.header.workOrderDocNo }}</el-descriptions-item>
-        <el-descriptions-item label="发料时间">{{ detail.header.issueTime || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="发料时间">{{ fmtTime(detail.header.issueTime) }}</el-descriptions-item>
         <el-descriptions-item label="备注">{{ detail.header.remark || '-' }}</el-descriptions-item>
       </el-descriptions>
       <el-table :data="detail?.lines || []" border size="small" class="detail-table">
-        <el-table-column prop="lineNo" label="行号" width="70" />
-        <el-table-column prop="materialId" label="物料 ID" width="150" />
+        <el-table-column prop="lineNo" label="行号" width="60" />
         <el-table-column prop="materialCode" label="物料编码" width="130" />
-        <el-table-column prop="requiredQty" label="需求量" width="110" />
-        <el-table-column prop="issueQty" label="实发量" width="110" />
-        <el-table-column prop="batchNo" label="批次号" min-width="180" />
-        <el-table-column label="已退" width="100">
+        <el-table-column prop="requiredQty" label="需求量" width="90" />
+        <el-table-column prop="issueQty" label="实发量" width="90" />
+        <el-table-column prop="batchNo" label="批次号" min-width="150" />
+        <el-table-column label="已退" width="80">
           <template #default="{ row }">{{ row.returnedQty ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="可退" width="100">
+        <el-table-column label="已报废" width="85">
+          <template #default="{ row }">{{ row.scrappedQty ?? 0 }}</template>
+        </el-table-column>
+        <el-table-column label="可处理" width="85">
           <template #default="{ row }">{{ returnableOf(row) }}</template>
         </el-table-column>
-        <el-table-column prop="status" label="行状态" width="130">
+        <el-table-column prop="status" label="行状态" width="120">
           <template #default="{ row }">
             <el-tag :type="row.status === 'RETURNED' ? 'info' : row.status === 'PARTIAL_RETURNED' ? 'warning' : 'success'" size="small">
               {{ lineStatusLabel(row.status) }}
@@ -162,11 +166,40 @@
       </div>
       <el-table :data="returns" border size="small" empty-text="暂无退料记录">
         <el-table-column prop="docNo" label="退料单号" min-width="170" />
-        <el-table-column prop="returnTime" label="退料时间" min-width="170" />
+        <el-table-column label="退料时间" min-width="160">
+          <template #default="{ row }">{{ fmtTime(row.returnTime) }}</template>
+        </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip />
         <el-table-column label="操作" width="90">
           <template #default="{ row }">
             <el-button link type="primary" @click="openReturnDetail(row)">明细</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="return-head">
+        <span>报废记录</span>
+        <el-button
+          v-if="detail?.header?.status === 'ISSUED' && scrapableLines.length"
+          type="danger" plain size="small" @click="openScrap">报废</el-button>
+      </div>
+      <el-table :data="scraps" border size="small" empty-text="暂无报废记录">
+        <el-table-column prop="docNo" label="报废单号" min-width="170" />
+        <el-table-column label="报废时间" min-width="160">
+          <template #default="{ row }">{{ fmtTime(row.scrapTime) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 'REVERSED' ? 'info' : 'danger'" size="small">
+              {{ row.status === 'REVERSED' ? '已冲销' : '已报废' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
+        <el-table-column label="操作" width="150">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openScrapDetail(row)">明细</el-button>
+            <el-button v-if="row.status === 'SCRAPPED'" link type="danger" @click="reverseScrap(row)">冲销</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -220,13 +253,62 @@
         <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
       </el-table>
     </el-dialog>
+
+    <!-- 报废（M20） -->
+    <el-dialog v-model="scrapVisible" title="报废（按领料行报报废）" width="720px">
+      <el-alert type="info" :closable="false" show-icon
+        title="报废只记账、不动库存：料在发料时已从批次与 ERP 原料仓扣过，报废不再回补；报废后该行不能再退同样的数量。"
+        class="mb12" />
+      <el-table :data="scrapForm.lines" border size="small">
+        <el-table-column prop="materialCode" label="物料编码" min-width="130" />
+        <el-table-column prop="batchNo" label="批次号" min-width="170">
+          <template #default="{ row }">{{ row.batchNo || '无批次' }}</template>
+        </el-table-column>
+        <el-table-column label="已发" width="90">
+          <template #default="{ row }">{{ row.issueQty }}</template>
+        </el-table-column>
+        <el-table-column label="可报废" width="100">
+          <template #default="{ row }">{{ row.scrapable }}</template>
+        </el-table-column>
+        <el-table-column label="报废数量" width="150">
+          <template #default="{ row }">
+            <el-input-number v-model="row.qty" :min="0" :max="Number(row.scrapable)" :precision="4"
+              :controls="false" size="small" style="width: 100%" />
+          </template>
+        </el-table-column>
+        <el-table-column label="报废原因" width="150">
+          <template #default="{ row }">
+            <el-select v-model="row.reason" size="small" filterable style="width: 100%">
+              <el-option v-for="r in scrapReasons" :key="r.value" :label="r.label" :value="r.value" />
+            </el-select>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-input v-model="scrapForm.remark" class="mt12" placeholder="报废备注（可选，原因请在上表选择）" maxlength="200" />
+      <template #footer>
+        <el-button @click="scrapVisible = false">取消</el-button>
+        <el-button type="danger" :loading="scrapSaving" @click="submitScrap">确认报废</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 报废单明细 -->
+    <el-dialog v-model="scrapDetailVisible" :title="`报废单 - ${scrapDetail?.header?.docNo || ''}`" width="620px">
+      <el-table :data="scrapDetail?.lines || []" border size="small">
+        <el-table-column prop="lineNo" label="行号" width="70" />
+        <el-table-column prop="materialCode" label="物料编码" min-width="130" />
+        <el-table-column prop="batchNo" label="批次号" min-width="170" />
+        <el-table-column prop="qty" label="报废数量" width="120" />
+        <el-table-column prop="scrapReasonLabel" label="报废原因" width="110" />
+        <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
+      </el-table>
+    </el-dialog>
   </el-card>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { materialIssueApi, materialReturnApi } from '@/api/issue'
+import { materialIssueApi, materialReturnApi, materialScrapApi } from '@/api/issue'
 import { workOrderApi } from '@/api/execution'
 import { batchApi } from '@/api/trace'
 import { materialApi } from '@/api/material'
@@ -275,6 +357,24 @@ async function loadReturnReasons() {
   } catch {
     // 字典拉不到时退化为空下拉，不阻塞退料（后端默认 OTHER）
     returnReasons.value = []
+  }
+}
+
+/** 报废（M20）：记录、字典、弹窗状态 */
+const scraps = ref<any[]>([])
+const scrapReasons = ref<{ value: string; label: string }[]>([])
+const scrapVisible = ref(false)
+const scrapSaving = ref(false)
+const scrapForm = reactive<any>({ issueId: null, remark: '', lines: [] })
+const scrapDetailVisible = ref(false)
+const scrapDetail = ref<any>(null)
+
+async function loadScrapReasons() {
+  try {
+    scrapReasons.value = (await materialIssueApi.scrapReasons()) as unknown as any[]
+  } catch {
+    // 字典拉不到时退化为空下拉，不阻塞报废（后端默认 OTHER）
+    scrapReasons.value = []
   }
 }
 const returnDetailVisible = ref(false)
@@ -390,18 +490,29 @@ async function openDetail(row: any) {
     return
   }
   returns.value = []
+  scraps.value = []
   detailVisible.value = true
   try {
     returns.value = (await materialIssueApi.returns(row.id)) as any
   } catch (e: any) {
     ElMessage.error(e?.message || '退料记录加载失败')
   }
+  try {
+    scraps.value = (await materialIssueApi.scraps(row.id)) as any
+  } catch (e: any) {
+    ElMessage.error(e?.message || '报废记录加载失败')
+  }
 }
 
-/** 一行的可退量：已发 - 已退，行已整行退回则为 0 */
+/** 后端 LocalDateTime 直出是 2026-12-17T20:12:20.645277，列表里要截到秒 */
+function fmtTime(v?: string) {
+  return v ? String(v).replace('T', ' ').slice(0, 19) : '-'
+}
+
+/** 一行的可处理量：已发 − 已退 − 已报废（退料与报废共用同一个池） */
 function returnableOf(row: any) {
   if (row.status === 'RETURNED' || row.status === 'REVERSED') return 0
-  const left = Number(row.issueQty || 0) - Number(row.returnedQty || 0)
+  const left = Number(row.issueQty || 0) - Number(row.returnedQty || 0) - Number(row.scrappedQty || 0)
   return left > 0 ? Number(left.toFixed(4)) : 0
 }
 
@@ -459,6 +570,77 @@ async function openReturnDetail(row: any) {
     returnDetailVisible.value = true
   } catch (e: any) {
     ElMessage.error(e?.message || '退料明细加载失败')
+  }
+}
+
+// ---------------------------------------------------------------- 报废（M20）
+
+const scrapableLines = computed(() => (detail.value?.lines || []).filter((l: any) => returnableOf(l) > 0))
+
+function openScrap() {
+  scrapForm.issueId = detail.value?.header?.id
+  scrapForm.remark = ''
+  scrapForm.lines = scrapableLines.value.map((l: any) => ({
+    issueLineId: l.id,
+    materialCode: l.materialCode,
+    batchNo: l.batchNo,
+    issueQty: l.issueQty,
+    scrapable: returnableOf(l),
+    reason: 'OTHER',
+    qty: 0
+  }))
+  scrapVisible.value = true
+}
+
+async function submitScrap() {
+  const picked = scrapForm.lines.filter((l: any) => Number(l.qty) > 0)
+  if (!picked.length) return ElMessage.warning('请填写至少一行的报废数量')
+  if (picked.some((l: any) => Number(l.qty) > Number(l.scrapable))) return ElMessage.warning('报废数量不能超过可报废量')
+  scrapSaving.value = true
+  try {
+    await materialIssueApi.createScrap(scrapForm.issueId, {
+      remark: scrapForm.remark || null,
+      lines: picked.map((l: any) => ({
+        issueLineId: String(l.issueLineId),
+        qty: Number(l.qty),
+        reason: l.reason || 'OTHER',
+        remark: null
+      }))
+    })
+    ElMessage.success('已报废')
+    scrapVisible.value = false
+    await openDetail({ id: scrapForm.issueId })
+    load()
+  } catch (e: any) {
+    ElMessage.error(e?.message || '报废失败')
+  } finally {
+    scrapSaving.value = false
+  }
+}
+
+async function openScrapDetail(row: any) {
+  try {
+    scrapDetail.value = await materialScrapApi.detail(row.id)
+    scrapDetailVisible.value = true
+  } catch (e: any) {
+    ElMessage.error(e?.message || '报废明细加载失败')
+  }
+}
+
+async function reverseScrap(row: any) {
+  try {
+    await ElMessageBox.confirm(
+      `确认冲销报废单 ${row.docNo} 吗？已报废数量会退回可处理池（报废的料实物不会回来）。`,
+      '报废冲销', { type: 'warning', confirmButtonText: '冲销', cancelButtonText: '取消' })
+  } catch {
+    return
+  }
+  try {
+    await materialScrapApi.reverse(row.id)
+    ElMessage.success('已冲销')
+    await openDetail({ id: scrapForm.issueId || detail.value?.header?.id })
+  } catch (e: any) {
+    ElMessage.error(e?.message || '冲销失败')
   }
 }
 
@@ -589,6 +771,7 @@ function statusLabel(status: string) {
 onMounted(() => {
   load(1)
   loadReturnReasons()
+  loadScrapReasons()
 })
 </script>
 
