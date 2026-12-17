@@ -151,6 +151,13 @@
           <span v-else>工单没有 BOM，只列实际领料</span>
           <span class="tip-sub">差异为负 = 少耗（负差异）；退料同时释放倒冲额度，未再补领就完工会被拦</span>
         </div>
+        <div v-if="(variance?.returnedByReason || []).length" class="reason-summary">
+          <span>退料按原因：</span>
+          <el-tag v-for="r in variance.returnedByReason" :key="r.reason" size="small"
+                  :type="r.reason === 'MATERIAL_DEFECT' ? 'danger' : 'info'" class="reason-tag">
+            {{ r.reasonLabel }} {{ r.qty }}
+          </el-tag>
+        </div>
         <el-table :data="variance?.lines || []" border size="small" v-loading="varianceLoading">
           <el-table-column prop="materialCode" label="物料" min-width="140">
             <template #default="{ row }">
@@ -165,7 +172,15 @@
             <template #default="{ row }">{{ row.issuedQty }}</template>
           </el-table-column>
           <el-table-column label="已退" width="100">
-            <template #default="{ row }">{{ row.returnedQty }}</template>
+            <template #default="{ row }">
+              <el-tooltip v-if="(row.returnedByReason || []).length" placement="top">
+                <template #content>
+                  <div v-for="r in row.returnedByReason" :key="r.reason">{{ r.reasonLabel }} {{ r.qty }}</div>
+                </template>
+                <span class="reason-cell">{{ row.returnedQty }}</span>
+              </el-tooltip>
+              <span v-else>{{ row.returnedQty }}</span>
+            </template>
           </el-table-column>
           <el-table-column label="净耗" width="100">
             <template #default="{ row }">{{ row.netQty }}</template>
@@ -714,6 +729,9 @@ onMounted(async () => {
 .variance-box { margin-bottom: 8px; }
 .variance-tip { display: flex; gap: 12px; align-items: baseline; margin-bottom: 8px; font-size: 13px; }
 .variance-tip .tip-sub { color: var(--el-text-color-secondary); }
+.reason-summary { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 13px; color: var(--el-text-color-secondary); }
+.reason-summary .reason-tag { margin-right: 2px; }
+.reason-cell { border-bottom: 1px dashed var(--el-border-color); cursor: help; }
 .exception-box { margin-top: 20px; }
 .hold-tip { display: flex; align-items: center; gap: 8px; color: #f56c6c; margin-top: 8px; }
 .check-summary {

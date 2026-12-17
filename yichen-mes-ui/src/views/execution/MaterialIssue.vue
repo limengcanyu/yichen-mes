@@ -194,8 +194,15 @@
             <el-input-number v-model="row.qty" :min="0" :max="Number(row.returnable)" :precision="4" :controls="false" size="small" style="width: 100%" />
           </template>
         </el-table-column>
+        <el-table-column label="退料原因" width="150">
+          <template #default="{ row }">
+            <el-select v-model="row.reason" size="small" filterable style="width: 100%">
+              <el-option v-for="r in returnReasons" :key="r.value" :label="r.label" :value="r.value" />
+            </el-select>
+          </template>
+        </el-table-column>
       </el-table>
-      <el-input v-model="returnForm.remark" class="mt12" placeholder="退料原因（可选）" maxlength="200" />
+      <el-input v-model="returnForm.remark" class="mt12" placeholder="退料备注（可选，原因请在上表选择）" maxlength="200" />
       <template #footer>
         <el-button @click="returnVisible = false">取消</el-button>
         <el-button type="primary" :loading="returnSaving" @click="submitReturn">确认退料</el-button>
@@ -209,6 +216,8 @@
         <el-table-column prop="materialCode" label="物料编码" min-width="130" />
         <el-table-column prop="batchNo" label="批次号" min-width="170" />
         <el-table-column prop="qty" label="退料数量" width="120" />
+        <el-table-column prop="returnReasonLabel" label="退料原因" width="110" />
+        <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
       </el-table>
     </el-dialog>
   </el-card>
@@ -256,6 +265,18 @@ const returns = ref<any[]>([])
 const returnVisible = ref(false)
 const returnSaving = ref(false)
 const returnForm = reactive<any>({ issueId: null, remark: '', lines: [] })
+
+/** 退料原因字典（M19，字典只在后端维护一处） */
+const returnReasons = ref<{ value: string; label: string }[]>([])
+
+async function loadReturnReasons() {
+  try {
+    returnReasons.value = (await materialIssueApi.returnReasons()) as unknown as any[]
+  } catch {
+    // 字典拉不到时退化为空下拉，不阻塞退料（后端默认 OTHER）
+    returnReasons.value = []
+  }
+}
 const returnDetailVisible = ref(false)
 const returnDetail = ref<any>(null)
 const detail = ref<any>(null)
@@ -400,6 +421,7 @@ function openReturn() {
     batchNo: l.batchNo,
     issueQty: l.issueQty,
     returnable: returnableOf(l),
+    reason: 'OTHER',
     qty: 0
   }))
   returnVisible.value = true
@@ -413,7 +435,12 @@ async function submitReturn() {
   try {
     await materialIssueApi.createReturn(returnForm.issueId, {
       remark: returnForm.remark || null,
-      lines: picked.map((l: any) => ({ issueLineId: String(l.issueLineId), qty: Number(l.qty), remark: null }))
+      lines: picked.map((l: any) => ({
+        issueLineId: String(l.issueLineId),
+        qty: Number(l.qty),
+        reason: l.reason || 'OTHER',
+        remark: null
+      }))
     })
     ElMessage.success('已退料')
     returnVisible.value = false
@@ -559,7 +586,10 @@ function statusLabel(status: string) {
   return statuses.find((s) => s.value === status)?.label || status
 }
 
-onMounted(() => load(1))
+onMounted(() => {
+  load(1)
+  loadReturnReasons()
+})
 </script>
 
 <style scoped>

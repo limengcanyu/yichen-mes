@@ -14,6 +14,7 @@ import com.yichen.mes.execution.entity.MaterialIssueLine;
 import com.yichen.mes.execution.entity.MaterialReturn;
 import com.yichen.mes.execution.entity.MaterialReturnLine;
 import com.yichen.mes.execution.entity.OutboxEvent;
+import com.yichen.mes.execution.entity.ReturnReasons;
 import com.yichen.mes.execution.mapper.MaterialIssueLineMapper;
 import com.yichen.mes.execution.mapper.MaterialIssueMapper;
 import com.yichen.mes.execution.mapper.MaterialReturnLineMapper;
@@ -101,6 +102,12 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
                 throw new BusinessException(ErrorCode.MATERIAL_RETURN_EXCEEDED,
                         "物料 " + label(issueLine) + " 可退 " + plain(available) + "，本次退 " + plain(qty));
             }
+            // M19：原因与数量同批校验，任何一行不合法都不落副作用
+            if (StringUtils.hasText(line.getReason()) && !ReturnReasons.isKnown(line.getReason())) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR,
+                        "物料 " + label(issueLine) + " 的退料原因 " + line.getReason()
+                                + " 不在可选范围（" + ReturnReasons.allowedText() + "）");
+            }
             issueLines.add(issueLine);
         }
 
@@ -130,6 +137,7 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
             line.setMaterialCode(issueLine.getMaterialCode());
             line.setBatchId(issueLine.getBatchId());
             line.setQty(req.getQty());
+            line.setReturnReason(StringUtils.hasText(req.getReason()) ? req.getReason() : ReturnReasons.OTHER);
             line.setRemark(req.getRemark());
             if (issueLine.getBatchId() != null) {
                 String batchNo = consumePort.restoreForIssue(issueLine.getBatchId(), issueLine.getMaterialId(),
@@ -170,6 +178,8 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
         }
         List<MaterialReturnLine> lines = returnLineMapper.selectList(Wrappers.<MaterialReturnLine>lambdaQuery()
                 .eq(MaterialReturnLine::getReturnId, id).orderByAsc(MaterialReturnLine::getLineNo));
+        // M19：原因中文名不落库，读取时统一补（表里只存码，label 只有 ReturnReasons 一处映射）
+        lines.forEach(line -> line.setReturnReasonLabel(ReturnReasons.label(line.getReturnReason())));
         return new MaterialReturnDetail(header, lines);
     }
 

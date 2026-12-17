@@ -21,6 +21,9 @@ public class MaterialReturnRequest {
 
         private BigDecimal qty;
 
+        /** 退料原因（M19）：MATERIAL_DEFECT / PROCESS_CHANGE / OVER_ISSUE / OTHER；不传按 OTHER */
+        private String reason;
+
         private String remark;
     }
 }

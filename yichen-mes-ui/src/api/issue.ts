@@ -13,7 +13,9 @@ export const materialIssueApi = {
   reverse: (id: number) => request.post(`${base}/${id}/reverse`),
   /** 部分退料：按领料行退数量，一次过账 */
   createReturn: (id: number, data: any) => request.post(`${base}/${id}/returns`, data),
-  returns: (id: number) => request.get(`${base}/${id}/returns`)
+  returns: (id: number) => request.get(`${base}/${id}/returns`),
+  /** 退料原因字典（M19） */
+  returnReasons: () => request.get('/v1/execution/return-reasons')
 }
 
 /** 退料单列表/详情（跨单据查询用） */

@@ -1,5 +1,6 @@
 package com.yichen.mes.execution.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.yichen.mes.common.BaseEntity;
 import lombok.Data;
@@ -30,4 +31,11 @@ public class MaterialReturnLine extends BaseEntity {
 
     /** 退料数量 */
     private BigDecimal qty;
+
+    /** 退料原因（M19）：MATERIAL_DEFECT / PROCESS_CHANGE / OVER_ISSUE / OTHER，见 {@link ReturnReasons} */
+    private String returnReason;
+
+    /** 原因中文名（不落库，仅展示用） */
+    @TableField(exist = false)
+    private String returnReasonLabel;
 }

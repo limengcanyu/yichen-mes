@@ -10,9 +10,14 @@ import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.dto.MaterialVarianceView;
 import com.yichen.mes.execution.entity.MaterialIssue;
 import com.yichen.mes.execution.entity.MaterialIssueLine;
+import com.yichen.mes.execution.entity.MaterialReturn;
+import com.yichen.mes.execution.entity.MaterialReturnLine;
+import com.yichen.mes.execution.entity.ReturnReasons;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.mapper.MaterialIssueLineMapper;
 import com.yichen.mes.execution.mapper.MaterialIssueMapper;
+import com.yichen.mes.execution.mapper.MaterialReturnLineMapper;
+import com.yichen.mes.execution.mapper.MaterialReturnMapper;
 import com.yichen.mes.execution.service.MaterialVarianceService;
 import com.yichen.mes.execution.service.WorkOrderService;
 import lombok.RequiredArgsConstructor;
@@ -46,6 +51,8 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
     private final BomService bomService;
     private final MaterialIssueMapper issueMapper;
     private final MaterialIssueLineMapper issueLineMapper;
+    private final MaterialReturnMapper returnMapper;
+    private final MaterialReturnLineMapper returnLineMapper;
 
     @Override
     public MaterialVarianceView byWorkOrder(Long workOrderId) {
@@ -58,7 +65,12 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
         view.setOrderDocNo(order.getDocNo());
         view.setPlanQty(order.getPlanQty());
 
-        Map<Long, Agg> actual = actualByMaterial(order.getId());
+        // 已发料 / 退料共用同一批 ISSUED 领料单，避免重复查询
+        List<MaterialIssue> docs = issuedDocs(order.getId());
+        Map<Long, Agg> actual = actualByMaterial(docs);
+        // M19：退料按原因拆分（行级 + 整单级共用一次聚合结果）
+        Map<Long, Map<String, BigDecimal>> reasonSums = returnedByReason(docs);
+        view.setReturnedByReason(sumAllReasons(reasonSums));
         Set<Long> planned = new HashSet<>();
 
         Bom bom = resolveBom(order);
@@ -81,6 +93,7 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
                 row.setDemandQty(demand);
                 row.setIssuedQty(agg.issued);
                 row.setReturnedQty(agg.returned);
+                row.setReturnedByReason(toReasonList(reasonSums.get(line.getComponentMaterialId())));
                 row.setNetQty(net);
                 row.setVariance(variance);
                 row.setBackflush(Boolean.TRUE.equals(line.getBackflush()));
@@ -108,10 +121,7 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
     }
 
     /** 工单已发料行按物料汇总（红冲/取消的单据整单不计，与倒冲累计口径一致） */
-    private Map<Long, Agg> actualByMaterial(Long workOrderId) {
-        List<MaterialIssue> docs = issueMapper.selectList(Wrappers.<MaterialIssue>lambdaQuery()
-                .eq(MaterialIssue::getWorkOrderId, workOrderId)
-                .eq(MaterialIssue::getStatus, ISSUED));
+    private Map<Long, Agg> actualByMaterial(List<MaterialIssue> docs) {
         if (docs.isEmpty()) {
             return new HashMap<>();
         }
@@ -130,8 +140,73 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
         return sums;
     }
 
-    private Bom resolveBom(WorkOrder order) {
-        if (order.getBomId() != null) {
+    /**
+     * 工单退料按 (物料, 原因) 汇总（M19）。
+     * <p>
+     * 两次 in 查询而不是按物料循环：先按 issue_id 取出退料单 id，再取全部退料行。
+     * 一张工单的退料单是个位数，不需要 join 的自定义 SQL。
+     * 只统计 ISSUED 领料单名下的退料 —— 有退料记录的领料单本来就不允许整单红冲，两者天然互斥。
+     */
+    private Map<Long, Map<String, BigDecimal>> returnedByReason(List<MaterialIssue> docs) {
+        if (docs.isEmpty()) {
+            return new HashMap<>();
+        }
+        Set<Long> issueIds = new HashSet<>();
+        docs.forEach(doc -> issueIds.add(doc.getId()));
+        List<MaterialReturn> returns = returnMapper.selectList(Wrappers.<MaterialReturn>lambdaQuery()
+                .in(MaterialReturn::getIssueId, issueIds));
+        if (returns.isEmpty()) {
+            return new HashMap<>();
+        }
+        Set<Long> returnIds = new HashSet<>();
+        returns.forEach(r -> returnIds.add(r.getId()));
+        List<MaterialReturnLine> lines = returnLineMapper.selectList(Wrappers.<MaterialReturnLine>lambdaQuery()
+                .in(MaterialReturnLine::getReturnId, returnIds));
+        Map<Long, Map<String, BigDecimal>> sums = new LinkedHashMap<>();
+        for (MaterialReturnLine line : lines) {
+            String reason = line.getReturnReason() == null ? ReturnReasons.OTHER : line.getReturnReason();
+            sums.computeIfAbsent(line.getMaterialId(), key -> new LinkedHashMap<>())
+                    .merge(reason, nullSafe(line.getQty()), BigDecimal::add);
+        }
+        return sums;
+    }
+
+    /** 整单级：把各物料的按原因汇总再合并一次 */
+    private List<MaterialVarianceView.ReasonQty> sumAllReasons(Map<Long, Map<String, BigDecimal>> reasonSums) {
+        Map<String, BigDecimal> total = new LinkedHashMap<>();
+        reasonSums.values().forEach(byReason ->
+                byReason.forEach((reason, qty) -> total.merge(reason, qty, BigDecimal::add)));
+        return toReasonList(total);
+    }
+
+    /** 按字典顺序输出（料废 → 工艺变更 → 超领退回 → 其他），让「损失」永远排前面 */
+    private List<MaterialVarianceView.ReasonQty> toReasonList(Map<String, BigDecimal> byReason) {
+        List<MaterialVarianceView.ReasonQty> rows = new ArrayList<>();
+        if (byReason == null || byReason.isEmpty()) {
+            return rows;
+        }
+        for (String code : ReturnReasons.codes()) {
+            BigDecimal qty = byReason.get(code);
+            if (qty == null || qty.compareTo(ZERO) == 0) {
+                continue;
+            }
+            MaterialVarianceView.ReasonQty row = new MaterialVarianceView.ReasonQty();
+            row.setReason(code);
+            row.setReasonLabel(ReturnReasons.label(code));
+            row.setQty(qty);
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    /** 本工单已发料（ISSUED）的领料单 */
+    private List<MaterialIssue> issuedDocs(Long workOrderId) {
+        return issueMapper.selectList(Wrappers.<MaterialIssue>lambdaQuery()
+                .eq(MaterialIssue::getWorkOrderId, workOrderId)
+                .eq(MaterialIssue::getStatus, ISSUED));
+    }
+
+    private Bom resolveBom(WorkOrder order) {        if (order.getBomId() != null) {
             return bomService.getById(order.getBomId());
         }
         return order.getProductMaterialId() == null

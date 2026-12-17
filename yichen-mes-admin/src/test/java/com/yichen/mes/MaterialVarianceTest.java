@@ -48,7 +48,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * M8-E 倒冲负差异与工单用料差异：应耗 vs 实耗（已发 − 已退）。
- * 关键口径：部分退料减少净耗用，但**不减少已倒冲量**，所以不会把缺口重新打开。
+ * 关键口径：部分退料减少净耗用，同时也释放倒冲额度（M18 起按净额算缺口），
+ * 所以退料之后缺口会按净额重新打开；退料原因维度见 {@code ReturnReasonTest}。
  */
 @Import(MaterialVarianceTest.StockStub.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)

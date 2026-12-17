@@ -32,6 +32,22 @@ public class MaterialVarianceView {
     /** 工单领了但 BOM 没有的物料（计划外领料），不计差异 */
     private List<Extra> extraLines = new ArrayList<>();
 
+    /** M19：整单退料按原因汇总（只列发生过的原因，顺序：料废 → 工艺变更 → 超领退回 → 其他） */
+    private List<ReasonQty> returnedByReason = new ArrayList<>();
+
+    /** 退料按原因拆分的数量（行级与整单级共用） */
+    @Data
+    public static class ReasonQty {
+
+        /** 码：MATERIAL_DEFECT / PROCESS_CHANGE / OVER_ISSUE / OTHER */
+        private String reason;
+
+        /** 中文名 */
+        private String reasonLabel;
+
+        private BigDecimal qty;
+    }
+
     @Data
     public static class Line {
 
@@ -47,6 +63,9 @@ public class MaterialVarianceView {
 
         /** 已退料数量 */
         private BigDecimal returnedQty;
+
+        /** 该物料退料按原因拆分（M19，仅列发生过的原因） */
+        private List<ReasonQty> returnedByReason = new ArrayList<>();
 
         /** 净耗用 = 已发 − 已退 */
         private BigDecimal netQty;

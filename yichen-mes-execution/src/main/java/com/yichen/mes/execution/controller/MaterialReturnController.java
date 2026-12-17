@@ -5,6 +5,7 @@ import com.yichen.mes.common.Result;
 import com.yichen.mes.execution.dto.MaterialReturnDetail;
 import com.yichen.mes.execution.dto.MaterialReturnRequest;
 import com.yichen.mes.execution.entity.MaterialReturn;
+import com.yichen.mes.execution.entity.ReturnReasons;
 import com.yichen.mes.execution.service.MaterialReturnService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 /** 部分退料接口：按领料行退数量，一次过账 */
 @RestController
@@ -36,6 +38,12 @@ public class MaterialReturnController {
     @GetMapping("/issues/{issueId}/returns")
     public Result<List<MaterialReturn>> byIssue(@PathVariable Long issueId) {
         return Result.ok(service.listByIssue(issueId));
+    }
+
+    /** 退料原因字典（M19）：前端下拉直接用，避免前后端各写一份 */
+    @GetMapping("/return-reasons")
+    public Result<List<Map<String, String>>> returnReasons() {
+        return Result.ok(ReturnReasons.options());
     }
 
     @GetMapping("/returns")
