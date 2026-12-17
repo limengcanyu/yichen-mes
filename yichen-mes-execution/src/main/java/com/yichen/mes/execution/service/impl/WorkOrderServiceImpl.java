@@ -21,6 +21,7 @@ import com.yichen.mes.execution.dto.SubOrderResult;
 import com.yichen.mes.execution.dto.ShortageCheck;
 import com.yichen.mes.execution.dto.ShortageLine;
 import com.yichen.mes.execution.service.ExceptionEventService;
+import com.yichen.mes.execution.service.BackflushGapCalculator;
 import com.yichen.mes.execution.service.FinishedGoodsQualityPort;
 import com.yichen.mes.execution.service.ShortageCheckService;
 import com.yichen.mes.common.BusinessException;
@@ -80,6 +81,7 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
     private final FinishedGoodsQualityPort finishedGoodsQualityPort;
+    private final BackflushGapCalculator gapCalculator;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -221,8 +223,13 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public void complete(Long id) {
+        complete(id, false);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void complete(Long id, boolean force) {
         WorkOrder order = mustGet(id);
         States.assertTransition(States.WORK_ORDER, "工单", order.getStatus(), "COMPLETED");
 
@@ -236,6 +243,7 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
             throw new BusinessException(ErrorCode.QTY_OVERFLOW,
                     "合格数+报废数未达计划数量，不可完工（提前完工需审批，二期实现）");
         }
+        assertBackflushSettled(order, force);
         order.setStatus("COMPLETED");
         order.setActualEndTime(LocalDateTime.now());
         updateById(order);
@@ -243,6 +251,38 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
         // 生成成品批次 + 闭合谱系链（trace 模块监听，同一本地事务）
         eventPublisher.publishEvent(new WorkOrderCompletedEvent(this, id, order.getDocNo(),
                 "WO-" + order.getDocNo(), order.getProductBatchNo(), order.getProducedQty()));
+    }
+
+    /**
+     * 倒冲缺口校验（M18）：完工意味着投料结束，缺口不处理就永久锁死。
+     * 默认拒绝并点名物料；force=true 放行并双留痕（异常事件 + 备注），与 release 的缺料强制放行同范式。
+     */
+    private void assertBackflushSettled(WorkOrder order, boolean force) {
+        List<BackflushGapCalculator.Gap> gaps = gapCalculator.gaps(order);
+        if (gaps.isEmpty()) {
+            return;
+        }
+        String desc = gapCalculator.describe(gaps);
+        if (!force) {
+            throw new BusinessException(ErrorCode.BACKFLUSH_GAP_ON_COMPLETE,
+                    "存在未清倒冲缺口：" + desc + "；请先补领，或强制完工（缺口留痕）");
+        }
+        ExceptionEvent event = new ExceptionEvent();
+        event.setWorkOrderId(order.getId());
+        event.setType("BACKFLUSH_GAP_ON_COMPLETE");
+        event.setDescription(truncate("强制完工，未清倒冲缺口：" + desc + "，工单 " + order.getDocNo()));
+        exceptionEventService.open(event);
+        order.setRemark(appendRemark(order.getRemark(), "强制完工，未清倒冲缺口：" + desc));
+    }
+
+    /** 备注追加并兜住 500 字列宽：不留痕不行，超长报错也不行 */
+    private static String appendRemark(String origin, String extra) {
+        String merged = origin == null || origin.isBlank() ? extra : origin + "；" + extra;
+        return merged.length() <= 480 ? merged : merged.substring(0, 477) + "...";
+    }
+
+    private static String truncate(String value) {
+        return value != null && value.length() > 480 ? value.substring(0, 477) + "..." : value;
     }
 
     @Override

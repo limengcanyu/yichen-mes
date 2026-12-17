@@ -17,6 +17,8 @@ export const workOrderApi = {
   shortageCheck: (id: number | string) => request.get(`${base}/orders/${id}/shortage-check`),
   /** 工单倒冲流水（末工序报工后自动扣料的结果） */
   backflush: (id: number | string) => request.get(`${base}/orders/${id}/backflush`),
+  /** 未清倒冲缺口：与完工校验同一个计算器，逐物料列 */
+  backflushGap: (id: number | string) => request.get(`${base}/orders/${id}/backflush/gap`),
   /** 手工补倒冲：只对 FAILED 的报工重试，幂等 */
   retryBackflush: (reportId: number | string) => request.post(`${base}/reports/${reportId}/backflush`),
   /** 用料差异：ACTIVE BOM 标准需求 vs 实耗（已发 − 已退），BOM 外领料单列 */
@@ -27,7 +29,9 @@ export const workOrderApi = {
     request.post(`${base}/orders/${id}/hold`, null, { params: { exceptionId } }),
   resume: (id: number, exceptionId: number) =>
     request.post(`${base}/orders/${id}/resume`, null, { params: { exceptionId } }),
-  complete: (id: number) => request.post(`${base}/orders/${id}/complete`),
+  /** 完工：force=true 跳过倒冲缺口校验（缺口写异常事件 + 备注留痕） */
+  complete: (id: number | string, force = false) =>
+    request.post(`${base}/orders/${id}/complete`, null, { params: { force } }),
   close: (id: number) => request.post(`${base}/orders/${id}/close`),
   cancel: (id: number) => request.post(`${base}/orders/${id}/cancel`),
   /** 按 BOM 递归展开生成半成品子工单（同父同件幂等） */

@@ -177,7 +177,7 @@
       <el-alert type="info" :closable="false" show-icon
         title="退料一次过账：回补原批次并推送 ERP 入库；已有退料的领料单不能再整单红冲。" class="mb12" />
       <el-alert v-if="returnForm.issueType === 'BACKFLUSH'" type="warning" :closable="false" show-icon
-        title="倒冲单退料 = 确认实际少耗：只减少净耗用与 ERP 成本，不会重新打开倒冲缺口（要作废整次倒冲请整单红冲）。" class="mb12" />
+        title="倒冲单退料 = 确认实际少耗：减少净耗用与 ERP 成本，同时释放倒冲额度（未清缺口会拦完工）；要作废整次倒冲请整单红冲。" class="mb12" />
       <el-table :data="returnForm.lines" border size="small">
         <el-table-column prop="materialCode" label="物料编码" min-width="130" />
         <el-table-column prop="batchNo" label="批次号" min-width="170">

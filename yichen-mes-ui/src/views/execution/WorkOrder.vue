@@ -149,7 +149,7 @@
         <div class="variance-tip">
           <span v-if="variance && variance.bomCode">BOM {{ variance.bomCode }} / {{ variance.bomVersion }}</span>
           <span v-else>工单没有 BOM，只列实际领料</span>
-          <span class="tip-sub">差异为负 = 少耗（负差异），退料只减少净耗用，不会重新打开倒冲缺口</span>
+          <span class="tip-sub">差异为负 = 少耗（负差异）；退料同时释放倒冲额度，未再补领就完工会被拦</span>
         </div>
         <el-table :data="variance?.lines || []" border size="small" v-loading="varianceLoading">
           <el-table-column prop="materialCode" label="物料" min-width="140">
@@ -196,6 +196,13 @@
 
       <div class="backflush-box">
         <el-divider content-position="left">倒冲记录（末工序报工后按 BOM 自动扣料）</el-divider>
+        <el-alert v-if="backflushGaps.length" type="warning" :closable="false" show-icon class="gap-alert">
+          <template #title>
+            未清倒冲缺口：{{ gapText }}
+            <el-button link type="warning" :loading="gapSupplementing" @click="supplementGap">补领缺口</el-button>
+          </template>
+          缺口按「BOM 标准需求 − 净投料（已领 − 已退）」算，不补就完工会被拦。
+        </el-alert>
         <el-table :data="backflushRecords" border size="small" v-loading="backflushLoading">
           <el-table-column prop="docNo" label="倒冲流水" min-width="150" />
           <el-table-column prop="issueDocNo" label="生成领料单" min-width="160">
@@ -357,6 +364,8 @@ const tasks = ref<any[]>([])
 const variance = ref<any>(null)
 const varianceLoading = ref(false)
 const backflushRecords = ref<any[]>([])
+const backflushGaps = ref<any[]>([])
+const gapSupplementing = ref(false)
 const backflushLoading = ref(false)
 const backflushRetrying = ref<string | null>(null)
 const operations = ref<any[]>([])
@@ -454,7 +463,45 @@ async function act(row: Row, action: string) {
     await (workOrderApi as any)[action](row.id)
     ElMessage.success(`${labels[action]}成功`)
     await load(pageNum.value)
-  } catch { /* 已统一提示 / 用户取消 */ }
+  } catch (e: any) {
+    // 30039：有未清倒冲缺口，给「强制完工」的逃生口（与下达缺料的 30032 同范式）
+    if (action === 'complete' && e?.code === 30039) {
+      await forceComplete(row, e.message)
+    }
+    /* 其余错误拦截器已提示、用户取消也走这里 */
+  }
+}
+
+async function forceComplete(row: Row, message: string) {
+  try {
+    await ElMessageBox.confirm(
+      `${message}｜强制完工会把缺口写成异常事件并记入工单备注，确定继续？`,
+      '存在未清倒冲缺口', { type: 'warning', confirmButtonText: '强制完工', cancelButtonText: '先去补领' })
+    await workOrderApi.complete(row.id, true)
+    ElMessage.success('已强制完工，缺口已留痕')
+    await load(pageNum.value)
+  } catch { /* 取消或业务错误已提示 */ }
+}
+
+/** 缺口可读文案：C-601 缺 2、C-602 缺 1.5（各物料量纲不同，不做合计） */
+const gapText = computed(() =>
+  backflushGaps.value
+    .map(g => `${g.materialCode || g.materialId} 缺 ${Number(g.gap).toFixed(2).replace(/\.?0+$/, '')}`)
+    .join('、'))
+
+/** 补领缺口：对最近一条可用流水调补领，后端按净额重算 gap */
+async function supplementGap() {
+  const record = backflushRecords.value.find(r => r.status !== 'FAILED')
+  if (!record) {
+    ElMessage.warning('还没有可补领的倒冲流水')
+    return
+  }
+  gapSupplementing.value = true
+  try {
+    await workOrderApi.supplementBackflush(record.id)
+    ElMessage.success('已按缺口补领')
+    await loadBackflush()
+  } catch { /* 拦截器已提示 */ } finally { gapSupplementing.value = false }
 }
 
 /** 齐套检查弹窗：缺料时只给「强制下达」，齐套时给「下达」 */
@@ -533,6 +580,7 @@ async function loadBackflush() {
   backflushLoading.value = true
   try {
     backflushRecords.value = await workOrderApi.backflush(currentOrder.value.id) as unknown as any[]
+    backflushGaps.value = await workOrderApi.backflushGap(currentOrder.value.id) as unknown as any[]
   } catch { /* 请求拦截器已统一提示 */
   } finally { backflushLoading.value = false }
 }

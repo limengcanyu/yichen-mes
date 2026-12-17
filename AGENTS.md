@@ -155,8 +155,12 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 50. **「派生字段没人填」要先查它的输入由谁提供**：ERP M16-C 做完批次档案，`production_date / expiry_date` 仍然全空 —— 不是档案做得不对，是没有入口提供保质期与生产日期。M17 的做法是「物料主数据给保质期 + 完工回写给生产日期 + ERP 推算失效日期」，规则集中一处，三个调用方都不碰
 51. **跨仓同名字段少一个就是静默丢数据**：MES `StockWriteRequest` 与 ERP 同名类必须逐字段对齐（M16 的 `batchNo`、M17 的 `productionDate` 都是同一个坑）。Jackson 默认忽略未知字段，接口返回 200、日志无异常，只有真机查库才发现字段没落
 52. **一次 `mvn clean package` 跑全量时容器可能被 Docker 杀掉，报错是 `Connection to localhost:xxxxx refused`**：本机同时跑着多个项目容器（Docker 内存 15.6G），Testcontainers 的 PG 偶发被清理，表现为「前面几个类全绿，之后所有类 `Failed to load ApplicationContext`」。判定方式：单独重跑失败类，全绿就是环境问题，不是代码缺陷；别急着改代码
+53. **「已发料量」必须统一为净额（已领 − 已退），退料要释放额度**：M7-D 曾刻意让退料只减净耗用、不重开倒冲缺口（`listByWorkOrder` 原注释与 `MaterialVarianceTest.partialReturnKeepsGapClosed` 一起锁死了这个行为）。但工单未完时料已退回库房、剩余产量仍要投料，缺口不重开就补不回来 —— 系统不提示而线边没料 = 隐形缺料。M18 起 `BackflushGapCalculator` 单点算净额，倒冲封顶 / 手工领料额度 / 完工缺口校验三处复用；对应用例改名 `partialReturnReopensGapByNetQty`
+54. **缺口计算不能塞进 `BackflushServiceImpl`**：它已注入 `WorkOrderService`，而完工校验在 `WorkOrderServiceImpl` 里要算缺口，反向注入就是构造器循环依赖（Boot 2.6+ 直接启动失败）。抽独立 `BackflushGapCalculator`（只依赖 mapper + `BomService`）两边共用
+55. **`service.lambdaQuery()` 是 chain wrapper，不能传给分页插件**：`service.page(new Page<>(...), service.lambdaQuery())` 会在 `MybatisPlusInterceptor` 求值 `ew.sqlFirst` 时抛 `can not use this method for "getSqlFirst"`，接口 500 且只有真调用才暴露（`GET /base/operations` 就这样躺了一整个版本，前端 BOM 页的下拉一直是空的）。分页一律 `Wrappers.<T>lambdaQuery()`
+56. **自定义配置项的环境变量要带完整前缀**：`@ConfigurationProperties(prefix = "yichen.mes.erp")` 只认 `YICHEN_MES_ERP_DEFAULT_WAREHOUSE_ID`；写成 `DEFAULT_WAREHOUSE_ID` 绑不上（`application.yml` 里刻意没写死默认值），表现为完工回写投递失败「未配置 yichen.mes.erp.default-warehouse-id」
 
-## 7. 当前进度（2026-12-16，M13-B 完成）
+## 7. 当前进度（2026-12-17，M18 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -193,8 +197,9 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 - **M12-A 采购执行进度回查（无迁移）**：推送历史加三列（ERP 状态 / 采购订单 / 入库进度），`GET /execution/requirements/pushes?withErp=true` 一次批量查 ERP `GET /open/v1/purchase/requisitions/status`（scope `purchase:read`）。只读可降级：端口异常只写 `progressError`（页面「状态未知」+ tooltip），列表照常返回；不落库，状态以 ERP 为权威。`receivedQty` 只算 PO 中**同物料**行，避免未来部分转单错配
 - **M11-D 重复推送防呆（无迁移）**：`push` 在 `pushNo` 为空时先按「当天 + SUCCESS + `payload_json` 完全相同」探测，命中直接回原批次并 `idempotent=true`（不新建记录、不打 ERP），明细或库存变化则照常新建；前端提示改成「今日已推送过相同明细，复用批次 RP…（ERP 请购单 PR…），未重复建单」。ERP 侧同时放开请购单作废口径（见 ERP `docs/requisition-void-and-dup-guard-design.md`）
 - **M17 完工回写带生产日期（无迁移）**：`StockWriteRequest` 补齐 `supplierBatchNo / productionDate / expiryDate / shelfLifeDays / strategy`（与 ERP 同名类一一对应，缺字段就是「签名通过、接口 200、数据静默丢失」）；`WorkOrderCompletedPayload` 加 `completedDate`，`writeOutbox` 取 `actualEndTime` 的日期（**不用 `planEndTime`**：批次效期是事实记录，按计划日期算会把货架寿命算早），缺失时当天兜底；`WorkOrderCompletedHandler` 透传为 `productionDate`。**MES 不维护保质期也不算失效日期** —— 那是 ERP 物料主数据（SAP MHDHB）的责任，MES 只报「哪天生产的」
+- **M18 用量口径净额化与倒冲收尾（无迁移）**：新增 `BackflushGapCalculator`（`netBackflushIssued` / `gaps` / `describe`）作为唯一净额口径，倒冲封顶、手工领料额度（`assertCumulative`）、完工缺口校验全部按 Σ(已领 − 已退)；`supplement` 加状态守卫（仅 `RELEASED/IN_PROGRESS/ON_HOLD`）并把「DONE 就拒绝」改为按净额算 gap（`planned == 0` 且真冲满才抛 30036）；`POST /orders/{id}/complete` 增 `force`（默认校验缺口抛新码 `30039`，`force=true` 写 `BACKFLUSH_GAP_ON_COMPLETE` 异常事件 + 工单备注留痕）；新增 `GET /orders/{id}/backflush/gap` 让前端直接展示缺口（损耗率公式复刻必走偏、不同物料量纲不可加，不能放前端自己汇总）。顺带修 `GET /base/operations` 的 500（chain wrapper 进分页插件）
 
-**测试**：180 个 `@Test`，29 个测试类——净需求推送 10（含 M12-A 进度合并/降级 2）、净需求汇总 11（含 M12-B 扣在途/在途未知 2）、多级 BOM 展开 8、BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 9（含红冲投递 1、M17 生产日期透传 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 6（含 M17 生产日期 1）、倒冲差异补领 5、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
+**测试**：186 个 `@Test`，30 个测试类——倒冲净额 6、净需求推送 10（含 M12-A 进度合并/降级 2）、净需求汇总 11（含 M12-B 扣在途/在途未知 2）、多级 BOM 展开 8、BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 9（含红冲投递 1、M17 生产日期透传 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 6（含 M17 生产日期 1）、倒冲差异补领 5、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
 
 **前端质量**：17 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
@@ -246,7 +251,7 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 3. ~~质检库存维度~~（ERP M14 已完成，V28；放行已由 M15 自动完成，无需人工开转移单）
 4. （M13-D 候选，已决定暂缓）与 ERP 合并部署：共享 network + 顶层 `deploy-all.sh` + 开放平台应用种子，见 `docs/deploy-design.md` §8
 
-**验收标准**：`mvn test` 通过（180 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（186 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

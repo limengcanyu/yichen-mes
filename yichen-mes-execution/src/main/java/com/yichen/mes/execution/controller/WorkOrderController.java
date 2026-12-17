@@ -11,6 +11,7 @@ import com.yichen.mes.execution.dto.MaterialSuggest;
 import com.yichen.mes.execution.dto.SubOrderResult;
 import com.yichen.mes.execution.dto.ShortageCheck;
 import com.yichen.mes.execution.dto.MaterialVarianceView;
+import com.yichen.mes.execution.service.BackflushGapCalculator;
 import com.yichen.mes.execution.service.MaterialVarianceService;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.service.MaterialSuggestService;
@@ -31,6 +32,7 @@ public class WorkOrderController {
     private final MaterialSuggestService suggestService;
     private final ShortageCheckService shortageCheckService;
     private final MaterialVarianceService materialVarianceService;
+    private final BackflushGapCalculator backflushGapCalculator;
 
     @GetMapping
     public Result<IPage<WorkOrder>> list(@RequestParam(defaultValue = "1") long pageNum,
@@ -117,9 +119,11 @@ public class WorkOrderController {
         return Result.ok();
     }
 
+    /** 完工：force=true 时跳过倒冲缺口校验（缺口写异常事件 + 备注留痕） */
     @PostMapping("/{id}/complete")
-    public Result<Void> complete(@PathVariable Long id) {
-        service.complete(id);
+    public Result<Void> complete(@PathVariable Long id,
+                                 @RequestParam(required = false, defaultValue = "false") boolean force) {
+        service.complete(id, force);
         return Result.ok();
     }
 
@@ -132,6 +136,16 @@ public class WorkOrderController {
     @GetMapping("/{id}/tasks")
     public Result<List<OperationTask>> tasks(@PathVariable Long id) {
         return Result.ok(service.tasks(id));
+    }
+
+    /** 未清倒冲缺口：与完工校验同一个计算器，页面看到的缺口和点完工被拦的原因永远一致 */
+    @GetMapping("/{id}/backflush/gap")
+    public Result<List<BackflushGapCalculator.Gap>> backflushGap(@PathVariable Long id) {
+        WorkOrder order = service.getById(id);
+        if (order == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "工单不存在");
+        }
+        return Result.ok(backflushGapCalculator.gaps(order));
     }
 
     private WorkOrder mustGet(Long id) {

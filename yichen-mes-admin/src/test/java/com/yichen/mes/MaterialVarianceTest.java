@@ -137,8 +137,8 @@ class MaterialVarianceTest extends PostgresIntegrationTest {
     }
 
     @Test
-    @DisplayName("部分退料 = 负差异，且不重新打开倒冲缺口")
-    void partialReturnKeepsGapClosed() {
+    @DisplayName("部分退料 = 负差异；净投料同时下降，缺口按净额重开可补回（M18 修正 M7-D 口径）")
+    void partialReturnReopensGapByNetQty() {
         WorkOrder order = backflushedOrder();
         MaterialIssue issue = issueOf(order.getId());
         MaterialIssueDetail detail = issueService.detail(issue.getId());
@@ -157,15 +157,15 @@ class MaterialVarianceTest extends PostgresIntegrationTest {
         assertEquals(0, row.getVariance().compareTo(new BigDecimal("-2")));
         assertEquals("UNDER", row.getVerdict());
 
-        // 退料只减净耗用：已倒冲量仍是 20，补领必须认为「没有缺口」
+        // M18 起净投料 = 已领 − 已退，退掉的 2 重新成为缺口：不补就少投料，下次报工/补领会补回来
         BackflushRecord done = backflushService.listByWorkOrder(order.getId()).get(0);
         assertEquals("DONE", done.getStatus());
         assertEquals(0, done.getIssuedQty().compareTo(DEMAND));
         assertEquals(0, done.getReturnedQty().compareTo(new BigDecimal("2")));
         assertEquals(0, done.getNetQty().compareTo(new BigDecimal("18")));
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> backflushService.supplement(done.getId()));
-        assertEquals(ErrorCode.BACKFLUSH_NO_GAP.getCode(), ex.getCode());
+        BackflushRecord again = backflushService.supplement(done.getId());
+        assertEquals("DONE", again.getStatus(), again.getMessage());
+        assertEquals(0, again.getSupplementedQty().compareTo(new BigDecimal("2")));
         assertNotNull(returned.getHeader().getDocNo());
     }
 

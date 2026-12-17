@@ -34,6 +34,12 @@ public interface WorkOrderService extends IService<WorkOrder> {
     /** 完工：IN_PROGRESS → COMPLETED。守卫：所有工序任务 COMPLETED 且合格+报废 ≥ 计划数；写 Outbox 事件 */
     void complete(Long id);
 
+    /**
+     * 完工（可强制）。force=false 时若存在未清倒冲缺口直接 30039 拒绝并点名物料；
+     * force=true 放行，同时写 BACKFLUSH_GAP_ON_COMPLETE 异常事件 + 工单备注留痕（M18）。
+     */
+    void complete(Long id, boolean force);
+
     /** 关闭：COMPLETED → CLOSED（入库回写 ERP 为二期 Outbox 消费者职责） */
     void close(Long id);
 

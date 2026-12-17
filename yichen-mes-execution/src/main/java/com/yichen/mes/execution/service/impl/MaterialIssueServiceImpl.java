@@ -300,8 +300,11 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
             if (line.getRequiredQty() != null) {
                 required.merge(line.getMaterialId(), line.getRequiredQty(), BigDecimal::add);
             }
+            // 净额口径（M18）：退掉的量要释放额度，否则「退了料领不回来」直接撞 30026
             if (issuedDocIds.contains(line.getIssueId())) {
-                issued.merge(line.getMaterialId(), line.getIssueQty(), BigDecimal::add);
+                BigDecimal net = (line.getIssueQty() == null ? BigDecimal.ZERO : line.getIssueQty())
+                        .subtract(line.getReturnedQty() == null ? BigDecimal.ZERO : line.getReturnedQty());
+                issued.merge(line.getMaterialId(), net, BigDecimal::add);
             }
         }
         // 本单即将发放的量

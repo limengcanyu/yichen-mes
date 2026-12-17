@@ -55,6 +55,7 @@ public enum ErrorCode {
     MATERIAL_SHORTAGE(30032, "物料不齐套，缺料时不能下达"),
     BACKFLUSH_FAILED(30033, "倒冲失败，请检查 BOM 与批次库存"),
     BACKFLUSH_NO_GAP(30036, "该倒冲流水没有可补的缺口"),
+    BACKFLUSH_GAP_ON_COMPLETE(30039, "存在未清倒冲缺口，不可完工"),
     MATERIAL_RETURN_EXCEEDED(30034, "退料数量超出可退量"),
     MATERIAL_RETURN_CONFLICT(30035, "该领料单已有退料记录，不能整单红冲"),
 

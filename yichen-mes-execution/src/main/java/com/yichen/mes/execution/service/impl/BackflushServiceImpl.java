@@ -24,6 +24,7 @@ import com.yichen.mes.execution.mapper.MaterialIssueMapper;
 import com.yichen.mes.execution.mapper.OperationTaskMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.mapper.WorkReportMapper;
+import com.yichen.mes.execution.service.BackflushGapCalculator;
 import com.yichen.mes.execution.service.BackflushService;
 import com.yichen.mes.execution.service.ExceptionEventService;
 import com.yichen.mes.execution.service.MaterialIssueService;
@@ -70,6 +71,8 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
     private static final String BACKFLUSH = "BACKFLUSH";
     private static final String ISSUED = "ISSUED";
     private static final String ACTIVE = "ACTIVE";
+    /** 允许补领的工单状态：已下达、生产中、暂停（暂停多半就是缺料，补完恢复） */
+    private static final Set<String> SUPPLEMENTABLE = Set.of("RELEASED", "IN_PROGRESS", "ON_HOLD");
 
     private final WorkReportMapper reportMapper;
     private final OperationTaskMapper taskMapper;
@@ -81,6 +84,7 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
     private final MaterialIssueService materialIssueService;
     private final MaterialConsumePort consumePort;
     private final ExceptionEventService exceptionEventService;
+    private final BackflushGapCalculator gapCalculator;
 
     @Override
     public BackflushRecord run(Long reportId) {
@@ -125,7 +129,7 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
             return existing;
         }
 
-        Map<Long, BigDecimal> alreadyIssued = issuedBackflushQty(order.getId());
+        Map<Long, BigDecimal> alreadyIssued = gapCalculator.netBackflushIssued(order.getId());
         List<MaterialIssueLineRequest> lines = new ArrayList<>();
         List<String> shortages = new ArrayList<>();
         for (BomLineView line : backflushLines) {
@@ -194,7 +198,8 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
     }
 
     /**
-     * 差异补领：PARTIAL/FAILED 的缺口按工单累计口径再扣一次。
+     * 差异补领：按「BOM 总需求 − 净投料」的差额再扣一次（M18 起净投料扣减退料量，
+     * 因此退过料的 DONE 流水也会重新出现缺口，可以补回来）。
      * 与 {@link #run} 的区别是这里不按单次报工量算，只认「总需求 - 已倒冲」的差额，
      * 因此多张报工反复补领也不会突破 BOM 总需求。
      */
@@ -205,16 +210,16 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
         if (record == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "倒冲流水不存在");
         }
-        if (DONE.equals(record.getStatus())) {
-            throw new BusinessException(ErrorCode.BACKFLUSH_NO_GAP,
-                    "倒冲流水 " + record.getDocNo() + " 已全额扣料，没有可补的缺口");
-        }
         WorkReport report = record.getReportId() == null ? null : reportMapper.selectById(record.getReportId());
         OperationTask task = record.getTaskId() == null ? null : taskMapper.selectById(record.getTaskId());
         WorkOrder order = record.getWorkOrderId() == null ? null : workOrderMapper.selectById(record.getWorkOrderId());
         if (report == null || task == null || order == null) {
             throw new BusinessException(ErrorCode.BACKFLUSH_NO_GAP,
                     "倒冲流水 " + record.getDocNo() + " 关联的报工/工单已不存在，无法补领");
+        }
+        // 已完工/关闭/取消的工单不能再追加投料：否则已入库成品的成本会被事后改写
+        if (!SUPPLEMENTABLE.contains(order.getStatus())) {
+            throw new BusinessException(ErrorCode.WORK_ORDER_STATUS_ERROR, supplementRejectMessage(order));
         }
         Bom bom = resolveBom(order);
         if (bom == null) {
@@ -226,7 +231,7 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
                     "BOM " + bom.getCode() + " 已归档，不能补领");
         }
 
-        Map<Long, BigDecimal> alreadyIssued = issuedBackflushQty(order.getId());
+        Map<Long, BigDecimal> alreadyIssued = gapCalculator.netBackflushIssued(order.getId());
         List<MaterialIssueLineRequest> lines = new ArrayList<>();
         List<String> remaining = new ArrayList<>();
         BigDecimal planned = BigDecimal.ZERO;
@@ -261,8 +266,12 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
             }
         }
 
-        // 全部补齐（缺口可能已被别的单据顶上）：直接把流水收口成 DONE，不再生成空单
+        // 没有缺口：已 DONE 的流水按「无可补缺口」拒绝；否则说明缺口已被别的单据顶上，收口成 DONE
         if (planned.compareTo(BigDecimal.ZERO) == 0) {
+            if (DONE.equals(record.getStatus())) {
+                throw new BusinessException(ErrorCode.BACKFLUSH_NO_GAP,
+                        "倒冲流水 " + record.getDocNo() + " 已全额扣料，没有可补的缺口");
+            }
             record.setStatus(DONE);
             record.setMessage(truncate("倒冲需求已全部扣减，无需补领"));
             updateById(record);
@@ -320,7 +329,7 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
             Map<Long, String> docNos = issueMapper.selectBatchIds(issueIds).stream()
                     .collect(Collectors.toMap(MaterialIssue::getId, MaterialIssue::getDocNo));
             records.forEach(r -> r.setIssueDocNo(docNos.get(r.getIssueId())));
-            // 已扣 / 已退 / 净耗：退料只减少净耗用，不影响「已倒冲量」口径
+            // 已扣 / 已退 / 净耗：净额同时是倒冲封顶口径（M18），退料会释放额度
             Map<Long, MaterialIssueLine> sums = new HashMap<>();
             for (MaterialIssueLine line : issueLineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
                     .in(MaterialIssueLine::getIssueId, issueIds))) {
@@ -357,35 +366,13 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
                 .eq(BackflushRecord::getReportId, reportId), false);
     }
 
-    /**
-     * 已倒冲量：按物料汇总本工单所有「BACKFLUSH 且已发料」的领料行。
-     * 红冲后的单据状态为 REVERSED，天然不计入，退回的量可以再被下一轮倒冲。
-     */
+    /** 已倒冲量（净额）与 BOM 解析统一由 {@link BackflushGapCalculator} 提供，见 M18 设计文档 */
     private Map<Long, BigDecimal> issuedBackflushQty(Long workOrderId) {
-        List<MaterialIssue> docs = issueMapper.selectList(Wrappers.<MaterialIssue>lambdaQuery()
-                .eq(MaterialIssue::getWorkOrderId, workOrderId)
-                .eq(MaterialIssue::getIssueType, BACKFLUSH)
-                .eq(MaterialIssue::getStatus, ISSUED));
-        if (docs.isEmpty()) {
-            return Map.of();
-        }
-        Set<Long> ids = docs.stream().map(MaterialIssue::getId).collect(Collectors.toSet());
-        List<MaterialIssueLine> lines = issueLineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
-                .in(MaterialIssueLine::getIssueId, ids));
-        Map<Long, BigDecimal> sums = new HashMap<>();
-        for (MaterialIssueLine line : lines) {
-            sums.merge(line.getMaterialId(), line.getIssueQty(), BigDecimal::add);
-        }
-        // toMap 的 value 不能为 null；这里全部是已发料行，getIssueQty 必有值
-        return new LinkedHashMap<>(sums);
+        return gapCalculator.netBackflushIssued(workOrderId);
     }
 
     private Bom resolveBom(WorkOrder order) {
-        if (order.getBomId() != null) {
-            return bomService.getById(order.getBomId());
-        }
-        return order.getProductMaterialId() == null
-                ? null : bomService.findActiveByProduct(order.getProductMaterialId());
+        return gapCalculator.resolveBom(order);
     }
 
     private BackflushRecord saveRecord(BackflushRecord existing, WorkOrder order, OperationTask task,
@@ -434,6 +421,16 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
         event.setType(type);
         event.setDescription(truncate(description));
         exceptionEventService.open(event);
+    }
+
+    private static String supplementRejectMessage(WorkOrder order) {
+        String doc = order.getDocNo();
+        return switch (order.getStatus()) {
+            case "COMPLETED" -> "工单 " + doc + " 已完工，不能再补领倒冲（未清缺口请按退料/差异处理）";
+            case "CLOSED" -> "工单 " + doc + " 已关闭，不能再补领倒冲";
+            case "CANCELED" -> "工单 " + doc + " 已取消，不能再补领倒冲";
+            default -> "工单 " + doc + " 当前状态 " + order.getStatus() + "，还不能补领倒冲（需先下达）";
+        };
     }
 
     private String label(BomLineView line) {

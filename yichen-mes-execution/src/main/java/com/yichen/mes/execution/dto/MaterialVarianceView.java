@@ -10,7 +10,7 @@ import java.util.List;
  * 工单用料差异视图：应耗（BOM 标准）vs 实耗（已领 − 已退）。
  * <p>
  * 口径见 docs/material-variance-design.md：标准需求固定，差异只呈现，不反过来改需求；
- * 部分退料只减少净耗用，不重新打开倒冲缺口。
+ * 部分退料同时减少净耗用与已冲量（M18 起净额是倒冲封顶口径），未再补领就完工会被 30039 拦。
  */
 @Data
 public class MaterialVarianceView {
