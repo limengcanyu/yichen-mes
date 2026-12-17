@@ -36,6 +36,8 @@ public class OutboxDispatcher {
     public static final String TOPIC_WO_COMPLETED = "WO_COMPLETED";
     public static final String TOPIC_MATERIAL_ISSUED = "MATERIAL_ISSUED";
     public static final String TOPIC_MATERIAL_RETURNED = "MATERIAL_RETURNED";
+    /** 质检判定确认（M15）：MES 判定落定后让 ERP 自动搬库存状态 */
+    public static final String TOPIC_INSPECTION_DECIDED = "INSPECTION_DECIDED";
     public static final String STATUS_NEW = "NEW";
     public static final String STATUS_SENT = "SENT";
     public static final String STATUS_FAILED = "FAILED";
@@ -48,6 +50,7 @@ public class OutboxDispatcher {
     private final WorkOrderCompletedHandler workOrderCompletedHandler;
     private final MaterialIssueHandler materialIssueHandler;
     private final MaterialReturnHandler materialReturnHandler;
+    private final InspectionDecidedHandler inspectionDecidedHandler;
     private final ErpIntegrationProperties properties;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -110,7 +113,8 @@ public class OutboxDispatcher {
         // 其它主题留给后续消费者，避免被误标 SENT
         if (!TOPIC_WO_COMPLETED.equals(event.getTopic())
                 && !TOPIC_MATERIAL_ISSUED.equals(event.getTopic())
-                && !TOPIC_MATERIAL_RETURNED.equals(event.getTopic())) {
+                && !TOPIC_MATERIAL_RETURNED.equals(event.getTopic())
+                && !TOPIC_INSPECTION_DECIDED.equals(event.getTopic())) {
             return 0;
         }
         TenantContext.setTenantId(event.getTenantId() == null ? 0L : event.getTenantId());
@@ -120,6 +124,8 @@ public class OutboxDispatcher {
                 note = materialIssueHandler.handle(event);
             } else if (TOPIC_MATERIAL_RETURNED.equals(event.getTopic())) {
                 note = materialReturnHandler.handle(event);
+            } else if (TOPIC_INSPECTION_DECIDED.equals(event.getTopic())) {
+                note = inspectionDecidedHandler.handle(event);
             } else {
                 note = workOrderCompletedHandler.handle(event);
             }

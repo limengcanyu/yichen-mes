@@ -2,8 +2,13 @@ package com.yichen.mes.quality.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
+import com.yichen.mes.execution.entity.OutboxEvent;
+import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.mapper.OutboxEventMapper;
+import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.statemachine.States;
 import com.yichen.mes.framework.security.SecurityUtils;
 import com.yichen.mes.quality.dto.ItemRequest;
@@ -18,17 +23,22 @@ import com.yichen.mes.quality.mapper.InspectionPlanMapper;
 import com.yichen.mes.quality.mapper.NcrMapper;
 import com.yichen.mes.quality.service.InspectionService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** 检验单服务实现 */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class InspectionServiceImpl extends ServiceImpl<InspectionOrderMapper, InspectionOrder>
@@ -36,10 +46,19 @@ public class InspectionServiceImpl extends ServiceImpl<InspectionOrderMapper, In
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
 
+    /**
+     * 质检判定确认事件（M15）。字符串必须与 openapi 模块 OutboxDispatcher.TOPIC_INSPECTION_DECIDED 一致——
+     * quality 不能反向依赖 openapi，只能靠这条注释与 OutboxDispatchTest 的投递断言兜住。
+     */
+    private static final String TOPIC_INSPECTION_DECIDED = "INSPECTION_DECIDED";
+
     private final InspectionItemMapper itemMapper;
     private final InspectionPlanMapper planMapper;
     private final NcrMapper ncrMapper;
     private final ApplicationEventPublisher eventPublisher;
+    private final OutboxEventMapper outboxMapper;
+    private final WorkOrderMapper workOrderMapper;
+    private final ObjectMapper objectMapper;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -158,6 +177,49 @@ public class InspectionServiceImpl extends ServiceImpl<InspectionOrderMapper, In
             ncr.setQty(order.getSampleQty());
             ncr.setStatus("OPEN");
             ncrMapper.insert(ncr);
+        }
+
+        // 判定落定 → 通知 ERP 搬库存状态（合格/让步放行、不合格冻结）
+        publishDecided(order);
+    }
+
+    /**
+     * 写 INSPECTION_DECIDED 事件。
+     *
+     * <p>与确认同事务：事件写失败就让确认回滚，用户重试即可——宁可失败可重试，
+     * 也不要出现「检验已确认但 ERP 永远不知道」的静默不一致。
+     * 无工单的检验（来料检等）不涉及整批库存放行，直接跳过，不算失败。
+     */
+    private void publishDecided(InspectionOrder order) {
+        if (order.getWorkOrderId() == null) {
+            return;
+        }
+        WorkOrder workOrder = workOrderMapper.selectById(order.getWorkOrderId());
+        if (workOrder == null || !StringUtils.hasText(workOrder.getDocNo())) {
+            log.warn("检验单 {} 关联的工单 {} 不存在或无单号，跳过质量放行投递",
+                    order.getDocNo(), order.getWorkOrderId());
+            return;
+        }
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("inspectionNo", order.getDocNo());
+            payload.put("workOrderId", order.getWorkOrderId());
+            payload.put("workOrderDocNo", workOrder.getDocNo());
+            payload.put("decision", order.getResult());
+            payload.put("inspectionType", order.getInspectionType());
+            payload.put("batchNo", order.getBatchNo());
+            payload.put("confirmedAt", LocalDateTime.now().toString());
+
+            OutboxEvent event = new OutboxEvent();
+            event.setTopic(TOPIC_INSPECTION_DECIDED);
+            event.setDocNo(order.getDocNo());
+            event.setPayload(objectMapper.writeValueAsString(payload));
+            event.setSendStatus("NEW");
+            event.setRetryCount(0);
+            outboxMapper.insert(event);
+        } catch (Exception e) {
+            log.error("质检判定事件写入失败, inspectionNo={}", order.getDocNo(), e);
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "质检判定事件写入失败");
         }
     }
 

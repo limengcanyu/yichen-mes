@@ -10,6 +10,8 @@ import com.yichen.mes.openapi.dto.ErpRequisitionProgress;
 import com.yichen.mes.openapi.dto.ErpRequisitionRequest;
 import com.yichen.mes.openapi.dto.ErpRequisitionResponse;
 import com.yichen.mes.openapi.dto.ErpStockDto;
+import com.yichen.mes.openapi.dto.QualityReleaseRequest;
+import com.yichen.mes.openapi.dto.QualityReleaseResponse;
 import com.yichen.mes.openapi.dto.StockWriteRequest;
 import com.yichen.mes.openapi.dto.StockWriteResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -65,6 +67,9 @@ public class ErpOpenApiClient {
     /** 采购在途（ERP 读接口，scope purchase:read，M12-B） */
     static final String IN_TRANSIT_PATH = "/api/v1/open/v1/purchase/in-transit";
 
+    /** 质检判定回写：按判定自动搬库存状态（ERP M15 写接口，scope inventory:write） */
+    static final String QUALITY_RELEASE_PATH = "/api/v1/open/v1/inventory/quality-release";
+
     private final ErpIntegrationProperties properties;
     private final ObjectMapper objectMapper;
     private final RestClient restClient;
@@ -101,6 +106,19 @@ public class ErpOpenApiClient {
             return objectMapper.treeToValue(data, StockWriteResponse.class);
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /** 质检判定回写：合格/让步放行到非限制，不合格冻结；ERP 按自家台账余量搬，不传数量 */
+    public QualityReleaseResponse releaseQuality(QualityReleaseRequest request) {
+        JsonNode data = post(QUALITY_RELEASE_PATH, request);
+        if (data == null || data.isNull()) {
+            return new QualityReleaseResponse();
+        }
+        try {
+            return objectMapper.treeToValue(data, QualityReleaseResponse.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 质量放行响应解析失败：" + e.getMessage(), false);
         }
     }
 
@@ -330,8 +348,12 @@ public class ErpOpenApiClient {
      * 其余（10001 参数错误、30001 库存不足、40001 幂等冲突等）重试无意义。
      * 注意：业务码是五位数字，不能与 HTTP 状态码比较大小。
      */
+    /**
+     * 可重试的业务码。30001 库存不足在质量放行场景就是「两张判定抢同一批库存」，
+     * 退避后按最新余量重算即可成功；入库/出库原本不会撞到它，扩大口径对它们无影响。
+     */
     private boolean retryableCode(int code) {
-        return code == 40002 || code == 10005;
+        return code == 40002 || code == 10005 || code == 30001;
     }
 
     private String baseUrl() {

@@ -146,6 +146,12 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 41. **Docker Desktop 磁盘打满会伪装成「ERP 不可用」**：VM 盘 100% 时 PG 连接被掐断（容器内 `df` 100%、`psql` 报 `could not write init file: No space left on device`），MES 侧只看到「查询 ERP 结存失败 Read timed out」，净需求整行变 `库存未知`、`unknownCount` 跳 1。验收前先 `docker exec yichen-postgres df -h /`，再 `docker builder prune -f` 清构建缓存；别急着怀疑签名或网络
 42. **MES 推送单据在 ERP 侧是 `SUBMITTED`**：M11-C 时 ERP 只允许 DRAFT 删、APPROVED 关，误点重复推送会留悬挂单据；M11-D 已两侧修掉——ERP `close` 放开到 `SUBMITTED/APPROVED/CONVERTED`、MES 当天同明细快照直接复用批次。若以后再出现「点了很多张单」，先看是不是快照真的变了（库存变了净需求就变，属于合法新单）
 43. **开放平台 GET 的 query 值在签名串里要 URL 编码（逗号 → `%2C`）**：ERP `canonicalQuery` 与 MES `canonicalQuery` 都对 key/value 做 `URLEncoder.encode` 再排序拼接。手工用脚本调带逗号的接口（如 `docNos=A,B`）时若传裸逗号，服务端按 `%2C` 计算，必然 401「签名不匹配」，容易被误判成密钥失效。用 `curl --data-urlencode` 或脚本里预编码，Java 客户端无需关心
+44. **`quality` 模块发 outbox 事件不能 import `openapi`**：`InspectionServiceImpl` 里 topic 用私有常量 `"INSPECTION_DECIDED"` + 注释指向 `OutboxDispatcher`，反向依赖会造成模块环。事件写入与检验确认在**同一事务**：写事件抛异常就让确认回滚（宁可用户重试，也不要「判定落定但 ERP 不知道」）
+45. **`OutboxDispatcher.dispatch()` 的 `finally { TenantContext.clear() }` 会清掉测试线程租户**：测试里 `dispatch()` 之后直接查 `sys_outbox` 会被租户拦截器过滤成 `tenant_id=0`、查出 0 条，必须先 `TenantContext.setTenantId(1L)` 再断言
+46. **outbox 的投递状态列叫 `send_status`（`sys_outbox`），不是 `status`**：手工查库核对时 `select status` 拿到的是另一列，会误判成「投递成功了状态还是 NEW」
+47. **判定放行「跳过」按成功记 SENT**：ERP 返回 `skipped=true`（已在非限制库存 / 无入库流水）属于正常终态，若当失败会重试到 DEAD；`retryableCode` 里 30001（库存不足）可重试，40001（幂等冲突）不可重试
+48. **`confirm` 的审核人不能等于检验人**：单账号环境（只有 admin）跑真机验收会撞 `30021 审核人不可与检验人相同`，要么再建一个用户，要么把该检验单 `inspector_id` 置空（仅验收造数可这么做）
+49. **`-Dtest` 跑多个测试类要用逗号**：`-Dtest=A,B`；`A+B` 会静默跑 0 个用例
 
 ## 7. 当前进度（2026-12-16，M13-B 完成）
 
@@ -226,15 +232,17 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 
 **真机验收（M8-F 完工质检回写）**：建 `PLAN-M8F-E2E`（`FINAL`）→ 工单 `WO202612160016`（2 台）下达 → 派工/开工/报工 2 → 检验单 `QI202612160001`（**类型继承计划 = FINAL**）→ PASS → 审核 → 工序完工 → 工单完工；`sys_outbox` 载荷 `qualityStatus=QUALIFIED / inspectionNo=QI202612160001`，投递后 ERP `inv_transaction` 落 `QUALIFIED / QI202612160001`、`quantity=2`，`sys_open_idempotency.remark` 写「外部单号:WO202612160016 质量:合格(QI202612160001)」，成品仓 15→17 成本不变；浏览器 8 条断言全绿 0 pageerror（ERP 流水抽屉「质量」列与合格标签、类型「MES 完工入库」、来源工单号；MES 工单已完工），脚本 `/tmp/pw/browser-m22.cjs`。踩坑：ERP 前端在 **5176**（5173 被易宸短剧占用）
 
-**模块状态**：`yichen-mes-collector` 已完成一期（信号采集 → 自动报工、设备停机事件），后续可加 PLC/OPC-UA 协议适配与独立进程部署。`yichen-mes-openapi` 已完成完工入库 + 领料出库两条回写链路。
+**真机验收（M15 质检判定自动放行）**：检验单 `QI202612170001`（FINAL）判定 PASS → 确认 → `sys_outbox` 生成 `INSPECTION_DECIDED`（`inspectionNo/workOrderId/workOrderDocNo/decision/inspectionType/batchNo/confirmedAt`）→ dispatcher 投递 ERP `POST /api/v1/open/v1/inventory/quality-release`（幂等键 `UD:QI202612170001`，`externalNo` 传工单号）→ SENT，`last_error` 记 `bizNo=ST20261217-013, QC→UNRESTRICTED, qty=6.0`；ERP 台账该物料 6/0/0、自动转移单备注含检验单号。跳过（`skipped=true`，如已合格入库）按成功记 SENT，避免重试到 DEAD；`retryableCode` 加了 30001（库存不足是可重试的瞬态）。设计见 ERP `docs/stock-release-design.md`
+
+**模块状态**：`yichen-mes-collector` 已完成一期（信号采集 → 自动报工、设备停机事件），后续可加 PLC/OPC-UA 协议适配与独立进程部署。`yichen-mes-openapi` 已完成完工入库 + 领料出库 + 质检判定放行三条回写链路。
 
 **下一步（按顺序）：**
 1. 采集二期：PLC/OPC-UA 协议适配、设备实时 OEE（用真实运行/停机时间替换报表里的近似口径）
 2. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲，需与 ERP 成本口径一起定
-3. ~~质检库存维度~~（ERP M14 已完成，V28：`inv_stock` 拆非限制/质检/冻结三列 + 状态转移单；MES 侧无需改动，`UNQUALIFIED` 完工回写会自动进质检库存，放行在 ERP 的「库存状态转移」页操作）
+3. ~~质检库存维度~~（ERP M14 已完成，V28；放行已由 M15 自动完成，无需人工开转移单）
 4. （M13-D 候选，已决定暂缓）与 ERP 合并部署：共享 network + 顶层 `deploy-all.sh` + 开放平台应用种子，见 `docs/deploy-design.md` §8
 
-**验收标准**：`mvn test` 通过（161 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（178 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 
