@@ -29,6 +29,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -109,6 +110,7 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
                 row.setScrappedByReason(toScrapReasonList(scrapSums.get(line.getComponentMaterialId())));
                 row.setNetQty(net);
                 row.setVariance(variance);
+                applyCost(row, agg, variance);
                 row.setBackflush(Boolean.TRUE.equals(line.getBackflush()));
                 row.setVerdict(variance.compareTo(ZERO) > 0 ? "OVER"
                         : variance.compareTo(ZERO) < 0 ? "UNDER" : "MATCH");
@@ -129,9 +131,72 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
             extra.setReturnedQty(agg.returned);
             extra.setScrappedQty(agg.scrapped);
             extra.setNetQty(agg.issued.subtract(agg.returned));
+            extra.setIssuedCostAmount(agg.issuedCost);
+            extra.setReturnedCostAmount(agg.returnedCost);
+            extra.setNetCostAmount(agg.issuedCost.subtract(agg.returnedCost));
             view.getExtraLines().add(extra);
         }
+        summarizeCost(view);
         return view;
+    }
+
+    /**
+     * 整单成本汇总（M21-B）。口径：
+     *   - 已发/已退/净耗成本取 ERP 回传真值；
+     *   - 差异金额与报废损失是**估算**（数量 × 行单位成本），UI 必须标"估算"；
+     *   - costed=false 表示有领料但没成本（历史单未回填），此时金额整体不可信，界面显示"未回填"。
+     */
+    private void summarizeCost(MaterialVarianceView view) {
+        BigDecimal issuedCost = ZERO;
+        BigDecimal returnedCost = ZERO;
+        BigDecimal varianceCost = ZERO;
+        BigDecimal scrappedCost = ZERO;
+        boolean costed = true;
+        for (MaterialVarianceView.Line row : view.getLines()) {
+            issuedCost = issuedCost.add(nullSafe(row.getIssuedCostAmount()));
+            returnedCost = returnedCost.add(nullSafe(row.getReturnedCostAmount()));
+            varianceCost = varianceCost.add(nullSafe(row.getVarianceCostAmount()));
+            scrappedCost = scrappedCost.add(nullSafe(row.getScrappedCostAmount()));
+            if (hasIssueWithoutCost(row.getIssuedQty(), row.getIssuedCostAmount())) {
+                costed = false;
+            }
+        }
+        for (MaterialVarianceView.Extra extra : view.getExtraLines()) {
+            issuedCost = issuedCost.add(nullSafe(extra.getIssuedCostAmount()));
+            returnedCost = returnedCost.add(nullSafe(extra.getReturnedCostAmount()));
+            if (hasIssueWithoutCost(extra.getIssuedQty(), extra.getIssuedCostAmount())) {
+                costed = false;
+            }
+        }
+        view.setCosted(costed);
+        view.setTotalIssuedCost(issuedCost);
+        view.setTotalReturnedCost(returnedCost);
+        view.setTotalNetCost(issuedCost.subtract(returnedCost));
+        view.setTotalVarianceCost(varianceCost);
+        view.setTotalScrappedCost(scrappedCost);
+    }
+
+    /** 有领料却没有成本 → 未回填（金额 0 与「没花钱」必须区分开） */
+    private boolean hasIssueWithoutCost(BigDecimal issuedQty, BigDecimal issuedCost) {
+        return issuedQty != null && issuedQty.signum() > 0
+                && (issuedCost == null || issuedCost.signum() == 0);
+    }
+
+    /**
+     * 行级成本：已发/已退是 ERP 真值，净耗成本是差额；
+     * 单位成本 = 已发成本 / 已发数量（数量 0 或未回填给 null）；
+     * 差异金额、报废损失按单位成本折算，属**估算**。
+     */
+    private void applyCost(MaterialVarianceView.Line row, Agg agg, BigDecimal variance) {
+        row.setIssuedCostAmount(agg.issuedCost);
+        row.setReturnedCostAmount(agg.returnedCost);
+        row.setNetCostAmount(agg.issuedCost.subtract(agg.returnedCost));
+        if (agg.issued.signum() > 0 && agg.issuedCost.signum() > 0) {
+            BigDecimal unit = agg.issuedCost.divide(agg.issued, 6, RoundingMode.HALF_UP);
+            row.setUnitCost(unit);
+            row.setVarianceCostAmount(variance.multiply(unit).setScale(4, RoundingMode.HALF_UP));
+            row.setScrappedCostAmount(agg.scrapped.multiply(unit).setScale(4, RoundingMode.HALF_UP));
+        }
     }
 
     /** 工单已发料行按物料汇总（红冲/取消的单据整单不计，与倒冲累计口径一致） */
@@ -151,6 +216,8 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
             agg.issued = agg.issued.add(nullSafe(line.getIssueQty()));
             agg.returned = agg.returned.add(nullSafe(line.getReturnedQty()));
             agg.scrapped = agg.scrapped.add(nullSafe(line.getScrappedQty()));
+            agg.issuedCost = agg.issuedCost.add(nullSafe(line.getIssuedCostAmount()));
+            agg.returnedCost = agg.returnedCost.add(nullSafe(line.getReturnedCostAmount()));
         }
         return sums;
     }
@@ -298,5 +365,10 @@ public class MaterialVarianceServiceImpl implements MaterialVarianceService {
         private BigDecimal returned = ZERO;
 
         private BigDecimal scrapped = ZERO;
+
+        /** M21-B：已发成本 / 已退成本（ERP 回传，历史单为 0） */
+        private BigDecimal issuedCost = ZERO;
+
+        private BigDecimal returnedCost = ZERO;
     }
 }

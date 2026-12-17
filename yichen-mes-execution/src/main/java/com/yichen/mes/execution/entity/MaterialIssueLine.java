@@ -38,6 +38,12 @@ public class MaterialIssueLine extends BaseEntity {
 
     private String batchNo;
 
+    /** 已发成本（M21-B）：ERP 出库回传 costAmount，一行只出库一次，覆盖写 */
+    private BigDecimal issuedCostAmount;
+
+    /** 已退成本（M21-B）：ERP 退料入库回传 costAmount，同一原领料行可分次退，累加 */
+    private BigDecimal returnedCostAmount;
+
     /** 可空：领料归属到具体工序任务 */
     private Long operationTaskId;
 }

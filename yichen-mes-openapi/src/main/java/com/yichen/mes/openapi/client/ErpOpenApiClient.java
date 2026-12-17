@@ -3,6 +3,7 @@ package com.yichen.mes.openapi.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
+import com.yichen.mes.openapi.dto.ErpCostDto;
 import com.yichen.mes.openapi.dto.ErpInTransitDto;
 import com.yichen.mes.openapi.dto.ErpMaterialDto;
 import com.yichen.mes.openapi.dto.ErpPage;
@@ -69,6 +70,8 @@ public class ErpOpenApiClient {
 
     /** 质检判定回写：按判定自动搬库存状态（ERP M15 写接口，scope inventory:write） */
     static final String QUALITY_RELEASE_PATH = "/api/v1/open/v1/inventory/quality-release";
+
+    static final String COSTS_PATH = "/api/v1/open/v1/inventory/costs";
 
     private final ErpIntegrationProperties properties;
     private final ObjectMapper objectMapper;
@@ -151,6 +154,28 @@ public class ErpOpenApiClient {
                     .constructCollectionType(List.class, ErpRequisitionProgress.class));
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 采购进度响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * 按业务单号批量读库存成本（M21-A）：MES 领料/退料单号 → ERP 流水成本，上限 50 个。
+     * ERP 侧查不到的单号不返回行，调用方按缺失处理（没推过或推失败）。
+     */
+    public List<ErpCostDto> fetchCosts(List<String> bizNos) {
+        if (bizNos == null || bizNos.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("bizNos", String.join(",", bizNos));
+        JsonNode data = get(COSTS_PATH, query);
+        if (data == null || data.isNull()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, ErpCostDto.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 成本响应解析失败：" + e.getMessage(), false);
         }
     }
 

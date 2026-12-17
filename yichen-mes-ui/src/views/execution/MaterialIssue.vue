@@ -125,7 +125,7 @@
     </el-drawer>
 
     <!-- 详情 -->
-    <el-drawer v-model="detailVisible" :title="`领料单 - ${detail?.header?.docNo || ''}`" size="60%">
+    <el-drawer v-model="detailVisible" :title="`领料单 - ${detail?.header?.docNo || ''}`" size="72%">
       <el-descriptions :column="2" border v-if="detail">
         <el-descriptions-item label="状态">
           <el-tag :type="statusType(detail.header.status)" size="small">{{ statusLabel(detail.header.status) }}</el-tag>
@@ -134,22 +134,32 @@
         <el-descriptions-item label="发料时间">{{ fmtTime(detail.header.issueTime) }}</el-descriptions-item>
         <el-descriptions-item label="备注">{{ detail.header.remark || '-' }}</el-descriptions-item>
       </el-descriptions>
-      <el-table :data="detail?.lines || []" border size="small" class="detail-table">
-        <el-table-column prop="lineNo" label="行号" width="60" />
-        <el-table-column prop="materialCode" label="物料编码" width="130" />
-        <el-table-column prop="requiredQty" label="需求量" width="90" />
-        <el-table-column prop="issueQty" label="实发量" width="90" />
-        <el-table-column prop="batchNo" label="批次号" min-width="150" />
-        <el-table-column label="已退" width="80">
+      <el-table :data="detail?.lines || []" border size="small" class="detail-table"
+        :summary-method="costSummary" show-summary>
+        <el-table-column prop="lineNo" label="行号" width="55" />
+        <el-table-column prop="materialCode" label="物料编码" width="115" />
+        <el-table-column prop="requiredQty" label="需求量" width="80" />
+        <el-table-column prop="issueQty" label="实发量" width="80" />
+        <el-table-column prop="batchNo" label="批次号" min-width="130" />
+        <el-table-column label="已退" width="65">
           <template #default="{ row }">{{ row.returnedQty ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="已报废" width="85">
+        <el-table-column label="已报废" width="75">
           <template #default="{ row }">{{ row.scrappedQty ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="可处理" width="85">
+        <el-table-column label="可处理" width="75">
           <template #default="{ row }">{{ returnableOf(row) }}</template>
         </el-table-column>
-        <el-table-column prop="status" label="行状态" width="120">
+        <el-table-column label="成本（已发 / 已退）" width="150">
+          <template #default="{ row }">
+            <div v-if="hasCost(row)" class="cost-cell">
+              <div>{{ money(row.issuedCostAmount) }}</div>
+              <div class="cost-sub">已退 {{ money(row.returnedCostAmount ?? 0) }}</div>
+            </div>
+            <span v-else class="cost-missing">未回填</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="status" label="行状态" width="105">
           <template #default="{ row }">
             <el-tag :type="row.status === 'RETURNED' ? 'info' : row.status === 'PARTIAL_RETURNED' ? 'warning' : 'success'" size="small">
               {{ lineStatusLabel(row.status) }}
@@ -509,6 +519,29 @@ function fmtTime(v?: string) {
   return v ? String(v).replace('T', ' ').slice(0, 19) : '-'
 }
 
+/** 金额展示（千分位两位）：成本只由 ERP 回传，MES 不自己算价 */
+const money = (value: number | string | null | undefined) =>
+  Number(value ?? 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+/** 该行有成本吗：有领料但金额为 0 说明 M21 之前的老单据还没回填，不能显示成 ¥0 */
+function hasCost(row: any) {
+  return row?.issuedCostAmount != null && Number(row.issuedCostAmount) > 0
+}
+
+/** 表尾：只合计成本两列，其余留空，避免"合计行号 42"这种噪音 */
+function costSummary({ columns }: any) {
+  const lines = detail.value?.lines || []
+  const issued = lines.reduce((sum: number, row: any) => sum + Number(row.issuedCostAmount ?? 0), 0)
+  const returned = lines.reduce((sum: number, row: any) => sum + Number(row.returnedCostAmount ?? 0), 0)
+  return columns.map((_col: any, index: number) => {
+    if (index === 0) return '合计'
+    const label = _col?.label || ''
+    if (label.startsWith('成本')) return money(issued)
+    if (index === 8) return '已退 ' + money(returned)
+    return ''
+  })
+}
+
 /** 一行的可处理量：已发 − 已退 − 已报废（退料与报废共用同一个池） */
 function returnableOf(row: any) {
   if (row.status === 'RETURNED' || row.status === 'REVERSED') return 0
@@ -776,6 +809,19 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.cost-cell {
+  line-height: 1.5;
+}
+
+.cost-sub {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.cost-missing {
+  color: var(--el-text-color-placeholder);
+}
+
 .toolbar {
   display: flex;
   align-items: center;

@@ -365,6 +365,8 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
                 item.put("materialId", line.getMaterialId());
                 item.put("quantity", line.getIssueQty());
                 item.put("batchNo", line.getBatchNo());
+                // M21-B：带上领料行主键，ERP 回传成本后 handler 直接按 id 回写
+                item.put("issueLineId", line.getId());
                 linePayloads.add(item);
             }
             payload.put("lines", linePayloads);

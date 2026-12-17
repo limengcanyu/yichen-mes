@@ -28,5 +28,7 @@ public class MaterialReturnedPayload {
         private Long materialId;
         private BigDecimal quantity;
         private String batchNo;
+        /** 原领料行主键（M21-B）：成本回写用它定位行；老载荷为空时按单据号+行号反查 */
+        private Long issueLineId;
     }
 }

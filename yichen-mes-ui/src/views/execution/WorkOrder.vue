@@ -151,6 +151,18 @@
           <span v-else>工单没有 BOM，只列实际领料</span>
           <span class="tip-sub">差异为负 = 少耗（负差异）；退料释放倒冲额度、不改净耗口径；报废（M20）只记账，不减净耗、不回补批次</span>
         </div>
+        <div class="cost-summary">
+          <template v-if="variance?.costed">
+            <span>净耗成本 <b>¥{{ money(variance?.totalNetCost) }}</b></span>
+            <span class="cost-sep">·</span>
+            <span>差异金额（估算）<b :class="Number(variance?.totalVarianceCost) > 0 ? 'cost-over' : ''">
+              {{ signedMoney(variance?.totalVarianceCost) }}</b></span>
+            <span class="cost-sep">·</span>
+            <span>报废损失（估算）<b>¥{{ money(variance?.totalScrappedCost) }}</b></span>
+            <span class="cost-note">金额由 ERP 过账回传；差异与报废金额是按行单位成本折算的估算值</span>
+          </template>
+          <span v-else class="cost-missing">成本未回填（本单在成本回读上线前发料）</span>
+        </div>
         <div v-if="(variance?.returnedByReason || []).length" class="reason-summary">
           <span>退料按原因：</span>
           <el-tag v-for="r in variance.returnedByReason" :key="r.reason" size="small"
@@ -203,11 +215,20 @@
               <span v-else>{{ row.scrappedQty ?? 0 }}</span>
             </template>
           </el-table-column>
+          <el-table-column label="净耗成本" width="110">
+            <template #default="{ row }">
+              <span v-if="row.unitCost != null">{{ money(row.netCostAmount) }}</span>
+              <span v-else class="cost-missing">未回填</span>
+            </template>
+          </el-table-column>
           <el-table-column label="差异" width="110">
             <template #default="{ row }">
               <el-tag :type="row.verdict === 'OVER' ? 'danger' : row.verdict === 'UNDER' ? 'success' : 'info'" size="small">
                 {{ row.verdict === 'MATCH' ? '相符' : row.variance }}
               </el-tag>
+              <div v-if="row.varianceCostAmount != null && row.verdict !== 'MATCH'" class="cost-sub">
+                {{ signedMoney(row.varianceCostAmount) }}
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -226,6 +247,12 @@
           </el-table-column>
           <el-table-column label="已报废" width="110">
             <template #default="{ row }">{{ row.scrappedQty ?? 0 }}</template>
+          </el-table-column>
+          <el-table-column label="净耗成本" width="110">
+            <template #default="{ row }">
+              <span v-if="Number(row.issuedCostAmount ?? 0) > 0">{{ money(row.netCostAmount) }}</span>
+              <span v-else class="cost-missing">未回填</span>
+            </template>
           </el-table-column>
         </el-table>
       </div>
@@ -371,6 +398,16 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { workOrderApi, taskApi, exceptionApi } from '@/api/execution'
 import { routingApi, operationApi } from '@/api/base'
+
+/** 金额（千分位两位）：只在成本已回填时展示，历史单显示"未回填"而不是 ¥0.00 */
+const money = (value: number | string | null | undefined) =>
+  Number(value ?? 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+/** 带符号金额：负数写成 -¥6.40 而不是 ¥-6.40（会计写法） */
+const signedMoney = (value: number | string | null | undefined) => {
+  const n = Number(value ?? 0)
+  return (n < 0 ? '-¥' : '¥') + money(Math.abs(n))
+}
 
 interface Row { id: number; docNo: string; status: string; planQty: number; producedQty: number; [key: string]: any }
 
@@ -744,6 +781,44 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.cost-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+  font-size: 13px;
+}
+
+.cost-summary b {
+  color: var(--el-text-color-primary);
+}
+
+.cost-summary .cost-over {
+  color: var(--el-color-danger);
+}
+
+.cost-summary .cost-note {
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+}
+
+.cost-sep {
+  color: var(--el-text-color-placeholder);
+}
+
+.cost-sub {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.cost-missing {
+  color: var(--el-text-color-placeholder);
+}
+
 .toolbar { display: flex; align-items: center; margin-bottom: 12px; }
 .pager { margin-top: 12px; justify-content: flex-end; }
 .drawer-tip { margin-bottom: 12px; }

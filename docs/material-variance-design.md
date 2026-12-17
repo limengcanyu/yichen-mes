@@ -97,3 +97,12 @@
 - 不把差异做成凭证：用量差异要到成本核算（标准成本/差异分摊）才有意义，属 ERP 下一阶段。
 - 不做跨工单差异汇总报表：先有单工单口径，报表等成本模块。
 - 不给倒冲单做「整单红冲」按钮之外的批量作废：一次报工一次倒冲，语义已经够细。
+
+## 7. M21-B 追加：金额字段（2026-12-17）
+
+差异视图在原数量口径上新增金额，口径见 `docs/material-cost-design.md`：
+
+- 整单：`costed`、`totalIssuedCost`、`totalReturnedCost`、`totalNetCost`、`totalVarianceCost`、`totalScrappedCost`。
+- 行级：`issuedCostAmount`、`returnedCostAmount`、`netCostAmount`、`unitCost`、`varianceCostAmount`、`scrappedCostAmount`；计划外行（`extraLines`）随 `Extra` 一起带三个成本字段。
+- **数量口径不变**：净耗仍是 已发 − 已退，报废不减净耗；金额只是把同一批数量乘上行单位成本，属于**估算**（真实过账金额以 ERP 流水为准）。
+- **`costed=false` 时金额不可信**：`unitCost` 必须是 null 而不是 0，否则「单价 0 元」会被当成真值。

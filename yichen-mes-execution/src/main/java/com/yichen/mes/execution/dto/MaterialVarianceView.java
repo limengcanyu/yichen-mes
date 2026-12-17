@@ -38,6 +38,27 @@ public class MaterialVarianceView {
     /** M20：整单报废按原因汇总（顺序：来料不良 → 加工损坏 → 试验消耗 → 其他） */
     private List<ReasonQty> scrappedByReason = new ArrayList<>();
 
+    /**
+     * 成本是否齐全（M21-B）：任一行「有领料但已发成本为 0」即 false。
+     * 历史单在回填前是 false —— 界面显示"未回填"，绝不当成零成本。
+     */
+    private boolean costed;
+
+    /** 整单已发成本（ERP 出库回传合计） */
+    private BigDecimal totalIssuedCost;
+
+    /** 整单已退成本（ERP 退料入库回传合计） */
+    private BigDecimal totalReturnedCost;
+
+    /** 整单净耗成本 = 已发 − 已退 */
+    private BigDecimal totalNetCost;
+
+    /** 整单差异金额（**估算**：差异数量 × 行单位成本） */
+    private BigDecimal totalVarianceCost;
+
+    /** 整单报废损失（**估算**：报废数量 × 行单位成本） */
+    private BigDecimal totalScrappedCost;
+
     /** 退料/报废按原因拆分的数量（行级与整单级共用） */
     @Data
     public static class ReasonQty {
@@ -69,6 +90,24 @@ public class MaterialVarianceView {
 
         /** 该物料退料按原因拆分（M19，仅列发生过的原因） */
         private List<ReasonQty> returnedByReason = new ArrayList<>();
+
+        /** 已发成本（M21-B，ERP 出库回传） */
+        private BigDecimal issuedCostAmount;
+
+        /** 已退成本（M21-B，ERP 退料入库回传） */
+        private BigDecimal returnedCostAmount;
+
+        /** 净耗成本 = 已发 − 已退 */
+        private BigDecimal netCostAmount;
+
+        /** 单位成本 = 已发成本 / 已发数量（数量为 0 时为 null，不是 0） */
+        private BigDecimal unitCost;
+
+        /** 差异金额（估算：差异数量 × 单位成本；无单位成本时 null） */
+        private BigDecimal varianceCostAmount;
+
+        /** 报废损失（估算：报废数量 × 单位成本；无单位成本时 null） */
+        private BigDecimal scrappedCostAmount;
 
         /** 已报废数量（M20）：料废/损坏，不回可用库存，也不从净耗里扣 */
         private BigDecimal scrappedQty;
@@ -104,5 +143,12 @@ public class MaterialVarianceView {
         private BigDecimal scrappedQty;
 
         private BigDecimal netQty;
+
+        /** 计划外用料同样带成本，方便看"多领了多少钱" */
+        private BigDecimal issuedCostAmount;
+
+        private BigDecimal returnedCostAmount;
+
+        private BigDecimal netCostAmount;
     }
 }

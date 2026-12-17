@@ -2,6 +2,7 @@ package com.yichen.mes.openapi.outbox;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.execution.entity.OutboxEvent;
+import com.yichen.mes.execution.service.MaterialCostRecorder;
 import com.yichen.mes.openapi.client.ErpCallException;
 import com.yichen.mes.openapi.client.ErpOpenApiClient;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
@@ -31,6 +32,7 @@ public class MaterialIssueHandler {
     private final ObjectMapper objectMapper;
     private final ErpOpenApiClient client;
     private final ErpIntegrationProperties properties;
+    private final MaterialCostRecorder costRecorder;
 
     /**
      * @return 投递结果说明，用于日志追溯
@@ -75,10 +77,30 @@ public class MaterialIssueHandler {
             if (response.isIdempotent()) {
                 idempotentHits++;
             }
+            // M21-B：把 ERP 过账金额落到领料行。成本回写失败不能拖垮库存投递——
+            // 库存已经出库了，这里抛异常会让事件重试到 DEAD，金额还能用回填接口补
+            recordCost(payload.getIssueDocNo(), line, response);
         }
         log.info("领料单 {} 出库成功：{} 行，bizNos={}，幂等命中 {} 行",
                 payload.getIssueDocNo(), payload.getLines().size(), bizNos, idempotentHits);
         return "bizNos=" + bizNos + (idempotentHits > 0 ? "（幂等命中 " + idempotentHits + " 行）" : "");
+    }
+
+    /** 记已发成本：优先用载荷里的 issueLineId，老载荷按「单号 + 行号」反查 */
+    private void recordCost(String issueDocNo, MaterialIssuedPayload.Line line, StockWriteResponse response) {
+        try {
+            Long lineId = line.getIssueLineId() != null
+                    ? line.getIssueLineId() : costRecorder.resolveIssueLineId(issueDocNo, line.getLineNo());
+            if (lineId == null) {
+                log.warn("领料单 {} 行 {} 找不到领料行，成本未回写：costAmount={}",
+                        issueDocNo, line.getLineNo(), response.getCostAmount());
+                return;
+            }
+            costRecorder.recordIssuedCost(lineId, response.getCostAmount());
+        } catch (Exception e) {
+            log.warn("领料单 {} 行 {} 成本回写失败（可用回填接口补）：costAmount={}",
+                    issueDocNo, line.getLineNo(), response.getCostAmount(), e);
+        }
     }
 
     private String defaultString(String value) {

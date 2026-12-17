@@ -2,6 +2,7 @@ package com.yichen.mes.openapi.outbox;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.execution.entity.OutboxEvent;
+import com.yichen.mes.execution.service.MaterialCostRecorder;
 import com.yichen.mes.openapi.client.ErpCallException;
 import com.yichen.mes.openapi.client.ErpOpenApiClient;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
@@ -31,6 +32,7 @@ public class MaterialReturnHandler {
     private final ObjectMapper objectMapper;
     private final ErpOpenApiClient client;
     private final ErpIntegrationProperties properties;
+    private final MaterialCostRecorder costRecorder;
 
     public String handle(OutboxEvent event) {
         MaterialReturnedPayload payload = parse(event.getPayload());
@@ -77,10 +79,37 @@ public class MaterialReturnHandler {
             if (response.isIdempotent()) {
                 idempotentHits++;
             }
+            // M21-B：退料金额累加到**原领料行**（同一次退料重投会命中 ERP 幂等，
+            // 但金额仍会重复累加——所以重投前先看幂等命中，命中就不再加）
+            if (!response.isIdempotent()) {
+                recordCost(payload, line, response);
+            }
         }
         log.info("领料单 {} 红冲入库成功：{} 行，bizNos={}，幂等命中 {} 行",
                 payload.getIssueDocNo(), payload.getLines().size(), bizNos, idempotentHits);
         return "bizNos=" + bizNos + (idempotentHits > 0 ? "（幂等命中 " + idempotentHits + " 行）" : "");
+    }
+
+    /**
+     * 记已退成本。**幂等命中不累加**：ERP 回放的是首次金额，再加一次就翻倍了。
+     * 回写失败不阻断投递（可用回填接口补）。
+     */
+    private void recordCost(MaterialReturnedPayload payload, MaterialReturnedPayload.Line line,
+                            StockWriteResponse response) {
+        try {
+            Long lineId = line.getIssueLineId() != null
+                    ? line.getIssueLineId()
+                    : costRecorder.resolveIssueLineIdFromReturn(payload.getIssueDocNo(), line.getLineNo());
+            if (lineId == null) {
+                log.warn("退料单 {} 行 {} 找不到原领料行，成本未回写：costAmount={}",
+                        payload.getIssueDocNo(), line.getLineNo(), response.getCostAmount());
+                return;
+            }
+            costRecorder.addReturnedCost(lineId, response.getCostAmount());
+        } catch (Exception e) {
+            log.warn("退料单 {} 行 {} 成本回写失败（可用回填接口补）：costAmount={}",
+                    payload.getIssueDocNo(), line.getLineNo(), response.getCostAmount(), e);
+        }
     }
 
     /** 旧载荷没有 sourceIssueDocNo：按红冲语义回落到 issueDocNo 本身 */

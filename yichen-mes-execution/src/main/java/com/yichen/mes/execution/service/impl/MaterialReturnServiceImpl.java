@@ -212,6 +212,8 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
                 item.put("materialId", line.getMaterialId());
                 item.put("quantity", line.getQty());
                 item.put("batchNo", line.getBatchNo());
+                // M21-B：退料要归到**原领料行**（成本回冲的对象），不是退料行
+                item.put("issueLineId", line.getIssueLineId());
                 linePayloads.add(item);
             }
             payload.put("lines", linePayloads);
