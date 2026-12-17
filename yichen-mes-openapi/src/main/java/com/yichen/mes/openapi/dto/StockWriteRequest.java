@@ -3,6 +3,7 @@ package com.yichen.mes.openapi.dto;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 /**
  * ERP 开放平台库存写请求（与 yichen-erp StockWriteRequest 字段一一对应）。
@@ -19,6 +20,21 @@ public class StockWriteRequest {
 
     /** 批次号（M16，可空）：必须与 ERP 侧 StockWriteRequest 同名字段一致，否则 Jackson 静默丢弃 */
     private String batchNo;
+
+    /** 供应商批号（M17，入库可空）：落到 ERP 批次档案 */
+    private String supplierBatchNo;
+
+    /** 生产日期（M17，入库可空）：与保质期一起决定失效日期 */
+    private LocalDate productionDate;
+
+    /** 失效日期（M17，入库可空）：决定 FEFO 顺序与过期后能否出库 */
+    private LocalDate expiryDate;
+
+    /** 保质期天数（M17，入库可空）：不传则 ERP 取物料主数据 */
+    private Integer shelfLifeDays;
+
+    /** 出库分配策略（M17，出库可空）：FIFO（默认）/ FEFO 先到期先出；入库忽略 */
+    private String strategy;
 
     private BigDecimal quantity;
 

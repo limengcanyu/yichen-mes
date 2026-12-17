@@ -3,6 +3,7 @@ package com.yichen.mes.openapi.dto;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 /**
  * Outbox 主题 WO_COMPLETED 的载荷（由 execution 模块 WriteOutbox 写入）。
@@ -23,4 +24,6 @@ public class WorkOrderCompletedPayload {
     private String qualityStatus;
     /** 依据的检验单号，未检验为空 */
     private String inspectionNo;
+    /** 实际完工日期（M17）：作为 ERP 批次的生产日期，与物料保质期一起推算失效日期 */
+    private LocalDate completedDate;
 }

@@ -511,6 +511,10 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
                 FinishedGoodsQuality quality = finishedGoodsQualityPort.resolve(order.getId());
                 payload.put("qualityStatus", quality.getStatus());
                 payload.put("inspectionNo", quality.getInspectionNo());
+                // M17：生产日期取「实际完工日期」——批次效期是事实记录，用计划日期会把货架寿命算早；
+                // 完工动作在 setStatus(COMPLETED) 之前已写 actualEndTime，历史数据缺失时用当天兜底
+                payload.put("completedDate", (order.getActualEndTime() == null
+                        ? java.time.LocalDate.now() : order.getActualEndTime().toLocalDate()));
             }
 
             OutboxEvent event = new OutboxEvent();

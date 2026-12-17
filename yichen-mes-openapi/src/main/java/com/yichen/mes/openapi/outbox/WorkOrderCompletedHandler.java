@@ -63,6 +63,8 @@ public class WorkOrderCompletedHandler {
         request.setInspectionNo(payload.getInspectionNo());
         // M16：产出批次真正落到 ERP 库存行（此前只写进 remark，库存一律落 DEFAULT）
         request.setBatchNo(payload.getProductBatchNo());
+        // M17：只报生产日期，失效日期由 ERP 按物料保质期推算（主数据归 ERP，MES 不存第二份规则）
+        request.setProductionDate(payload.getCompletedDate());
         request.setRemark("MES 工单完工入库" + (StringUtils.hasText(payload.getProductBatchNo())
                 ? "，批次 " + payload.getProductBatchNo() : ""));
 

@@ -117,6 +117,19 @@ class FinishedGoodsQualityTest extends PostgresIntegrationTest {
     }
 
     @Test
+    @DisplayName("M17 完工载荷带生产日期：取实际完工日期（空则当天兜底），供 ERP 按物料保质期算失效日期")
+    void completedPayloadCarriesProductionDate() {
+        WorkOrder order = readyToComplete();
+        workOrderService.complete(order.getId());
+
+        WorkOrderCompletedPayload payload = lastCompletedPayload();
+
+        assertNotNull(payload.getCompletedDate(), "完工载荷必须带生产日期，否则 ERP 批次永远没有效期");
+        assertEquals(java.time.LocalDate.now(), payload.getCompletedDate(),
+                "完工当天完成，生产日期应为今天（actualEndTime 的日期）");
+    }
+
+    @Test
     @DisplayName("终检 PASS 已确认：载荷为 QUALIFIED 并带检验单号")
     void finalInspectionPassYieldsQualified() {
         WorkOrder order = readyToComplete();

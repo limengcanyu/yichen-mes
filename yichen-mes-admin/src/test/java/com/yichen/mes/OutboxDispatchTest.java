@@ -345,6 +345,26 @@ class OutboxDispatchTest extends PostgresIntegrationTest {
         return event;
     }
 
+    @Test
+    @DisplayName("M17 完工投递带生产日期：payload 的 completedDate 透传为 ERP 请求体 productionDate")
+    void dispatchCarriesProductionDate() throws Exception {
+        OutboxEvent event = new OutboxEvent();
+        event.setTopic("WO_COMPLETED");
+        event.setPayload("{\"orderId\":7002,\"docNo\":\"WO20261217009\",\"productMaterialId\":5001,"
+                + "\"productBatchNo\":\"B-PD-1\",\"producedQty\":6,\"scrapQty\":0,"
+                + "\"completedDate\":\"2026-12-10\"}");
+        event.setSendStatus("NEW");
+        event.setRetryCount(0);
+        outboxMapper.insert(event);
+
+        assertEquals(1, dispatcher.dispatchOnce());
+
+        JsonNode body = objectMapper.readTree(CAPTURED_BODY.get());
+        assertEquals("2026-12-10", body.path("productionDate").asText(),
+                "生产日期必须落到请求体，否则 ERP 批次没有效期来源");
+        assertEquals("B-PD-1", body.path("batchNo").asText());
+    }
+
     private OutboxEvent insertEvent(String topic, String docNo, String producedQty) {
         OutboxEvent event = new OutboxEvent();
         event.setTopic(topic);
