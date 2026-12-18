@@ -96,3 +96,24 @@ M21-A 之后 ERP 每次出库/入库都会回传 `unitCost` / `costAmount`，但
 - 退料回填「该行已 >0 跳过」而不是「按 RT 单号去重」：MES 没有保存 RT→成本 的明细关联，跳过重算比重复累加安全。
 
 **前端**：领料详情成本列（已发/已退两行）+ 表尾只合计成本列；工单差异区三个金额（净耗 / 差异估算 / 报废估算）+ 行级净耗成本与差异金额；`costed=false` 一律显示「未回填」。负数按会计写法 `-¥6.40`。
+
+## 8. M22-A 产成品入库按工单材料成本定价（2026-12-18 完成）
+
+**问题**：M21 只把「领一个料花了多少钱」落进了 MES，成品出库到 ERP 时仍按配置项 `yichen.mes.erp.default-inbound-price` 定价（真机 10），工单实际耗用与成品成本完全脱钩——材料成本链在入库这一步断了。
+
+**口径（与 ERP `docs/finished-goods-material-cost-design.md` 一致）**：
+
+1. **净额 = Σ(已发成本 − 已退成本)**，取 `wo_material_issue_line` 的两个金额列，SQL 一条 `@Select` 汇总（JOIN 头表 `h.status='ISSUED'`，整单红冲才改头状态，退料/报废只改行状态，所以这个过滤不会漏退料、报废单）。
+2. **报废不冲减**：报废的料已经消耗，是这张工单的损失，冲减等于把损失抹平。
+3. **只传总额不传单价**：`materialCostAmount` 是金额，单价由 ERP `amount / producedQty` 折算，避免两边各折一次出现尾差且无法归因。
+4. **完整性门槛**：任一行「有实发量（`issue_qty > 0`）且金额为 0」→ `costPending=true`，**不传金额**，回退默认价并 WARN。传 0 或半截金额会把成品成本打低，比暂时用默认价更糟——默认价至少在成本重估（M22-B）时可整体纠正。
+5. **净额 ≤ 0 也判不完整**：没领料就完工（或全退）没有材料成本，走默认价。
+6. **幂等键不变不自动改账**：`WO:{工单号}` 命中就回放首次响应，成本后补也不改历史入库金额（M22-B 才做重估）。
+
+**落地文件**：`MaterialIssueLineMapper.sumNetCostByWorkOrder/countUncostedLines`、`WorkOrderMaterialCostCalculator`（record `Result(netAmount, complete, unfilledLines, note)`）、`WorkOrderServiceImpl.writeOutbox` 的 `WO_COMPLETED` 分支填 `materialCostAmount`/`costPending`、`WorkOrderCompletedPayload` 与 `StockWriteRequest` 同名字段、`WorkOrderCompletedHandler` 分支（有金额 → 传 `materialCostAmount`；`costPending` → 不传金额 + 默认价 + WARN）。测试 `WorkOrderMaterialCostTest`（4 例）。
+
+**真机链（2026-12-18）**：新建 `WO202612180001`（计划 1）→ 下达 → 手工领料 `MR202612180001` 发 `MAT-002` 1 件 → ERP 出库 `-1.0000 / 3.2000 / 余额 6` → MES 行 `issued_cost_amount 3.2000` → 派工/开工/报工 1 件/工序完工 → 工单完工（`force=true` 跳过 `MAT-001` 的倒冲缺口）→ ERP 入库 `MI20261218-001`：`quantity 1 / cost_amount 3.2000 / 余额 17`，流水 `remark = 材料成本归集 3.2`。对比 M21-B 之前同一物料的入库（默认价 10）可见定价已切到工单实耗。
+
+**前端**：工单差异区成本说明补一句「净耗成本即完工入库成本」，不新增请求。
+
+**不做**：人工与制造费用（M22-C）、成本重估（M22-B）、差异分摊（M21-C）。

@@ -40,6 +40,9 @@ public class StockWriteRequest {
 
     private BigDecimal price;
 
+    /** 生产订单材料成本净额（M22-A，入库可选，总额）：ERP 自己除数量算单价；与 price 同时传以 price 为准 */
+    private BigDecimal materialCostAmount;
+
     /** 外部业务单号（工单号），写入 ERP 库存流水 biz_no */
     private String externalNo;
 

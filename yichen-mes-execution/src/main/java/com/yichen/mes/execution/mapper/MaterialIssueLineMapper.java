@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.yichen.mes.execution.entity.MaterialIssueLine;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.math.BigDecimal;
@@ -42,4 +43,24 @@ public interface MaterialIssueLineMapper extends BaseMapper<MaterialIssueLine> {
     @Update("UPDATE wo_material_issue_line SET scrapped_qty = COALESCE(scrapped_qty, 0) - #{qty} " +
             "WHERE id = #{lineId} AND COALESCE(scrapped_qty, 0) >= #{qty}")
     int subtractScrappedQty(@Param("lineId") Long lineId, @Param("qty") BigDecimal qty);
+    /**
+     * 工单材料成本净额（M22-A）：Σ已发 − Σ已退，取该工单下全部已发料行（含倒冲与计划外）。
+     * **报废不冲减**：报废的料已经消耗，其成本是这张工单的损失，要从成品成本里体现。
+     * 只统计已发料（ISSUED）的单据，草稿与作废单不参与。
+     */
+    @Select("SELECT COALESCE(SUM(COALESCE(l.issued_cost_amount, 0) - COALESCE(l.returned_cost_amount, 0)), 0) " +
+            "FROM wo_material_issue_line l JOIN wo_material_issue h ON h.id = l.issue_id " +
+            "WHERE h.work_order_id = #{workOrderId} AND h.status = 'ISSUED' " +
+            "AND COALESCE(h.deleted, false) = false AND COALESCE(l.deleted, false) = false")
+    BigDecimal sumNetCostByWorkOrder(@Param("workOrderId") Long workOrderId);
+
+    /**
+     * 成本未回填的行数（M22-A）：有实发量但金额为 0，说明这笔料的成本还没从 ERP 回读。
+     * 只要 > 0，整张工单的材料成本就不完整，成品入库不许按半截金额入账。
+     */
+    @Select("SELECT COUNT(1) FROM wo_material_issue_line l JOIN wo_material_issue h ON h.id = l.issue_id " +
+            "WHERE h.work_order_id = #{workOrderId} AND h.status = 'ISSUED' " +
+            "AND COALESCE(h.deleted, false) = false AND COALESCE(l.deleted, false) = false " +
+            "AND COALESCE(l.issue_qty, 0) > 0 AND COALESCE(l.issued_cost_amount, 0) = 0")
+    int countUncostedLines(@Param("workOrderId") Long workOrderId);
 }

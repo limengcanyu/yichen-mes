@@ -57,7 +57,21 @@ public class WorkOrderCompletedHandler {
         request.setMaterialId(payload.getProductMaterialId());
         request.setWarehouseId(warehouseId);
         request.setQuantity(quantity);
-        request.setPrice(properties.getDefaultInboundPrice());
+        // M22-A：有归集好的材料成本就让 ERP 按实际耗用定价；未归集时退回默认价暂估并留痕，
+        // 绝不传 0（0 会把成品成本打成 0，比暂估更糟）
+        if (Boolean.TRUE.equals(payload.getCostPending())) {
+            log.warn("工单 {} 材料成本未归集，本次按默认价 {} 暂估入库",
+                    payload.getDocNo(), properties.getDefaultInboundPrice());
+        } else if (payload.getMaterialCostAmount() != null
+                && payload.getMaterialCostAmount().compareTo(BigDecimal.ZERO) > 0) {
+            request.setMaterialCostAmount(payload.getMaterialCostAmount());
+        } else {
+            log.warn("工单 {} 完工载荷没有材料成本金额，按默认价 {} 暂估入库",
+                    payload.getDocNo(), properties.getDefaultInboundPrice());
+        }
+        if (request.getMaterialCostAmount() == null) {
+            request.setPrice(properties.getDefaultInboundPrice());
+        }
         request.setExternalNo(payload.getDocNo());
         request.setQualityStatus(payload.getQualityStatus());
         request.setInspectionNo(payload.getInspectionNo());

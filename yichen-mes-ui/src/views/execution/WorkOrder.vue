@@ -159,7 +159,7 @@
               {{ signedMoney(variance?.totalVarianceCost) }}</b></span>
             <span class="cost-sep">·</span>
             <span>报废损失（估算）<b>¥{{ money(variance?.totalScrappedCost) }}</b></span>
-            <span class="cost-note">金额由 ERP 过账回传；差异与报废金额是按行单位成本折算的估算值</span>
+            <span class="cost-note">金额由 ERP 过账回传；<b>净耗成本即完工入库成本</b>（M22 起产成品按这张工单的净耗金额定价）；差异与报废金额是按行单位成本折算的估算值</span>
           </template>
           <span v-else class="cost-missing">成本未回填（本单在成本回读上线前发料）</span>
         </div>

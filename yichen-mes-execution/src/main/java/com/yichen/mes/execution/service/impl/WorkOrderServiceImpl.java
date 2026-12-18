@@ -35,6 +35,7 @@ import com.yichen.mes.execution.mapper.ExceptionEventMapper;
 import com.yichen.mes.execution.mapper.OperationTaskMapper;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
+import com.yichen.mes.execution.service.WorkOrderMaterialCostCalculator;
 import com.yichen.mes.execution.service.WorkOrderService;
 import com.yichen.mes.execution.statemachine.States;
 import lombok.RequiredArgsConstructor;
@@ -82,6 +83,7 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     private final ApplicationEventPublisher eventPublisher;
     private final FinishedGoodsQualityPort finishedGoodsQualityPort;
     private final BackflushGapCalculator gapCalculator;
+    private final WorkOrderMaterialCostCalculator materialCostCalculator;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -555,6 +557,16 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
                 // 完工动作在 setStatus(COMPLETED) 之前已写 actualEndTime，历史数据缺失时用当天兜底
                 payload.put("completedDate", (order.getActualEndTime() == null
                         ? java.time.LocalDate.now() : order.getActualEndTime().toLocalDate()));
+                // M22-A：完工入库按工单实际材料成本定价（ERP 侧除数量算单价）。
+                // 成本未归集时不传金额并显式标记，由 ERP 按默认价暂估——不传 0 也不传半截金额
+                WorkOrderMaterialCostCalculator.Result cost = materialCostCalculator.evaluate(order);
+                payload.put("materialCostAmount", cost.netAmount());
+                payload.put("costPending", !cost.complete());
+                if (cost.complete()) {
+                    log.info("工单 {} 材料成本归集 {}", order.getDocNo(), cost.netAmount().toPlainString());
+                } else {
+                    log.warn("工单 {} 材料成本未归集：{}", order.getDocNo(), cost.note());
+                }
             }
 
             OutboxEvent event = new OutboxEvent();
