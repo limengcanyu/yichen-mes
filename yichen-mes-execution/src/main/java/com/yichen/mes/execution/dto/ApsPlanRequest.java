@@ -15,5 +15,8 @@ public class ApsPlanRequest {
     /** 基准时间，空 = 当前时间 */
     private LocalDateTime anchorTime;
 
+    /** FORWARD（默认）/ BACKWARD；非法值按 FORWARD */
+    private String direction;
+
     private String remark;
 }

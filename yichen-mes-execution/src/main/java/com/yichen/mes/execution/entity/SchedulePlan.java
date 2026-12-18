@@ -22,6 +22,9 @@ public class SchedulePlan extends BaseEntity {
     /** PREVIEW / APPLIED / SUPERSEDED */
     private String planStatus;
 
+    /** FORWARD = 正排（从基准往后，给最早完工）/ BACKWARD = 倒排（从交期往前，给最晚开工） */
+    private String direction;
+
     private Integer orderCount;
     private Integer itemCount;
 }

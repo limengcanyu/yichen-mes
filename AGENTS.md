@@ -174,8 +174,13 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 68. **MES 前端路由不是 `execution/orders` 而是 `execution/wo`**：浏览器回归照 ERP 的命名写路径会 404 成白屏（`[Vue Router warn]: No match found`），页面无任何可见报错。新脚本先 `grep "path:" src/router/index.ts` 对一遍路径
 69. **`el-message-box` 二次确认要在脚本里点「确定」**：`ElMessageBox.confirm` 的按钮不在页面表单里，只点业务按钮不会发请求，断言会停在「操作前后状态一样」
 70. **dev 模式不跑 `vue-tsc`，对象简写引用未声明变量只在运行时炸**：`Schedule.vue` 的 `loadPlans(page)` 写成 `{ pageNum, pageSize }`，dev 下点「刷新」历史方案只是列表不动（ReferenceError 被 catch 吞掉），`npm run build` 才报 `TS18004`。改完前端一律跑一次 `npm run build`
+71. **「理想基线」不能用来判断「被别人挤」**：`latestStart` / `earliestEnd` 是每单单独排（busy 传空）算出来的无限产能基线，用它判 `SCHEDULE_LATE` 永远不会成立——第二单单独排总能排在交期前。判断「本次方案排不进去」必须用**本次方案的实际结果**（正排计划完工、倒排计划开工 vs 基准），基线只负责回答「产能本身够不够」（`CAPACITY_LATE`）
+72. **倒排「最晚开工」早于基准时不要截断**：把结果拉到 `now` 等于伪造一个做不到的计划，还看不出差多少。原样返回 + `SCHEDULE_LATE` 标红才是事实；代价是界面「计划完工」可能早于交期、按时间比显示「按期」，所以**可行性 tag 要优先于时间比较**（`Schedule.vue` 的「交期达成」列先判 LATE）
+73. **无交期工单在倒排下要在建需求前就拦下**：交给算法返回 `scheduled=false` 会落成 `UNSCHEDULED`（「排不下」的语义），而「压根不该参与」应是 `SKIPPED`。整单级跳过统一走服务层的 `skipReasons`（状态不可排 / 倒排无交期），一条原因一条明细
+74. **record 的访问器没有 `get` 前缀**：`ApsScheduler.ScheduledOperation.workOrderId()` 写成 `getWorkOrderId()` 编译不过；`@Data` 的普通类才有 getter
+75. **测试类里不能用 `var`**：本项目 `maven-compiler-plugin` 的 source 级别低于 10，`private var item(...)` 直接报「此处不允许使用 'var'」，改成具体 DTO 类型（`ApsItemView`）
 
-## 7. 当前进度（2026-12-18，M23-APS1 完成）
+## 7. 当前进度（2026-12-18，M23-APS2 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -228,8 +233,9 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 - **M22-C-3 重估分项化**：`FinishedCostRevaluator` 用私有 record `Amounts(material, labor, overhead)` 承载三项，`total()` 就是目标总额；`doRevalue(order, amounts)` 发 `targetAmount` + 三个分项给 ERP。分项只是让 ERP 单据能说清「147.2 是 3.2 + 120 + 24 来的」，差额仍按总额算。ERP 侧 `materialCostAmount` 在 M22-B 里是总额的同义词，**只有同时给了 `targetAmount` 或人工 / 费用时才当材料明细**，老调用方落空
 
 - **M23-APS1 规则排程（V32 + V33）**：`POST /execution/orders/{id}/schedule` 只改状态、不算日期，排产另起「方案单」`wo_schedule_plan` + `wo_schedule_plan_item`（`PREVIEW` / `APPLIED` / `SUPERSEDED`），**不写任务表**（任务要到下达才存在）。算法 = EDD（交期近先排）→ 优先级升序 → id 升序；工单内按 `seq` 串行、同工位串行找最早空隙；时长 = 计划数量 × `base_operation.std_minutes` 向上取整，未填用 `yichen.mes.aps.default-operation-minutes`；日历 `base_calendar`（7 位 `work_days` + `day_start` + `day_minutes`，工位 `calendar_id` 可绑，没绑用默认日历、再没有用内置兜底）。三条自我约束：**重排排除本次工单自己的占用**（否则自己的旧计划把自己挤走）、**应用新方案把同批旧 `APPLIED` 置 `SUPERSEDED`**、**应用前再校验工单状态**（已下达/已完工的降级 `SKIPPED` 并在明细留痕）。`WorkOrderServiceImpl.release` 按 `(工单, seq)` 取最近 `APPLIED` 明细回填任务计划时间与工位（工位只在为空时填）。**交期只认 `due_time`**：`plan_end_time` 会被应用方案回写，拿它当交期就是自我参照（交期永远「按期」）；建单时若只填了 `plan_end_time` 就固化进 `due_time`，历史数据由 V33 回填，方案明细存交期快照。前端 `/execution/aps`（多选工单 + 锚点 + 预览/应用 + 汇总表含交期达成 + 明细表含交期）、`/base/calendars`（工作日历维护）、工单列表「计划时间」两行列。设计见 `docs/aps-scheduling-design.md`（§8 验收记录）
+- **M23-APS2 倒排排程与交期可行性（V34）**：同一套约束正向/反向跑——`direction=FORWARD`（默认，从基准往后，答「最早何时完工」）/ `BACKWARD`（从交期往前，答「最晚何时必须开工」）。倒排排序是**交期远的先排**（先占住交期前那段，近的再往前挪）、工序按 `seq` 逆序推进、挑工位时比「结束更晚」（正排比「开始更早」）；`ApsCalendar` 新增 `previousWorkingMoment`（在班中→自身、已下班→当日下班、非工作日→上一工作日下班）与 `rewind(to, minutes)`（`[start,to)` 恰好 N 分钟），与 `advance` 同构。**无交期工单在倒排下直接不参与**（服务层在建需求前拦下，明细落 `SKIPPED` + 「工单无交期，无法倒排」，不是 `UNSCHEDULED`）。三个分析列落在该工单**每一行同值**：`earliest_end`（无限产能理论最早完工：只排这一单、busy 传空、且**忽略 `notBefore`**）、`latest_start`（无限产能最晚开工）、`feasibility`。三态分工是硬口径：`CAPACITY_LATE` = 理论最早完工晚于交期（改顺序救不了，只能改承诺或加产能）；`SCHEDULE_LATE` = 理论来得及但**本次方案**排不进去（正排看计划完工超交期、倒排看计划开工早于基准）；其余 `FEASIBLE`；无交期或没排出时间 → `null`（不猜）。倒排结果早于基准**不裁剪**（截到 now 等于伪造做不到的计划）。`summarize` 只读明细列不重算，避免预览与详情两份算法漂移；`apply` 不分方向（首工序开始 → 末工序结束），下达回填与 `SUPERSEDED` 规则不变。前端 `/execution/aps` 加方向单选、方案头方向标签、汇总表三列（最早完工/最晚开工/可行性三态 tag + tooltip）、历史方案方向列；**「交期达成」列可行性优先**（LATE 直接「来不及」，否则倒排会把工序排到基准之前、按时间比反而显示「按期」，自相矛盾）。设计见 `docs/aps-backward-scheduling-design.md`（§8 验收记录）
 
-**测试**：241 个 `@Test`，40 个测试类——**排程算法 10（M23-APS1）**、**排程流程 13（M23-APS1）**、制造费用 5（M22-C-2）、人工成本 6（M22-C-1）、产成品成本重估 3（M22-B）、产成品材料成本 4（M22-A）、倒冲净额 6、净需求推送 10（含 M12-A 进度合并/降级 2）、净需求汇总 11（含 M12-B 扣在途/在途未知 2）、多级 BOM 展开 8、BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 9（含红冲投递 1、M17 生产日期透传 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 6（含 M17 生产日期 1）、倒冲差异补领 5、退料原因 4（M19）、生产报废 6（M20）、用料成本 5（M21-B）、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
+**测试**：261 个 `@Test`，42 个测试类——**倒排算法 10（M23-APS2）**、**倒排流程 11（M23-APS2）**、排程算法 10（M23-APS1）、排程流程 13（M23-APS1）、制造费用 5（M22-C-2）、人工成本 6（M22-C-1）、产成品成本重估 3（M22-B）、产成品材料成本 4（M22-A）、倒冲净额 6、净需求推送 10（含 M12-A 进度合并/降级 2）、净需求汇总 11（含 M12-B 扣在途/在途未知 2）、多级 BOM 展开 8、BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 9（含红冲投递 1、M17 生产日期透传 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 6（含 M17 生产日期 1）、倒冲差异补领 5、退料原因 4（M19）、生产报废 6（M20）、用料成本 5（M21-B）、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
 
 **前端质量**：17 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
@@ -293,10 +299,10 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 1. 采集二期：PLC/OPC-UA 协议适配、设备实时 OEE（用真实运行/停机时间替换报表里的近似口径）
 2. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲（**ERP 侧 M21-C-2 已判定不做**：成本差异统一由成本重估与 5001 净额口径覆盖，这条要么取消、要么改成「只记差异不冲成本」，动手前先与 ERP 口径对一次）
 3. ~~质检库存维度~~（ERP M14 已完成，V28；放行已由 M15 自动完成，无需人工开转移单）
-4. APS-2/APS-3（待定，见 `docs/aps-scheduling-design.md` §7）：倒排 + 无限产能比较、插单增量重排、按车间资源池、工位并行产能
+4. APS-3（待定，见 `docs/aps-scheduling-design.md` §7）：插单增量重排、按车间资源池、工位并行产能（倒排 + 无限产能比较已由 M23-APS2 完成）
 5. （M13-D 候选，已决定暂缓）与 ERP 合并部署：共享 network + 顶层 `deploy-all.sh` + 开放平台应用种子，见 `docs/deploy-design.md` §8
 
-**验收标准**：`mvn test` 通过（241 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（261 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 

@@ -113,4 +113,104 @@ public class ApsScheduler {
         }
         return cur;
     }
+
+    /**
+     * 倒排：以交期为上界，从末工序往前推，回答「最晚必须什么时候开工」。
+     *
+     * <p>与 {@link #schedule} 唯一的差别是推进方向与排序方向（交期远的先占后面），
+     * 工单内串行、同工位串行、排除自身占用这些约束完全一致。
+     * 无交期的工单排不出来（没有上界），返回 {@code scheduled=false} 交给调用方说明原因。
+     */
+    public List<ScheduledOperation> scheduleBackward(List<OrderDemand> orders,
+                                                     Map<Long, ApsCalendar> stationCalendars,
+                                                     ApsCalendar fallback,
+                                                     List<BusySlot> busy) {
+        List<OrderDemand> ordered = new ArrayList<>(orders);
+        ordered.sort(Comparator
+                .comparing((OrderDemand o) -> o.dueTime() == null ? LocalDateTime.MIN : o.dueTime())
+                .reversed()
+                .thenComparingInt(OrderDemand::priority)
+                .thenComparingLong(OrderDemand::workOrderId));
+
+        Map<Long, List<BusySlot>> byStation = new HashMap<>();
+        for (BusySlot slot : busy) {
+            byStation.computeIfAbsent(slot.stationId(), k -> new ArrayList<>()).add(slot);
+        }
+        byStation.values().forEach(list -> list.sort(Comparator.comparing(BusySlot::start)));
+
+        List<ScheduledOperation> out = new ArrayList<>();
+        for (OrderDemand order : ordered) {
+            if (order.dueTime() == null) {
+                for (OperationDemand op : order.operations()) {
+                    out.add(new ScheduledOperation(order.workOrderId(), op.seq(), op.operationId(), null,
+                            null, null, false, "工单无交期，无法倒排"));
+                }
+                continue;
+            }
+            // 上界从交期开始，逐道往前收；工序逆序推进
+            LocalDateTime ceiling = order.dueTime();
+            List<OperationDemand> ops = new ArrayList<>(order.operations());
+            ops.sort(Comparator.comparingInt(OperationDemand::seq).reversed());
+            for (OperationDemand op : ops) {
+                if (op.candidateStationIds() == null || op.candidateStationIds().isEmpty()) {
+                    out.add(new ScheduledOperation(order.workOrderId(), op.seq(), op.operationId(), null,
+                            null, null, false, "工序「" + op.name() + "」没有可用工位，未排程"));
+                    continue;
+                }
+                Long bestStation = null;
+                LocalDateTime bestStart = null;
+                LocalDateTime bestEnd = null;
+                for (Long stationId : op.candidateStationIds()) {
+                    ApsCalendar cal = stationCalendars.getOrDefault(stationId, fallback);
+                    LocalDateTime start = findSlotBackward(byStation, stationId, ceiling, op.minutes(), cal);
+                    LocalDateTime end = cal.advance(start, op.minutes());
+                    // 倒排要「最晚」：结束越晚越好；并列取工位号小的，保证结果稳定
+                    if (bestEnd == null || end.isAfter(bestEnd)
+                            || (end.isEqual(bestEnd) && stationId < bestStation)) {
+                        bestStation = stationId;
+                        bestStart = start;
+                        bestEnd = end;
+                    }
+                }
+                List<BusySlot> slots = byStation.computeIfAbsent(bestStation, k -> new ArrayList<>());
+                slots.add(new BusySlot(bestStation, bestStart, bestEnd));
+                slots.sort(Comparator.comparing(BusySlot::start));
+                out.add(new ScheduledOperation(order.workOrderId(), op.seq(), op.operationId(), bestStation,
+                        bestStart, bestEnd, true, null));
+                ceiling = bestStart;
+            }
+        }
+        // 输出按工单 → seq 升序，调用方不用再排（倒排是逆序算出来的）
+        out.sort(Comparator.comparing(ScheduledOperation::workOrderId).thenComparingInt(ScheduledOperation::seq));
+        return out;
+    }
+
+    /**
+     * 从后往前找位置：以 latestEnd 为上界放 minutes 分钟，避开 busy。
+     *
+     * <p>一次检查全部区间而不是逐个避让——逐个避让在「两个区间紧邻」时会退化成多次重试，
+     * 且容易漏掉后一个。
+     */
+    private LocalDateTime findSlotBackward(Map<Long, List<BusySlot>> byStation, Long stationId,
+                                           LocalDateTime latestEnd, long minutes, ApsCalendar cal) {
+        List<BusySlot> slots = byStation.getOrDefault(stationId, List.of());
+        LocalDateTime cur = cal.previousWorkingMoment(latestEnd);
+        for (int guard = 0; guard < 1000; guard++) {
+            LocalDateTime start = cal.rewind(cur, minutes);
+            LocalDateTime conflictStart = null;
+            for (BusySlot slot : slots) {
+                // [start, cur) 与 [slot.start, slot.end) 相交
+                if (start.isBefore(slot.end()) && cur.isAfter(slot.start())) {
+                    if (conflictStart == null || slot.start().isBefore(conflictStart)) {
+                        conflictStart = slot.start();
+                    }
+                }
+            }
+            if (conflictStart == null) {
+                return start;
+            }
+            cur = cal.previousWorkingMoment(conflictStart);
+        }
+        throw new IllegalStateException("倒排找不到位置：工位 " + stationId + " 的占用区间过多");
+    }
 }

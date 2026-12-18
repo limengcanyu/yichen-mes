@@ -105,16 +105,25 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         }
 
         LocalDateTime anchor = request.getAnchorTime() == null ? LocalDateTime.now() : request.getAnchorTime();
+        // 方向在这里就要定：倒排没有交期根本排不出来，得在构造需求前就把它拦下来
+        String direction = "BACKWARD".equalsIgnoreCase(request.getDirection()) ? "BACKWARD" : "FORWARD";
         List<ApsScheduler.BusySlot> busy = loadBusySlots(ids);
 
         List<Long> allAvailable = new ArrayList<>(stationCalendars.keySet());
         allAvailable.sort(Long::compareTo);
         Map<Long, String> fallbackNotes = new HashMap<>();
         Map<Long, LocalDateTime> dueSnapshots = new HashMap<>();
+        // 整单不参与排程的原因：状态不可排 / 倒排却没有交期。落成 SKIPPED 行，页面能解释「为什么没排」
+        Map<Long, String> skipReasons = new LinkedHashMap<>();
 
         List<ApsScheduler.OrderDemand> demands = new ArrayList<>();
         for (WorkOrder order : orders) {
             if (!SCHEDULABLE.contains(order.getStatus())) {
+                skipReasons.put(order.getId(), "工单状态 " + order.getStatus() + " 不可排程（已下达或已终止）");
+                continue;
+            }
+            if ("BACKWARD".equals(direction) && order.getDueTime() == null) {
+                skipReasons.put(order.getId(), "工单无交期，无法倒排");
                 continue;
             }
             List<Operation> ops = operationsByRouting.getOrDefault(order.getRoutingId(), List.of());
@@ -140,12 +149,42 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
                     order.getPriority() == null ? 5 : order.getPriority(), order.getPlanStartTime(), opDemands));
         }
 
-        List<ApsScheduler.ScheduledOperation> scheduled = new ApsScheduler()
-                .schedule(demands, stationCalendars, fallback, busy, anchor);
+        ApsScheduler scheduler = new ApsScheduler();
+        List<ApsScheduler.ScheduledOperation> scheduled = "BACKWARD".equals(direction)
+                ? scheduler.scheduleBackward(demands, stationCalendars, fallback, busy)
+                : scheduler.schedule(demands, stationCalendars, fallback, busy, anchor);
+
+        // 本次方案的实际完工（取末工序结束），三态判定用它而不是当前行，
+        // 否则同一张单的不同工序会算出不同结论，明细表看着自相矛盾
+        Map<Long, LocalDateTime> plannedEnds = new HashMap<>();
+        Map<Long, LocalDateTime> plannedStarts = new HashMap<>();
+        for (ApsScheduler.ScheduledOperation op : scheduled) {
+            if (!op.scheduled()) {
+                continue;
+            }
+            if (op.end() != null) {
+                plannedEnds.merge(op.workOrderId(), op.end(), (a, b) -> a.isAfter(b) ? a : b);
+            }
+            if (op.start() != null) {
+                plannedStarts.merge(op.workOrderId(), op.start(), (a, b) -> a.isBefore(b) ? a : b);
+            }
+        }
+
+        // 无限产能基线：每单单独正排、busy 传空，回答「全厂只做这一单要多快」。
+        // 它比交期还晚，说明产能本身不够（调顺序救不了），与「被别的单占着」是两回事。
+        Map<Long, LocalDateTime> earliestEnds = new HashMap<>();
+        Map<Long, LocalDateTime> latestStarts = new HashMap<>();
+        for (ApsScheduler.OrderDemand demand : demands) {
+            earliestEnds.put(demand.workOrderId(),
+                    earliestEnd(scheduler, demand, stationCalendars, fallback, anchor));
+            latestStarts.put(demand.workOrderId(),
+                    latestStart(scheduler, demand, stationCalendars, fallback));
+        }
 
         SchedulePlan plan = new SchedulePlan();
         plan.setDocNo(nextDocNo());
         plan.setAnchorTime(anchor);
+        plan.setDirection(direction);
         plan.setPlanStatus("PREVIEW");
         plan.setOrderCount(orderMap.size());
         plan.setItemCount(0);
@@ -157,19 +196,28 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         for (ApsScheduler.ScheduledOperation op : scheduled) {
             byOrder.computeIfAbsent(op.workOrderId(), k -> new ArrayList<>()).add(op);
             String note = op.message() != null ? op.message() : fallbackNotes.get(op.operationId());
+            LocalDateTime due = dueSnapshots.get(op.workOrderId());
+            LocalDateTime earliestEnd = earliestEnds.get(op.workOrderId());
+            LocalDateTime latestStart = latestStarts.get(op.workOrderId());
             itemCount += insertItem(plan, op.workOrderId(), op.seq(), op.operationId(), op.stationId(),
-                    op.start(), op.end(), dueSnapshots.get(op.workOrderId()),
+                    op.start(), op.end(), due, earliestEnd, latestStart,
+                    feasibility(due, earliestEnd, latestStart, anchor,
+                            plannedStarts.get(op.workOrderId()), plannedEnds.get(op.workOrderId()), direction),
                     op.scheduled() ? "SCHEDULED" : "UNSCHEDULED", note);
         }
-        // 不可排状态的工单：每条工序落一条 SKIPPED，工序视图里能看出「为什么没排」
-        for (WorkOrder order : orders) {
-            if (SCHEDULABLE.contains(order.getStatus())) {
+        // 整单不参与排程：每条工序落一条 SKIPPED，工序视图里能看出「为什么没排」
+        for (Map.Entry<Long, String> entry : skipReasons.entrySet()) {
+            WorkOrder order = orderMap.get(entry.getKey());
+            if (order == null) {
                 continue;
             }
             for (Operation op : operationsByRouting.getOrDefault(order.getRoutingId(), List.of())) {
                 itemCount += insertItem(plan, order.getId(), op.getSeq(), op.getId(), null, null, null,
-                        order.getDueTime() != null ? order.getDueTime() : order.getPlanEndTime(),
-                        "SKIPPED", "工单状态 " + order.getStatus() + " 不可排程（已下达或已终止）");
+                        order.getDueTime(), earliestEnds.get(order.getId()), latestStarts.get(order.getId()),
+                        feasibility(order.getDueTime(), earliestEnds.get(order.getId()),
+                                latestStarts.get(order.getId()), anchor,
+                                plannedStarts.get(order.getId()), plannedEnds.get(order.getId()), direction),
+                        "SKIPPED", entry.getValue());
             }
         }
         plan.setItemCount(itemCount);
@@ -277,6 +325,7 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         view.setPlanId(plan.getId());
         view.setDocNo(plan.getDocNo());
         view.setPlanStatus(plan.getPlanStatus());
+        view.setDirection(plan.getDirection());
         view.setAnchorTime(plan.getAnchorTime());
         view.setOrderCount(plan.getOrderCount());
         view.setItemCount(plan.getItemCount());
@@ -318,6 +367,7 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
 
     private int insertItem(SchedulePlan plan, Long workOrderId, Integer seq, Long operationId, Long stationId,
                            LocalDateTime start, LocalDateTime end, LocalDateTime dueTime,
+                           LocalDateTime earliestEnd, LocalDateTime latestStart, String feasibility,
                            String itemStatus, String message) {
         SchedulePlanItem item = new SchedulePlanItem();
         item.setDocNo(plan.getDocNo());
@@ -329,6 +379,9 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         item.setPlanStartTime(start);
         item.setPlanEndTime(end);
         item.setDueTime(dueTime);
+        item.setEarliestEnd(earliestEnd);
+        item.setLatestStart(latestStart);
+        item.setFeasibility(feasibility);
         item.setItemStatus(itemStatus);
         item.setMessage(message == null ? null : message.length() > 200 ? message.substring(0, 200) : message);
         itemMapper.insert(item);
@@ -353,6 +406,13 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
                     .map(SchedulePlanItem::getPlanEndTime).filter(Objects::nonNull)
                     .max(LocalDateTime::compareTo).orElse(null);
             v.setPlannedEndTime(plannedEnd);
+            // 三个分析列已经落在明细上，这里只取不重算——预览用的是算法，详情页必须读到同一份结果
+            v.setEarliestEnd(list.stream().map(SchedulePlanItem::getEarliestEnd)
+                    .filter(Objects::nonNull).findFirst().orElse(null));
+            v.setLatestStart(list.stream().map(SchedulePlanItem::getLatestStart)
+                    .filter(Objects::nonNull).findFirst().orElse(null));
+            v.setFeasibility(list.stream().map(SchedulePlanItem::getFeasibility)
+                    .filter(Objects::nonNull).findFirst().orElse(null));
             if (plannedEnd != null && v.getDueTime() != null) {
                 v.setDelayMinutes(Duration.between(v.getDueTime(), plannedEnd).toMinutes());
             }
@@ -373,6 +433,66 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         views.sort(Comparator.comparing(ApsOrderView::getOrderDocNo,
                 Comparator.nullsLast(Comparator.naturalOrder())));
         return views;
+    }
+
+    /**
+     * 无限产能理论最早完工：只排这一张单、不传任何占用，从基准正排到末工序结束。
+     * 比交期还晚就说明「产能本身不够」，再怎么调顺序都没用。
+     */
+    private LocalDateTime earliestEnd(ApsScheduler scheduler, ApsScheduler.OrderDemand demand,
+                                      Map<Long, ApsCalendar> stationCalendars, ApsCalendar fallback,
+                                      LocalDateTime anchor) {
+        // notBefore 置空：工单已有的计划开工是上次排程的结果，拿来当基线等于自我参照
+        ApsScheduler.OrderDemand alone = new ApsScheduler.OrderDemand(demand.workOrderId(), demand.docNo(),
+                demand.dueTime(), demand.priority(), null, demand.operations());
+        List<ApsScheduler.ScheduledOperation> result = scheduler.schedule(
+                List.of(alone), stationCalendars, fallback, List.of(), anchor);
+        return result.stream().filter(ApsScheduler.ScheduledOperation::scheduled)
+                .map(ApsScheduler.ScheduledOperation::end).filter(Objects::nonNull)
+                .max(LocalDateTime::compareTo).orElse(null);
+    }
+
+    /** 倒排最晚开工：无交期排不出来，返回 null（不猜） */
+    private LocalDateTime latestStart(ApsScheduler scheduler, ApsScheduler.OrderDemand demand,
+                                      Map<Long, ApsCalendar> stationCalendars, ApsCalendar fallback) {
+        if (demand.dueTime() == null) {
+            return null;
+        }
+        ApsScheduler.OrderDemand alone = new ApsScheduler.OrderDemand(demand.workOrderId(), demand.docNo(),
+                demand.dueTime(), demand.priority(), null, demand.operations());
+        List<ApsScheduler.ScheduledOperation> result = scheduler.scheduleBackward(
+                List.of(alone), stationCalendars, fallback, List.of());
+        return result.stream().filter(ApsScheduler.ScheduledOperation::scheduled)
+                .map(ApsScheduler.ScheduledOperation::start).filter(Objects::nonNull)
+                .min(LocalDateTime::compareTo).orElse(null);
+    }
+
+    /**
+     * 交期三态。把「延期」拆成两种完全不同的原因，计划员才知道该改什么：
+     * CAPACITY_LATE = 理论最早完工都晚于交期（产能不够，要么改承诺要么加人）；
+     * SCHEDULE_LATE = 理论来得及，本次方案排不进去（调顺序、插单、加班能救）。
+     */
+    private String feasibility(LocalDateTime due, LocalDateTime earliestEnd, LocalDateTime latestStart,
+                               LocalDateTime anchor, LocalDateTime plannedStart, LocalDateTime plannedEnd,
+                               String direction) {
+        if (due == null) {
+            return null;
+        }
+        if (earliestEnd != null && earliestEnd.isAfter(due)) {
+            return "CAPACITY_LATE";
+        }
+        // 「排不进去」看本次方案的实际结果，不看理想基线：理想值已经在上面判过产能了。
+        // 正排对称看计划完工是否超交期，倒排看计划开工是否被挤到基准之前。
+        if ("BACKWARD".equals(direction)) {
+            if (plannedStart == null) {
+                return null;
+            }
+            return plannedStart.isBefore(anchor) ? "SCHEDULE_LATE" : "FEASIBLE";
+        }
+        if (plannedEnd == null) {
+            return null;
+        }
+        return plannedEnd.isAfter(due) ? "SCHEDULE_LATE" : "FEASIBLE";
     }
 
     private Map<Long, List<Operation>> loadOperations(List<WorkOrder> orders) {

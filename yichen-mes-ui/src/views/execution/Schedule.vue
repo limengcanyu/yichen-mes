@@ -19,6 +19,11 @@
             :value="wo.id"
           />
         </el-select>
+        <span class="filter-label">方向</span>
+        <el-radio-group v-model="direction" size="default">
+          <el-radio-button label="FORWARD">正排（从基准往后）</el-radio-button>
+          <el-radio-button label="BACKWARD">倒排（从交期往前）</el-radio-button>
+        </el-radio-group>
         <span class="filter-label">基准时间</span>
         <el-date-picker
           v-model="anchorTime"
@@ -31,7 +36,9 @@
         <el-button type="primary" :loading="previewing" @click="doPreview">生成预览</el-button>
       </div>
       <div class="filter-tip">
-        排程顺序：交期近的先排 → 优先级（1 最高）→ 工单号；工单内工序串行、同工位串行占用。
+        正排按「交期近的先排 → 优先级（1 最高）→ 工单号」，回答最早何时完工；
+        倒排按交期远的先排，回答最晚何时必须开工。工单内工序串行、同工位串行占用。
+        「理论最早完工」忽略其他工单占用，它都晚于交期就说明产能本身不够。
         预览只出方案，点「应用」才回写工单计划时间。
       </div>
     </el-card>
@@ -41,6 +48,9 @@
         <div class="plan-title">
           <span class="doc-no">{{ plan.docNo }}</span>
           <el-tag :type="planType(plan.planStatus)" size="small">{{ planLabel(plan.planStatus) }}</el-tag>
+          <el-tag :type="plan.direction === 'BACKWARD' ? 'warning' : 'info'" size="small" effect="plain">
+            {{ plan.direction === 'BACKWARD' ? '倒排' : '正排' }}
+          </el-tag>
           <span class="plan-meta">
             工单 {{ plan.orderCount }} 张 · 工序 {{ plan.itemCount }} 道 · 基准
             {{ fmt(plan.anchorTime) || '—' }}
@@ -65,11 +75,31 @@
         </el-table-column>
         <el-table-column label="交期达成" width="130">
           <template #default="{ row }">
-            <el-tag v-if="row.delayMinutes == null" size="small" type="info">—</el-tag>
+            <!-- 排不进去时「计划完工早于交期」并不代表达得成：倒排会把工序排到基准之前，
+                 那种计划现实中开不了工，所以可行性优先于时间比较 -->
+            <el-tag v-if="row.feasibility === 'CAPACITY_LATE' || row.feasibility === 'SCHEDULE_LATE'"
+                    size="small" type="danger">来不及</el-tag>
+            <el-tag v-else-if="row.delayMinutes == null" size="small" type="info">—</el-tag>
             <el-tag v-else-if="row.delayMinutes > 0" size="small" type="danger">
               延期 {{ humanize(row.delayMinutes) }}
             </el-tag>
             <el-tag v-else size="small" type="success">按期</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="最晚开工" min-width="160">
+          <template #default="{ row }">{{ fmt(row.latestStart) || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="理论最早完工" min-width="160">
+          <template #default="{ row }">{{ fmt(row.earliestEnd) || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="可行性" width="120">
+          <template #default="{ row }">
+            <el-tag v-if="!row.feasibility" size="small" type="info">—</el-tag>
+            <el-tooltip v-else :content="feasibilityTip(row.feasibility)" placement="top">
+              <el-tag :type="feasibilityType(row.feasibility)" size="small">
+                {{ feasibilityLabel(row.feasibility) }}
+              </el-tag>
+            </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column label="结果" width="110">
@@ -77,7 +107,7 @@
             <el-tag :type="itemType(row.itemStatus)" size="small">{{ itemLabel(row.itemStatus) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="message" label="说明" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="message" label="说明" min-width="200" show-overflow-tooltip />
       </el-table>
 
       <el-table :data="plan.items" v-loading="loading" border size="small" class="item-table">
@@ -120,6 +150,9 @@
             <el-tag :type="planType(row.planStatus)" size="small">{{ planLabel(row.planStatus) }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="方向" width="90">
+          <template #default="{ row }">{{ row.direction === 'BACKWARD' ? '倒排' : '正排' }}</template>
+        </el-table-column>
         <el-table-column prop="orderCount" label="工单数" width="90" />
         <el-table-column prop="itemCount" label="工序数" width="90" />
         <el-table-column label="基准时间" min-width="160">
@@ -158,6 +191,8 @@ const SCHEDULABLE = ['CREATED', 'SCHEDULED']
 const orders = ref<any[]>([])
 const selected = ref<any[]>([])
 const anchorTime = ref<string>('')
+/** 排程方向：正排给「最早完工」，倒排给「最晚开工」 */
+const direction = ref<'FORWARD' | 'BACKWARD'>('FORWARD')
 const remark = ref('')
 const plan = ref<any>(null)
 const previewing = ref(false)
@@ -199,6 +234,7 @@ async function doPreview() {
     plan.value = await apsApi.preview({
       workOrderIds: selected.value,
       anchorTime: anchorTime.value || undefined,
+      direction: direction.value,
       remark: remark.value || undefined
     })
     ElMessage.success('预览已生成，确认无误后点「应用此方案」')
@@ -258,6 +294,23 @@ function planType(status: string) {
 
 function planLabel(status: string) {
   return { PREVIEW: '预览中', APPLIED: '已应用', SUPERSEDED: '已被取代' }[status] || status
+}
+
+/** 交期可行性三态：把「延期」拆成产能不够 / 排不进去，计划员才知道该改什么 */
+function feasibilityType(value: string) {
+  if (value === 'FEASIBLE') return 'success'
+  if (value === 'CAPACITY_LATE') return 'danger'
+  return 'warning'
+}
+
+function feasibilityLabel(value: string) {
+  return { FEASIBLE: '来得及', SCHEDULE_LATE: '排不进去', CAPACITY_LATE: '产能不够' }[value] || value
+}
+
+function feasibilityTip(value: string) {
+  if (value === 'CAPACITY_LATE') return '即使全厂只做这一单也晚于交期：需要改承诺交期或增加产能'
+  if (value === 'SCHEDULE_LATE') return '理论来得及，但按当前工位占用排不进交期：调整优先级或加班'
+  return '按当前产能与占用可以在交期前完成'
 }
 
 function itemType(status: string) {

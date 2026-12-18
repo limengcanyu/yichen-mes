@@ -25,8 +25,17 @@ public class SchedulePlanItem extends BaseEntity {
     private LocalDateTime planStartTime;
     private LocalDateTime planEndTime;
 
-    /** 交期快照（排程时的工单交期；工单 due_time 空则取其 plan_end_time） */
+    /** 交期快照（排程时的工单交期） */
     private LocalDateTime dueTime;
+
+    /** 无限产能理论最早完工（忽略其他工单占用，只算本单工序串行），本工单每行同值 */
+    private LocalDateTime earliestEnd;
+
+    /** 倒排得到的最晚开工时间，本工单每行同值；正排方案里也有值（只是不是本方案的时间） */
+    private LocalDateTime latestStart;
+
+    /** FEASIBLE / CAPACITY_LATE / SCHEDULE_LATE，本工单每行同值；无交期为 null */
+    private String feasibility;
 
     /** SCHEDULED / UNSCHEDULED / SKIPPED */
     private String itemStatus;

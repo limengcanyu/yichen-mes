@@ -11,6 +11,7 @@ public class ApsPlanView {
     private Long planId;
     private String docNo;
     private String planStatus;
+    private String direction;
     private LocalDateTime anchorTime;
     private Integer orderCount;
     private Integer itemCount;

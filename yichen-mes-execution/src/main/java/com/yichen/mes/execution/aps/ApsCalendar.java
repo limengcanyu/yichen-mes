@@ -95,6 +95,55 @@ public final class ApsCalendar {
         return limit == null || !end.isAfter(limit);
     }
 
+    /**
+     * 把时刻回退到「最近的、还在班上的时刻」：在班中返回自身，已下班返回当日下班，
+     * 未到开工或非工作日返回**上一工作日**下班。倒排的一切都从这里出发。
+     */
+    public LocalDateTime previousWorkingMoment(LocalDateTime time) {
+        LocalDateTime cur = time;
+        for (int guard = 0; guard < 3660; guard++) {
+            LocalDate d = cur.toLocalDate();
+            if (isWorkingDay(d)) {
+                LocalDateTime start = dayStartOf(d);
+                LocalDateTime end = dayEndOf(d);
+                if (cur.isAfter(end)) {
+                    return end;
+                }
+                if (!cur.isBefore(start)) {
+                    return cur;
+                }
+            }
+            // 退到「前一天的最后一刻」，让下一轮落到上一工作日的下班时刻
+            cur = d.atStartOfDay().minusMinutes(1);
+        }
+        throw new IllegalStateException("日历上没有可用工作日，请检查 work_days");
+    }
+
+    /**
+     * {@link #advance} 的镜像：从 to 往前占用 minutes 分钟，返回开始时刻。
+     *
+     * <p>[start, to) 恰好占用 minutes 分钟（按日历），跨天、跨周末自然得出。
+     * 当日余量不够就吃掉当日全部余量、把上限挪到上一工作日下班——与 advance 同构，
+     * 不额外分支，才不会在「周五上班前 30 分钟」这类边界上算错。
+     */
+    public LocalDateTime rewind(LocalDateTime to, long minutes) {
+        LocalDateTime cur = previousWorkingMoment(to);
+        if (minutes <= 0) {
+            return cur;
+        }
+        long remain = minutes;
+        for (int guard = 0; guard < 3660; guard++) {
+            LocalDateTime start = dayStartOf(cur.toLocalDate());
+            long capacity = Duration.between(start, cur).toMinutes();
+            if (remain <= capacity) {
+                return cur.minusMinutes(remain);
+            }
+            remain -= capacity;
+            cur = previousWorkingMoment(start.minusMinutes(1));
+        }
+        throw new IllegalStateException("工序时长超出可排范围：" + minutes + " 分钟");
+    }
+
     public LocalTime dayStart() {
         return dayStart;
     }

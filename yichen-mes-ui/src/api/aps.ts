@@ -5,7 +5,13 @@ const base = '/v1/aps'
 /** 生产排程（APS 一期）：预览落库 → 应用回写 */
 export const apsApi = {
   /** 预览：算出方案落 PREVIEW，不改工单计划日期 */
-  preview: (data: { workOrderIds: (number | string)[]; anchorTime?: string; remark?: string }) =>
+  preview: (data: {
+    workOrderIds: (number | string)[]
+    anchorTime?: string
+    /** FORWARD 正排 / BACKWARD 倒排，缺省正排 */
+    direction?: 'FORWARD' | 'BACKWARD'
+    remark?: string
+  }) =>
     request.post(`${base}/plans`, data),
   /** 应用：回写工单计划日期并取代同批旧方案 */
   apply: (id: number | string) => request.post(`${base}/plans/${id}/apply`),
