@@ -59,4 +59,13 @@ public class WorkOrder extends BaseEntity {
 
     /** BOM 层级：顶层 0，子工单 1，孙工单 2 */
     private Integer bomLevel;
+
+    /**
+     * 完工入库时按工单材料成本落定的金额（M22-B）。
+     * NULL 表示按默认价暂估入账 —— 天然表达「这张工单的成品成本还没算准」，可择机重估。
+     */
+    private BigDecimal finishedCostAmount;
+
+    /** 对应 ERP 完工入库单号（MI…），重估时回查用 */
+    private String finishedInboundNo;
 }

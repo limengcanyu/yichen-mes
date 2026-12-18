@@ -3,6 +3,8 @@ package com.yichen.mes.openapi.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
+import com.yichen.mes.openapi.dto.ErpCostAdjustRequest;
+import com.yichen.mes.openapi.dto.ErpCostAdjustResponse;
 import com.yichen.mes.openapi.dto.ErpCostDto;
 import com.yichen.mes.openapi.dto.ErpInTransitDto;
 import com.yichen.mes.openapi.dto.ErpMaterialDto;
@@ -73,6 +75,9 @@ public class ErpOpenApiClient {
 
     static final String COSTS_PATH = "/api/v1/open/v1/inventory/costs";
 
+    /** 产成品成本重估（ERP M22-B 写接口，scope inventory:write） */
+    static final String COST_ADJUST_PATH = "/api/v1/open/v1/inventory/cost-adjust";
+
     private final ErpIntegrationProperties properties;
     private final ObjectMapper objectMapper;
     private final RestClient restClient;
@@ -94,6 +99,22 @@ public class ErpOpenApiClient {
         }
         try {
             return objectMapper.treeToValue(data, StockWriteResponse.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * 产成品成本重估：把已按默认价暂估入库的成品金额纠正到工单实际材料成本。
+     * 只调金额不调数量，ERP 按自家在手量算差额。
+     */
+    public ErpCostAdjustResponse adjustCost(ErpCostAdjustRequest request) {
+        JsonNode data = post(COST_ADJUST_PATH, request);
+        if (data == null || data.isNull()) {
+            return new ErpCostAdjustResponse();
+        }
+        try {
+            return objectMapper.treeToValue(data, ErpCostAdjustResponse.class);
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 响应解析失败：" + e.getMessage(), false);
         }

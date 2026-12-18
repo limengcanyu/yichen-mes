@@ -9,6 +9,7 @@ import com.yichen.mes.openapi.config.ErpIntegrationProperties;
 import com.yichen.mes.openapi.dto.MaterialIssuedPayload;
 import com.yichen.mes.openapi.dto.StockWriteRequest;
 import com.yichen.mes.openapi.dto.StockWriteResponse;
+import com.yichen.mes.openapi.service.FinishedCostRevaluator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -33,6 +34,7 @@ public class MaterialIssueHandler {
     private final ErpOpenApiClient client;
     private final ErpIntegrationProperties properties;
     private final MaterialCostRecorder costRecorder;
+    private final FinishedCostRevaluator costRevaluator;
 
     /**
      * @return 投递结果说明，用于日志追溯
@@ -83,6 +85,11 @@ public class MaterialIssueHandler {
         }
         log.info("领料单 {} 出库成功：{} 行，bizNos={}，幂等命中 {} 行",
                 payload.getIssueDocNo(), payload.getLines().size(), bizNos, idempotentHits);
+        // M22-B：成本补齐后，若该工单的成品是按默认价暂估入库的，顺手纠正一次。
+        // 内部已 try/catch 且只在「已完工 + 未归集 + 净额完整」时才真正发请求
+        if (payload.getWorkOrderDocNo() != null) {
+            costRevaluator.tryAutoRevalue(payload.getWorkOrderDocNo());
+        }
         return "bizNos=" + bizNos + (idempotentHits > 0 ? "（幂等命中 " + idempotentHits + " 行）" : "");
     }
 

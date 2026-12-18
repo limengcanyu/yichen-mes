@@ -1,7 +1,10 @@
 package com.yichen.mes.openapi.outbox;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.yichen.mes.execution.entity.OutboxEvent;
+import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.openapi.client.ErpCallException;
 import com.yichen.mes.openapi.client.ErpOpenApiClient;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
@@ -29,6 +32,7 @@ public class WorkOrderCompletedHandler {
     private final ObjectMapper objectMapper;
     private final ErpOpenApiClient client;
     private final ErpIntegrationProperties properties;
+    private final WorkOrderMapper workOrderMapper;
 
     /**
      * @return 投递结果说明，用于日志追溯
@@ -83,11 +87,34 @@ public class WorkOrderCompletedHandler {
                 ? "，批次 " + payload.getProductBatchNo() : ""));
 
         StockWriteResponse response = client.inbound(request);
+        // M22-B：把「入库单号 / 已落定金额」记回工单，供之后判断要不要重估
+        recordFinishedCost(payload.getDocNo(), response, request.getMaterialCostAmount());
         log.info("工单 {} 完工入库成功：bizNo={}, qty={}, balance={}, idempotent={}",
                 payload.getDocNo(), response.getBizNo(), quantity,
                 response.getBalanceQty(), response.isIdempotent());
         return "bizNo=" + response.getBizNo() + ", balanceQty=" + response.getBalanceQty()
                 + (response.isIdempotent() ? "（幂等命中）" : "");
+    }
+
+    /**
+     * 记完工入库单号；本次若已按材料成本定价，同时把金额写进 finished_cost_amount。
+     *
+     * <p>暂估（默认价）时刻意不写金额：NULL 表示「成本还没算准」，M22-B 的重估会据此择机纠正。
+     * 回写失败只 WARN —— 库存已经入账，不能因为本地字段没写就重投一次入库。
+     */
+    private void recordFinishedCost(String workOrderDocNo, StockWriteResponse response, BigDecimal materialCost) {
+        try {
+            var update = Wrappers.<WorkOrder>lambdaUpdate()
+                    .set(WorkOrder::getFinishedInboundNo, response.getBizNo())
+                    .eq(WorkOrder::getDocNo, workOrderDocNo);
+            if (materialCost != null && materialCost.compareTo(BigDecimal.ZERO) > 0
+                    && response.getCostAmount() != null) {
+                update.set(WorkOrder::getFinishedCostAmount, response.getCostAmount());
+            }
+            workOrderMapper.update(null, update);
+        } catch (Exception e) {
+            log.warn("工单 {} 完工入库成功，但回写 finished_inbound_no 失败：{}", workOrderDocNo, e.getMessage(), e);
+        }
     }
 
     private WorkOrderCompletedPayload parse(String raw) {

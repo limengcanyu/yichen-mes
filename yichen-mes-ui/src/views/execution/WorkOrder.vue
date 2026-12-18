@@ -163,6 +163,21 @@
           </template>
           <span v-else class="cost-missing">成本未回填（本单在成本回读上线前发料）</span>
         </div>
+        <!-- M22-B：成品入库成本是否已按材料成本落定 -->
+        <div class="finished-cost">
+          <template v-if="currentOrder?.finishedCostAmount != null">
+            <el-tag type="success" size="small">成品成本已归集</el-tag>
+            <span>
+              入库成本 <b>¥{{ money(currentOrder.finishedCostAmount) }}</b>
+              <span v-if="currentOrder.finishedInboundNo" class="tip-sub">（{{ currentOrder.finishedInboundNo }}）</span>
+            </span>
+          </template>
+          <template v-else-if="currentStatus === 'COMPLETED'">
+            <el-tag type="warning" size="small">成品按默认价暂估入库</el-tag>
+            <span class="tip-sub">领料成本补齐后可重估，把成品金额纠正到这张工单的实际材料成本</span>
+            <el-button link type="primary" :loading="revaluing" @click="doRevalue">按材料成本重估</el-button>
+          </template>
+        </div>
         <div v-if="(variance?.returnedByReason || []).length" class="reason-summary">
           <span>退料按原因：</span>
           <el-tag v-for="r in variance.returnedByReason" :key="r.reason" size="small"
@@ -433,6 +448,7 @@ const routings = ref<any[]>([])
 const taskDrawer = ref(false)
 const taskLoading = ref(false)
 const currentOrder = ref<Row | null>(null)
+const revaluing = ref(false)
 const tasks = ref<any[]>([])
 const variance = ref<any>(null)
 const varianceLoading = ref(false)
@@ -636,6 +652,24 @@ async function openTasks(row: Row) {
   await loadBackflush()
 }
 
+async function doRevalue() {
+  if (!currentOrder.value) return
+  revaluing.value = true
+  try {
+    const result: any = await workOrderApi.revalueCost(currentOrder.value.id)
+    if (result?.revalued) {
+      ElMessage.success(result.message || '成本已重估')
+      // 金额落回工单：重拉列表并同步当前工单，避免抽屉里显示旧值
+      await load()
+      currentOrder.value = records.value.find((r: any) => r.id === currentOrder.value?.id) || currentOrder.value
+    } else {
+      ElMessage.warning(result?.message || '条件不满足，未重估')
+    }
+  } finally {
+    revaluing.value = false
+  }
+}
+
 async function loadVariance() {
   if (!currentOrder.value?.id) return
   varianceLoading.value = true
@@ -823,6 +857,9 @@ onMounted(async () => {
 .pager { margin-top: 12px; justify-content: flex-end; }
 .drawer-tip { margin-bottom: 12px; }
 .variance-box { margin-bottom: 8px; }
+/* M22-B：成品入库成本归集状态（已归集 / 暂估待重估） */
+.finished-cost { display: flex; align-items: center; gap: 8px; margin: 6px 0 10px; font-size: 13px; }
+.finished-cost .tip-sub { color: var(--el-text-color-secondary); }
 .variance-tip { display: flex; gap: 12px; align-items: baseline; margin-bottom: 8px; font-size: 13px; }
 .variance-tip .tip-sub { color: var(--el-text-color-secondary); }
 .reason-summary { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 13px; color: var(--el-text-color-secondary); }

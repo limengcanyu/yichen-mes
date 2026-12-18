@@ -38,7 +38,9 @@ export const workOrderApi = {
   explodeSubOrders: (id: number | string, replan = false) =>
     request.post(`${base}/orders/${id}/sub-orders`, null, { params: { replan } }),
   /** 直接下级子工单 */
-  subOrders: (id: number | string) => request.get(`${base}/orders/${id}/sub-orders`)
+  subOrders: (id: number | string) => request.get(`${base}/orders/${id}/sub-orders`),
+  /** 产成品成本重估（M22-B）：把按默认价暂估入库的成品纠正到工单实际材料成本 */
+  revalueCost: (id: number | string) => request.post(`${base}/orders/${id}/revalue-cost`)
 }
 
 /** 工序任务接口 */
