@@ -18,3 +18,5 @@ export const equipmentApi = crud('equipments')
 export const routingApi = crud('routings')
 export const operationApi = crud('operations')
 export const stepApi = crud('operation-steps')
+/** 工作日历（APS 排程用） */
+export const calendarApi = crud('calendars')

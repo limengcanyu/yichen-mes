@@ -46,6 +46,10 @@ public class WorkOrder extends BaseEntity {
     /** 优先级（1 最高） */
     private Integer priority;
 
+    /** 交期（要求完工日）：排程 EDD 依据，排程应用不会改它 */
+    private LocalDateTime dueTime;
+
+    /** 计划开始/结束：排程应用回写；due_time 为空时 planEndTime 兼任 EDD 依据（历史数据） */
     private LocalDateTime planStartTime;
     private LocalDateTime planEndTime;
     private LocalDateTime actualStartTime;

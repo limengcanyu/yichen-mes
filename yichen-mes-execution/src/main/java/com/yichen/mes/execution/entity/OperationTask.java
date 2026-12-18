@@ -43,6 +43,11 @@ public class OperationTask extends BaseEntity {
     /** 累计报废数（报工汇总） */
     private BigDecimal scrapQty;
 
+    /** 排程计划开始（下达时从已应用的排程方案带出，可被人工覆盖） */
+    private LocalDateTime planStartTime;
+    /** 排程计划结束 */
+    private LocalDateTime planEndTime;
+
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;
 }

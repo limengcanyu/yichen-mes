@@ -17,6 +17,7 @@
           <el-menu-item v-if="hasPermission('base:routing')" index="/base/routing">工艺路线</el-menu-item>
           <el-menu-item v-if="hasPermission('base:routing')" index="/base/operations">工序维护</el-menu-item>
           <el-menu-item v-if="hasPermission('base:bom')" index="/base/bom">制造 BOM</el-menu-item>
+          <el-menu-item v-if="hasPermission('base:calendar')" index="/base/calendars">工作日历</el-menu-item>
           <el-menu-item v-if="hasPermission('collector:device')" index="/collector/devices">设备接入</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="hasPermission('exe:manage')" index="execution">
@@ -24,6 +25,7 @@
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/wo">工单管理</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:material:issue')" index="/execution/issues">领料发料</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/requirements">需求汇总</el-menu-item>
+          <el-menu-item v-if="hasPermission('exe:aps')" index="/execution/aps">生产排程</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="hasPermission('tra:manage')" index="trace">
           <template #title><el-icon><Connection /></el-icon><span>批次追溯</span></template>

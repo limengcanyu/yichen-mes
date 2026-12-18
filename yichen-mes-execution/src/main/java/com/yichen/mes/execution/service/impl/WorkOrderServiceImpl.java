@@ -20,6 +20,7 @@ import com.yichen.mes.execution.dto.SubOrderItem;
 import com.yichen.mes.execution.dto.SubOrderResult;
 import com.yichen.mes.execution.dto.ShortageCheck;
 import com.yichen.mes.execution.dto.ShortageLine;
+import com.yichen.mes.execution.service.ApsScheduleService;
 import com.yichen.mes.execution.service.ExceptionEventService;
 import com.yichen.mes.execution.service.BackflushGapCalculator;
 import com.yichen.mes.execution.service.FinishedGoodsQualityPort;
@@ -28,6 +29,7 @@ import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.entity.ExceptionEvent;
 import com.yichen.mes.execution.entity.OperationTask;
+import com.yichen.mes.execution.entity.SchedulePlanItem;
 import com.yichen.mes.execution.entity.OutboxEvent;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.event.WorkOrderCompletedEvent;
@@ -70,6 +72,7 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
 
+    private final ApsScheduleService apsScheduleService;
     private final RoutingMapper routingMapper;
     private final BomService bomService;
     private final RoutingService routingService;
@@ -116,6 +119,12 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
         order.setProducedQty(BigDecimal.ZERO);
         order.setScrapQty(BigDecimal.ZERO);
         order.setPriority(order.getPriority() == null ? 5 : order.getPriority());
+        // 交期与计划完工分离（对标 SAP 的「要求完工日期」与「计划完工日期」）：
+        // 排程应用会回写 plan_start_time / plan_end_time，交期必须落在不会被排程改写的 due_time 上。
+        // 建单时只填了计划完工的（老 UI / 导入数据），在这里固化成交期。
+        if (order.getDueTime() == null) {
+            order.setDueTime(order.getPlanEndTime());
+        }
         save(order);
         return order;
     }
@@ -171,6 +180,15 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
             task.setQualifiedQty(BigDecimal.ZERO);
             task.setScrapQty(BigDecimal.ZERO);
             task.setStatus("PENDING");
+            // APS：把排程方案里的计划时间带进任务（找不到方案就照旧下达，排程不能卡住下达）
+            SchedulePlanItem planItem = apsScheduleService.findAppliedItem(id, op.getSeq());
+            if (planItem != null) {
+                task.setPlanStartTime(planItem.getPlanStartTime());
+                task.setPlanEndTime(planItem.getPlanEndTime());
+                if (task.getStationId() == null) {
+                    task.setStationId(planItem.getStationId());
+                }
+            }
             taskMapper.insert(task);
         }
         order.setStatus("RELEASED");

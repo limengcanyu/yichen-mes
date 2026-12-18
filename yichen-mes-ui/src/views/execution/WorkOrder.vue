@@ -25,6 +25,15 @@
           <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
+      <el-table-column label="计划时间" min-width="170">
+        <template #default="{ row }">
+          <div v-if="row.planStartTime || row.planEndTime" class="plan-time">
+            <div>{{ fmtTime(row.planStartTime) || '—' }} 开工</div>
+            <div class="sub">{{ fmtTime(row.planEndTime) || '—' }} 完工</div>
+          </div>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="createdTime" label="创建时间" min-width="160" />
       <el-table-column label="操作" width="440" fixed="right">
         <template #default="{ row }">
@@ -515,6 +524,11 @@ const taskStatusType = (s: string) => ({
   COMPLETED: 'success', PAUSED: 'danger', CANCELED: 'info'
 }[s] || 'info') as any
 
+/** 计划时间紧凑显示：排程回写的是带 T 的 ISO 串，列表里只留到分钟 */
+function fmtTime(value?: string) {
+  return value ? String(value).replace('T', ' ').slice(0, 16) : ''
+}
+
 async function load(page = 1) {
   pageNum.value = page
   loading.value = true
@@ -822,6 +836,9 @@ onMounted(async () => {
   } catch { /* 路由加载失败不阻塞页面 */ }
 })
 </script>
+
+.plan-time { line-height: 1.5; }
+.plan-time .sub { color: var(--el-text-color-secondary); font-size: 12px; }
 
 <style scoped>
 .cost-summary {

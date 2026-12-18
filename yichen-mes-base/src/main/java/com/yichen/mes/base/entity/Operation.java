@@ -21,6 +21,8 @@ public class Operation extends BaseEntity {
     private String name;
     /** 要求的工位类型 */
     private String stationType;
+    /** 排程首选工位（APS），空 = 按 stationType 匹配 */
+    private Long defaultStationId;
     /** 标准工时（分钟） */
     private BigDecimal stdMinutes;
     /**

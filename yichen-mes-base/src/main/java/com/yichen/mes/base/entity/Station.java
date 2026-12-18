@@ -20,4 +20,7 @@ public class Station extends BaseEntity {
     private Boolean isKeyStation;
     /** IDLE / BUSY / DOWN / MAINTENANCE */
     private String status;
+
+    /** 排程用工作日历（APS），空 = 默认日历 */
+    private Long calendarId;
 }

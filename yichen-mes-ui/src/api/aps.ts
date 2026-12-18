@@ -1,0 +1,14 @@
+import request from './request'
+
+const base = '/v1/aps'
+
+/** 生产排程（APS 一期）：预览落库 → 应用回写 */
+export const apsApi = {
+  /** 预览：算出方案落 PREVIEW，不改工单计划日期 */
+  preview: (data: { workOrderIds: (number | string)[]; anchorTime?: string; remark?: string }) =>
+    request.post(`${base}/plans`, data),
+  /** 应用：回写工单计划日期并取代同批旧方案 */
+  apply: (id: number | string) => request.post(`${base}/plans/${id}/apply`),
+  list: (params: { pageNum?: number; pageSize?: number }) => request.get(`${base}/plans`, { params }),
+  get: (id: number | string) => request.get(`${base}/plans/${id}`)
+}

@@ -168,7 +168,14 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 63. **成本列「覆盖 / 累加」按业务唯一性决定，不能统一用 `+`**：一行只出库一次 → 覆盖写（重投/重放必须同值）；一行可分次退 → 累加写。写反了测不出来，但金额会翻倍或永远只记第一笔
 64. **`el-table` 的 `show-summary` 默认会合计所有数值列**：明细表里夹着行号、需求量、已退量时，表尾会出现「合计 42」这种噪音；用 `summary-method` 按列 label 白名单只合计成本两列，其余返回空串
 
-## 7. 当前进度（2026-12-17，M20 完成）
+65. **改已应用过的迁移文件会直接卡住启动**：`Migration checksum mismatch for migration version N`（`Applied to database` 与 `Resolved locally` 不同），Spring 起不来且报错藏在 `UnsatisfiedDependencyException` 的深层 cause 里。改动了已执行脚本就要么 `flyway repair`、要么按脚本反做回滚（drop 新表/列 + 删权限种子 + 删 `flyway_schema_history` 行）后再启动重跑；**后续补的数据修正一律新开一个版本**（M23-APS1 的交期回填因此落 V33，没再动 V32）
+66. **Controller 的列表接口返回裸 `List`，前端 `CrudList` 会显示「暂无数据 / 共 NaN 条」**：`CrudList` 按 `{records,total}` 渲染，裸数组取不到 `records`。日历页曾因此永远空白（接口有数据、页面空），浏览器回归才看出来。除确需全量下拉的接口外，列表一律 `pageNum/pageSize` 分页返回
+67. **「按某个日期字段排序/比较」先问它会不会被自己写**：APS 初版用 `plan_end_time` 当交期，而应用方案又会回写 `plan_end_time`，第二次排程等于拿自己上次的结果当交期，「是否延期」永远 0。凡是「承诺/要求」类时间（交期、要求完工日）必须单独落字段，与「计划/预计」类解耦；无交期就老实返回 null（界面「—」），别拿别的字段顶替
+68. **MES 前端路由不是 `execution/orders` 而是 `execution/wo`**：浏览器回归照 ERP 的命名写路径会 404 成白屏（`[Vue Router warn]: No match found`），页面无任何可见报错。新脚本先 `grep "path:" src/router/index.ts` 对一遍路径
+69. **`el-message-box` 二次确认要在脚本里点「确定」**：`ElMessageBox.confirm` 的按钮不在页面表单里，只点业务按钮不会发请求，断言会停在「操作前后状态一样」
+70. **dev 模式不跑 `vue-tsc`，对象简写引用未声明变量只在运行时炸**：`Schedule.vue` 的 `loadPlans(page)` 写成 `{ pageNum, pageSize }`，dev 下点「刷新」历史方案只是列表不动（ReferenceError 被 catch 吞掉），`npm run build` 才报 `TS18004`。改完前端一律跑一次 `npm run build`
+
+## 7. 当前进度（2026-12-18，M23-APS1 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -220,7 +227,9 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 
 - **M22-C-3 重估分项化**：`FinishedCostRevaluator` 用私有 record `Amounts(material, labor, overhead)` 承载三项，`total()` 就是目标总额；`doRevalue(order, amounts)` 发 `targetAmount` + 三个分项给 ERP。分项只是让 ERP 单据能说清「147.2 是 3.2 + 120 + 24 来的」，差额仍按总额算。ERP 侧 `materialCostAmount` 在 M22-B 里是总额的同义词，**只有同时给了 `targetAmount` 或人工 / 费用时才当材料明细**，老调用方落空
 
-**测试**：219 个 `@Test`，38 个测试类——**制造费用 5（M22-C-2）**、**人工成本 6（M22-C-1）**、**产成品成本重估 3（M22-B）**、**产成品材料成本 4（M22-A）**、倒冲净额 6、净需求推送 10（含 M12-A 进度合并/降级 2）、净需求汇总 11（含 M12-B 扣在途/在途未知 2）、多级 BOM 展开 8、BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 9（含红冲投递 1、M17 生产日期透传 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 6（含 M17 生产日期 1）、倒冲差异补领 5、**退料原因 4（M19）**、**生产报废 6（M20）**、**用料成本 5（M21-B）**、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
+- **M23-APS1 规则排程（V32 + V33）**：`POST /execution/orders/{id}/schedule` 只改状态、不算日期，排产另起「方案单」`wo_schedule_plan` + `wo_schedule_plan_item`（`PREVIEW` / `APPLIED` / `SUPERSEDED`），**不写任务表**（任务要到下达才存在）。算法 = EDD（交期近先排）→ 优先级升序 → id 升序；工单内按 `seq` 串行、同工位串行找最早空隙；时长 = 计划数量 × `base_operation.std_minutes` 向上取整，未填用 `yichen.mes.aps.default-operation-minutes`；日历 `base_calendar`（7 位 `work_days` + `day_start` + `day_minutes`，工位 `calendar_id` 可绑，没绑用默认日历、再没有用内置兜底）。三条自我约束：**重排排除本次工单自己的占用**（否则自己的旧计划把自己挤走）、**应用新方案把同批旧 `APPLIED` 置 `SUPERSEDED`**、**应用前再校验工单状态**（已下达/已完工的降级 `SKIPPED` 并在明细留痕）。`WorkOrderServiceImpl.release` 按 `(工单, seq)` 取最近 `APPLIED` 明细回填任务计划时间与工位（工位只在为空时填）。**交期只认 `due_time`**：`plan_end_time` 会被应用方案回写，拿它当交期就是自我参照（交期永远「按期」）；建单时若只填了 `plan_end_time` 就固化进 `due_time`，历史数据由 V33 回填，方案明细存交期快照。前端 `/execution/aps`（多选工单 + 锚点 + 预览/应用 + 汇总表含交期达成 + 明细表含交期）、`/base/calendars`（工作日历维护）、工单列表「计划时间」两行列。设计见 `docs/aps-scheduling-design.md`（§8 验收记录）
+
+**测试**：241 个 `@Test`，40 个测试类——**排程算法 10（M23-APS1）**、**排程流程 13（M23-APS1）**、制造费用 5（M22-C-2）、人工成本 6（M22-C-1）、产成品成本重估 3（M22-B）、产成品材料成本 4（M22-A）、倒冲净额 6、净需求推送 10（含 M12-A 进度合并/降级 2）、净需求汇总 11（含 M12-B 扣在途/在途未知 2）、多级 BOM 展开 8、BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 9（含红冲投递 1、M17 生产日期透传 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 6（含 M17 生产日期 1）、倒冲差异补领 5、退料原因 4（M19）、生产报废 6（M20）、用料成本 5（M21-B）、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
 
 **前端质量**：17 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
@@ -282,11 +291,12 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 
 **下一步（按顺序）：**
 1. 采集二期：PLC/OPC-UA 协议适配、设备实时 OEE（用真实运行/停机时间替换报表里的近似口径）
-2. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲，需与 ERP 成本口径一起定
+2. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲（**ERP 侧 M21-C-2 已判定不做**：成本差异统一由成本重估与 5001 净额口径覆盖，这条要么取消、要么改成「只记差异不冲成本」，动手前先与 ERP 口径对一次）
 3. ~~质检库存维度~~（ERP M14 已完成，V28；放行已由 M15 自动完成，无需人工开转移单）
-4. （M13-D 候选，已决定暂缓）与 ERP 合并部署：共享 network + 顶层 `deploy-all.sh` + 开放平台应用种子，见 `docs/deploy-design.md` §8
+4. APS-2/APS-3（待定，见 `docs/aps-scheduling-design.md` §7）：倒排 + 无限产能比较、插单增量重排、按车间资源池、工位并行产能
+5. （M13-D 候选，已决定暂缓）与 ERP 合并部署：共享 network + 顶层 `deploy-all.sh` + 开放平台应用种子，见 `docs/deploy-design.md` §8
 
-**验收标准**：`mvn test` 通过（196 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（241 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 
