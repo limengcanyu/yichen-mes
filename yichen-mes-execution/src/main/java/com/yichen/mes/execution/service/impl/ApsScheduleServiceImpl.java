@@ -5,9 +5,13 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.yichen.mes.base.entity.Calendar;
 import com.yichen.mes.base.entity.Operation;
+import com.yichen.mes.base.entity.ProductionLine;
 import com.yichen.mes.base.entity.Station;
+import com.yichen.mes.base.entity.Workshop;
 import com.yichen.mes.base.mapper.OperationMapper;
+import com.yichen.mes.base.mapper.ProductionLineMapper;
 import com.yichen.mes.base.mapper.StationMapper;
+import com.yichen.mes.base.mapper.WorkshopMapper;
 import com.yichen.mes.base.service.CalendarService;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
@@ -64,6 +68,8 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
     private final WorkOrderMapper workOrderMapper;
     private final OperationMapper operationMapper;
     private final StationMapper stationMapper;
+    private final ProductionLineMapper productionLineMapper;
+    private final WorkshopMapper workshopMapper;
     private final CalendarService calendarService;
 
     @Value("${yichen.mes.aps.default-operation-minutes:60}")
@@ -103,6 +109,25 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
                 candidatesByType.computeIfAbsent(station.getStationType(), k -> new ArrayList<>()).add(station.getId());
             }
         }
+        // 工位属于哪个车间不单独存：station.lineId → base_production_line.workshopId。
+        // 两条 selectList 一次取全，避免在工序循环里逐个查库（N+1）。
+        Map<Long, Long> lineWorkshop = new HashMap<>();
+        productionLineMapper.selectList(Wrappers.<ProductionLine>lambdaQuery())
+                .forEach(l -> {
+                    if (l.getWorkshopId() != null) {
+                        lineWorkshop.put(l.getId(), l.getWorkshopId());
+                    }
+                });
+        Map<Long, Long> stationWorkshop = new HashMap<>();
+        for (Station station : stations) {
+            Long workshopId = station.getLineId() == null ? null : lineWorkshop.get(station.getLineId());
+            if (workshopId != null) {
+                stationWorkshop.put(station.getId(), workshopId);
+            }
+        }
+        Map<Long, String> workshopNames = new HashMap<>();
+        workshopMapper.selectList(Wrappers.<Workshop>lambdaQuery())
+                .forEach(w -> workshopNames.put(w.getId(), w.getName()));
 
         LocalDateTime anchor = request.getAnchorTime() == null ? LocalDateTime.now() : request.getAnchorTime();
         // 方向在这里就要定：倒排没有交期根本排不出来，得在构造需求前就把它拦下来
@@ -112,6 +137,8 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         List<Long> allAvailable = new ArrayList<>(stationCalendars.keySet());
         allAvailable.sort(Long::compareTo);
         Map<Long, String> fallbackNotes = new HashMap<>();
+        // 车间约束导致排不出来的工序：说明要能说清「为什么」，不能只剩一句「没有可用工位」
+        Map<Long, String> blockedNotes = new HashMap<>();
         Map<Long, LocalDateTime> dueSnapshots = new HashMap<>();
         // 整单不参与排程的原因：状态不可排 / 倒排却没有交期。落成 SKIPPED 行，页面能解释「为什么没排」
         Map<Long, String> skipReasons = new LinkedHashMap<>();
@@ -129,8 +156,18 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
             List<Operation> ops = operationsByRouting.getOrDefault(order.getRoutingId(), List.of());
             List<ApsScheduler.OperationDemand> opDemands = new ArrayList<>();
             for (Operation op : ops) {
-                List<Long> candidates = candidateStations(op, candidatesByType, stationMap);
-                if (candidates.isEmpty() && !allAvailable.isEmpty()) {
+                List<Long> candidates = candidateStations(op, candidatesByType, stationMap, stationWorkshop);
+                if (op.getWorkshopId() != null) {
+                    // 指定了车间就不许跨车间兜底：兜到别的车间等于伪造一个现场做不到的计划
+                    if (candidates.isEmpty()) {
+                        String workshopName = workshopNames.getOrDefault(op.getWorkshopId(),
+                                "车间#" + op.getWorkshopId());
+                        blockedNotes.put(op.getId(), op.getStationType() == null
+                                ? "工序「" + op.getName() + "」未排程：车间「" + workshopName + "」内没有可用工位"
+                                : "工序「" + op.getName() + "」未排程：车间「" + workshopName
+                                + "」内没有类型为 " + op.getStationType() + " 的可用工位");
+                    }
+                } else if (candidates.isEmpty() && !allAvailable.isEmpty()) {
                     // 主数据常见缺口：工位没填类型 / 工序只填了类型但厂里工位类型为空。
                     // 一期宁可兜到全部可用工位并留痕，也不能因为一个空字段整单排不出来。
                     candidates = allAvailable;
@@ -197,7 +234,10 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         Map<Long, List<ApsScheduler.ScheduledOperation>> byOrder = new HashMap<>();
         for (ApsScheduler.ScheduledOperation op : scheduled) {
             byOrder.computeIfAbsent(op.workOrderId(), k -> new ArrayList<>()).add(op);
-            String note = op.message() != null ? op.message() : fallbackNotes.get(op.operationId());
+            String note = blockedNotes.get(op.operationId());
+            if (note == null) {
+                note = op.message() != null ? op.message() : fallbackNotes.get(op.operationId());
+            }
             LocalDateTime due = dueSnapshots.get(op.workOrderId());
             LocalDateTime earliestEnd = earliestEnds.get(op.workOrderId());
             LocalDateTime latestStart = latestStarts.get(op.workOrderId());
@@ -548,17 +588,28 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         return capacity == null || capacity < 1 ? 1 : capacity;
     }
 
-    private List<Long> candidateStations(Operation op, Map<String, List<Long>> byType, Map<Long, Station> stationMap) {
-        if (op.getDefaultStationId() != null) {
-            Station preferred = stationMap.get(op.getDefaultStationId());
-            if (preferred != null && available(preferred)) {
+    private List<Long> candidateStations(Operation op, Map<String, List<Long>> byType,
+                                         Map<Long, Station> stationMap, Map<Long, Long> stationWorkshop) {
+        Long workshopId = op.getWorkshopId();
+        Long preferredId = op.getDefaultStationId();
+        if (preferredId != null) {
+            Station preferred = stationMap.get(preferredId);
+            // 指定车间时首选工位也必须属于本车间，否则是主数据打架（车间约束优先于偏好）
+            boolean inScope = workshopId == null || workshopId.equals(stationWorkshop.get(preferredId));
+            if (preferred != null && inScope && available(preferred)) {
                 return List.of(preferred.getId());
             }
         }
         if (op.getStationType() == null) {
             return List.of();
         }
-        return byType.getOrDefault(op.getStationType(), List.of());
+        List<Long> byTypeStations = byType.getOrDefault(op.getStationType(), List.of());
+        if (workshopId == null) {
+            return byTypeStations;
+        }
+        return byTypeStations.stream()
+                .filter(id -> workshopId.equals(stationWorkshop.get(id)))
+                .toList();
     }
 
     private boolean available(Station station) {

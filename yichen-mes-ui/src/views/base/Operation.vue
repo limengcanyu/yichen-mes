@@ -19,6 +19,7 @@
           />
         </el-select>
         <span class="filter-tip">
+          归属车间留空 = 不限，排程全厂按类型挑工位；指定车间的工序只在该车间内挑，车间里没有可用工位就不排<br />
           人工费率按「元/小时」维护在本工序上；留空 = 取全局默认
           <code>yichen.mes.cost.default-labor-rate</code>，两处都为 0 则该工序不计人工
         </span>
@@ -44,13 +45,14 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CrudList from './CrudList.vue'
-import { operationApi, routingApi } from '@/api/base'
+import { operationApi, routingApi, workshopApi } from '@/api/base'
 
 const route = useRoute()
 const router = useRouter()
 
 const listRef = ref<any>(null)
 const routings = ref<any[]>([])
+const workshops = ref<any[]>([])
 /** 当前筛选的路线（null = 全部）；初始值来自 URL 的 routingId，便于从工艺路线页带参跳进来 */
 const routingId = ref<any>(route.query.routingId ? String(route.query.routingId) : null)
 
@@ -64,6 +66,12 @@ const extraQuery = computed(() => (routingId.value ? { routingId: routingId.valu
 
 const columns: any[] = [
   { prop: 'seq', label: '序号', minWidth: 80 },
+  {
+    prop: 'workshopId',
+    label: '车间',
+    minWidth: 140,
+    format: (row: any) => workshopLabel(row.workshopId)
+  },
   { prop: 'code', label: '工序编码', minWidth: 130 },
   { prop: 'name', label: '工序名称', minWidth: 160 },
   {
@@ -104,6 +112,14 @@ const formFields = computed<any[]>(() => [
   { prop: 'seq', label: '工序序号', required: true, type: 'number', placeholder: '10 / 20 / 30…' },
   { prop: 'code', label: '工序编码', required: true, placeholder: '如 OP-10' },
   { prop: 'name', label: '工序名称', required: true, placeholder: '如 下料' },
+  {
+    prop: 'workshopId',
+    label: '归属车间',
+    type: 'select',
+    clearable: true,
+    placeholder: '空 = 不限，全厂按类型挑工位',
+    options: workshops.value.map((w) => ({ label: `${w.code} / ${w.name}`, value: w.id }))
+  },
   { prop: 'stdMinutes', label: '标准工时', type: 'number', precision: 4, suffix: '分钟' },
   { prop: 'laborRate', label: '人工费率', type: 'number', precision: 4, suffix: '元/小时' },
   { prop: 'isKeyOperation', label: '关键工序', type: 'switch' },
@@ -117,6 +133,7 @@ const emptyForm = {
   seq: null,
   code: '',
   name: '',
+  workshopId: null,
   stdMinutes: null,
   laborRate: null,
   isKeyOperation: false,
@@ -131,6 +148,24 @@ function onRoutingChange() {
   listRef.value?.load()
 }
 
+/** 车间列：空 = 不限车间（APS 全厂按类型挑工位） */
+function workshopLabel(id?: any) {
+  if (id == null) {
+    return '不限'
+  }
+  const hit = workshops.value.find((w) => String(w.id) === String(id))
+  return hit ? hit.name : String(id)
+}
+
+async function loadWorkshops() {
+  try {
+    const data: any = await workshopApi.list({ pageNum: 1, pageSize: 200 })
+    workshops.value = data.records || []
+  } catch {
+    /* 车间拉不到只影响下拉与「车间」列的文字，不阻塞工序列表 */
+  }
+}
+
 async function loadRoutings() {
   try {
     const data: any = await routingApi.list({ pageNum: 1, pageSize: 200 })
@@ -142,6 +177,7 @@ async function loadRoutings() {
 
 onMounted(() => {
   loadRoutings()
+  loadWorkshops()
   // URL 里带了路线就把它预选上（列表由 CrudList 自己按 extraQuery 加载）
 })
 </script>

@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.yichen.mes.base.entity.Operation;
+import com.yichen.mes.base.entity.Workshop;
+import com.yichen.mes.base.mapper.WorkshopMapper;
 import com.yichen.mes.base.service.OperationService;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
@@ -20,6 +22,7 @@ import org.springframework.web.bind.annotation.*;
 public class OperationController {
 
     private final OperationService service;
+    private final WorkshopMapper workshopMapper;
 
     @GetMapping
     public Result<IPage<Operation>> list(@RequestParam(defaultValue = "1") long pageNum,
@@ -50,6 +53,7 @@ public class OperationController {
             entity.setStatus("DRAFT");
         }
         checkLaborRate(entity.getLaborRate());
+        checkWorkshop(entity.getWorkshopId());
         service.save(entity);
         return Result.ok(entity);
     }
@@ -59,13 +63,26 @@ public class OperationController {
         entity.setId(id);
         entity.setCode(null); // 编码创建后不允许修改
         checkLaborRate(entity.getLaborRate());
+        checkWorkshop(entity.getWorkshopId());
         service.updateById(entity);
         // 费率的「空」是有语义的（= 取全局默认 default-labor-rate），而 updateById 会跳过 null 字段，
         // 导致「把费率清空」不生效、界面显示清掉了但成本仍按旧费率算。PUT 是整单覆盖，这里显式落 null。
         service.lambdaUpdate().eq(Operation::getId, id)
                 .set(Operation::getLaborRate, entity.getLaborRate())
+                .set(Operation::getWorkshopId, entity.getWorkshopId())
                 .update();
         return Result.ok();
+    }
+
+    /** 车间必须存在；空 = 不限车间（APS 全厂按类型挑工位） */
+    private void checkWorkshop(Long workshopId) {
+        if (workshopId == null) {
+            return;
+        }
+        Workshop workshop = workshopMapper.selectById(workshopId);
+        if (workshop == null) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "车间不存在：" + workshopId);
+        }
     }
 
     private void checkLaborRate(java.math.BigDecimal laborRate) {

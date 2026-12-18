@@ -1,7 +1,7 @@
 # 产能负荷图（APS-3A）设计
 
 > 分段：APS-3 拆成 A/B/C/D 四块，**本组件只做 A**（只读负荷视图）。
-> APS-3B 工位并行产能已完成（见 `docs/aps-parallel-capacity-design.md`）；3C 车间资源池、3D 插单增量重排仍待定，一次只做一个。
+> APS-3B 工位并行产能已完成（见 `docs/aps-parallel-capacity-design.md`）；APS-3C 车间资源池已完成（见 `docs/aps-workshop-pool-design.md`）；3D 插单增量重排暂缓（用户已决定不做）。
 
 ## 1. 问题
 
@@ -165,8 +165,8 @@ full        = loadMinutes >= capacityMinutes    // 这天没余量了，再插�
 |------|------|------|
 | APS-3A | 本文：只读产能负荷图（工位 × 日期） | 本次 |
 | APS-3B | 工位并行产能：`base_station.capacity`（一台同时做 N 件），负荷按「分钟 / 并行度」折算 | 已完成（`docs/aps-parallel-capacity-design.md`） |
-| APS-3C | 按车间的资源池：工序只绑类型，按车间范围挑工位 | 待定 |
-| APS-3D | 插单增量重排：只重排受影响区间，其余方案的明细不动 | 待定 |
+| APS-3C | 按车间的资源池：工序可绑车间，按车间范围挑工位 | 已完成（`docs/aps-workshop-pool-design.md`） |
+| APS-3D | 插单增量重排：只重排受影响区间，其余方案的明细不动 | 暂缓（用户已决定不做） |
 
 一次只做一个分段。3B 依赖本组件先有「每天还剩多少」这个判据，否则并行产能只是把数字乘个系数。
 

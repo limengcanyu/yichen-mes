@@ -40,6 +40,8 @@
           <el-select
             v-if="f.type === 'select'"
             v-model="form[f.prop]"
+            :clearable="f.clearable === true"
+            :placeholder="f.placeholder || ''"
             style="width: 100%"
           >
             <el-option v-for="opt in f.options || []" :key="opt.value" :label="opt.label" :value="opt.value" />
@@ -88,6 +90,8 @@ interface FormField {
   type?: string; placeholder?: string; precision?: number
   /** 数字字段右侧单位文案，如「元/小时」 */
   suffix?: string
+  /** 下拉是否可清空（空值有语义的字段必须开，否则一旦选了就回不到「不限」） */
+  clearable?: boolean
   options?: { label: string; value: any }[]
 }
 

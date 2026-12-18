@@ -23,6 +23,11 @@ public class Operation extends BaseEntity {
     private String stationType;
     /** 排程首选工位（APS），空 = 按 stationType 匹配 */
     private Long defaultStationId;
+    /**
+     * 归属车间（APS 资源池，M23-APS3C）：空 = 不限车间，全厂按 stationType 挑；
+     * 非空时只在「该车间的工位」里挑（工位的车间由 station.lineId → base_production_line.workshopId 推导）。
+     */
+    private Long workshopId;
     /** 标准工时（分钟） */
     private BigDecimal stdMinutes;
     /**

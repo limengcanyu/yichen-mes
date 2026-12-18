@@ -242,8 +242,8 @@ ALTER TABLE wo_operation_task ADD COLUMN plan_end_time TIMESTAMP;
 | APS-2 | 倒排（从交期往前推）+ 无限产能比较（看理论最早完工） | 已完成（`docs/aps-backward-scheduling-design.md`） |
 | APS-3A | 产能负荷图：工位 × 日期的「已排 / 可用 / 排满」 | 已完成（`docs/aps-capacity-load-design.md`） |
 | APS-3B | 工位并行产能（一台设备同时做 N 件，需 `base_station.capacity`） | 已完成（`docs/aps-parallel-capacity-design.md`） |
-| APS-3C | 按车间的资源池 | 待定 |
-| APS-3D | 插单增量重排 | 待定 |
+| APS-3C | 按车间的资源池（工序绑车间，车间内挑工位） | 已完成（`docs/aps-workshop-pool-design.md`） |
+| APS-3D | 插单增量重排 | 暂缓（用户已决定不做） |
 
 一次只做一个分段。
 

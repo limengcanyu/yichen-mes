@@ -150,8 +150,8 @@ ALTER TABLE base_station ADD CONSTRAINT ck_base_station_capacity CHECK (capacity
 |------|------|------|
 | APS-3A | 产能负荷图（只读） | 已完成（`docs/aps-capacity-load-design.md`） |
 | APS-3B | 本文：工位并行产能 `capacity` | 已完成（本文件 §8） |
-| APS-3C | 按车间的资源池（工序绑类型，车间内挑工位） | 待定 |
-| APS-3D | 插单增量重排 | 待定 |
+| APS-3C | 按车间的资源池（工序可绑车间，车间内挑工位） | 已完成（`docs/aps-workshop-pool-design.md`） |
+| APS-3D | 插单增量重排 | 暂缓（用户已决定不做） |
 
 ## 8. 验收记录
 
