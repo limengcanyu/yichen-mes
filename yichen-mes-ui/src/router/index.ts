@@ -22,6 +22,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'system/roles', component: () => import('@/views/system/RoleList.vue'), meta: { title: '角色管理', permission: 'sys:role' } },
       { path: 'system/outbox', component: () => import('@/views/system/Outbox.vue'), meta: { title: '事件投递', permission: 'sys:outbox' } },
       { path: 'base/factory', component: () => import('@/views/base/Factory.vue'), meta: { title: '厂区管理', permission: 'base:factory' } },
+      { path: 'base/stations', component: () => import('@/views/base/Station.vue'), meta: { title: '工位产能', permission: 'base:factory' } },
       { path: 'base/routing', component: () => import('@/views/base/Routing.vue'), meta: { title: '工艺路线', permission: 'base:routing' } },
       { path: 'base/operations', component: () => import('@/views/base/Operation.vue'), meta: { title: '工序维护', permission: 'base:routing' } },
       { path: 'base/bom', component: () => import('@/views/base/Bom.vue'), meta: { title: '制造 BOM', permission: 'base:bom' } },

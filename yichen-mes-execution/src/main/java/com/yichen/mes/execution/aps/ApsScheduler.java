@@ -11,7 +11,10 @@ import java.util.Map;
  * 规则排程（APS 一期）：纯计算，不碰数据库。
  *
  * <p>排序 = EDD（交期近的先排）→ 优先级升序（1 最高）→ id 升序；工单内按工序 seq 严格串行；
- * 同一工位串行占用（找最早能放下的空隙）。不做求解器、不做工序重叠、不做工位并行。
+ * 同一工位串行占用（找最早能放下的空隙）。不做求解器、不做工序重叠。
+ *
+ * <p>工位并行产能（`base_station.capacity`）不改变上面的规则，只改变「一道工序占多久」：
+ * 需求里带每工位占用分钟表时，按选定工位各自的并行度折算；不带就是串行。
  */
 public class ApsScheduler {
 
@@ -20,9 +23,46 @@ public class ApsScheduler {
                               LocalDateTime notBefore, List<OperationDemand> operations) {
     }
 
-    /** 一道工序的排程需求：候选工位 + 时长（分钟） */
+    /**
+     * 一道工序的排程需求：候选工位 + 时长（分钟）。
+     *
+     * <p>{@code minutes} 是**工作分钟**（数量 × 单件工时），用于说明与兜底；
+     * {@code minutesByStation} 是「在这台工位上实际占用多少墙钟分钟」，由并行度折算而来
+     * （占用 = ceil(工作分钟 / 并行度)）。为空表示所有候选工位都按 {@code minutes} 串行占用，
+     * 也就是 APS-1/2 的原行为。
+     *
+     * <p>为什么不先折成一个数：同一道工序的候选工位并行度可能不同，取最大会让「排到慢工位」
+     * 的计划比实际短、取平均两台都不对。折算必须发生在**选定工位之后**。
+     */
     public record OperationDemand(Long operationId, int seq, String name, long minutes,
-                                  List<Long> candidateStationIds) {
+                                  List<Long> candidateStationIds,
+                                  Map<Long, Long> minutesByStation) {
+
+        /** 兼容串行（并行度全为 1）的老调用与测试 */
+        public OperationDemand(Long operationId, int seq, String name, long minutes,
+                               List<Long> candidateStationIds) {
+            this(operationId, seq, name, minutes, candidateStationIds, Map.of());
+        }
+
+        /** 该工位上的占用分钟；没有折算表就回落到工作分钟（串行） */
+        public long minutesOn(Long stationId) {
+            Long occupy = minutesByStation == null ? null : minutesByStation.get(stationId);
+            return occupy == null ? minutes : occupy;
+        }
+    }
+
+    /**
+     * 并行产能折算：占用分钟 = ceil(工作分钟 / 并行度)，最少 1。
+     *
+     * <p>向上取整而不是四舍五入——计划不能比实际更快，否则交期判定会偏乐观。
+     * 并行度 ≤ 1（含未填）一律按串行返回工作分钟。
+     */
+    public static long occupyMinutes(long workMinutes, int capacity) {
+        long work = Math.max(workMinutes, 1);
+        if (capacity <= 1) {
+            return work;
+        }
+        return Math.max((work + capacity - 1) / capacity, 1);
     }
 
     /** 工位已被占用的区间 */
@@ -76,10 +116,14 @@ public class ApsScheduler {
                 LocalDateTime bestEnd = null;
                 for (Long stationId : op.candidateStationIds()) {
                     ApsCalendar cal = stationCalendars.getOrDefault(stationId, fallback);
-                    LocalDateTime start = findSlot(byStation, stationId, cursor, op.minutes(), cal);
-                    LocalDateTime end = cal.advance(start, op.minutes());
+                    long occupy = op.minutesOn(stationId);
+                    LocalDateTime start = findSlot(byStation, stationId, cursor, occupy, cal);
+                    LocalDateTime end = cal.advance(start, occupy);
+                    // 先比开工（越早越好）；同一刻开工时比完工（并行度高的工位做完更早，该它先上），
+                    // 再比工位号保证结果稳定。串行场景下三者等价，与 APS-1 结果完全一致。
                     if (bestStart == null || start.isBefore(bestStart)
-                            || (start.isEqual(bestStart) && stationId < bestStation)) {
+                            || (start.isEqual(bestStart) && end.isBefore(bestEnd))
+                            || (start.isEqual(bestStart) && end.isEqual(bestEnd) && stationId < bestStation)) {
                         bestStation = stationId;
                         bestStart = start;
                         bestEnd = end;
@@ -162,11 +206,14 @@ public class ApsScheduler {
                 LocalDateTime bestEnd = null;
                 for (Long stationId : op.candidateStationIds()) {
                     ApsCalendar cal = stationCalendars.getOrDefault(stationId, fallback);
-                    LocalDateTime start = findSlotBackward(byStation, stationId, ceiling, op.minutes(), cal);
-                    LocalDateTime end = cal.advance(start, op.minutes());
-                    // 倒排要「最晚」：结束越晚越好；并列取工位号小的，保证结果稳定
-                    if (bestEnd == null || end.isAfter(bestEnd)
-                            || (end.isEqual(bestEnd) && stationId < bestStation)) {
+                    long occupy = op.minutesOn(stationId);
+                    LocalDateTime start = findSlotBackward(byStation, stationId, ceiling, occupy, cal);
+                    LocalDateTime end = cal.advance(start, occupy);
+                    // 倒排要「最晚」：开工越晚越留余量；同一刻开工（=同完工）取工位号小的保证稳定。
+                    // 并行度不同的两台，晚开工的那台占用更短——正是想要的
+                    if (bestStart == null || start.isAfter(bestStart)
+                            || (start.isEqual(bestStart) && end.isAfter(bestEnd))
+                            || (start.isEqual(bestStart) && end.isEqual(bestEnd) && stationId < bestStation)) {
                         bestStation = stationId;
                         bestStart = start;
                         bestEnd = end;

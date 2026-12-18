@@ -137,8 +137,10 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
                     fallbackNotes.put(op.getId(), "未命中类型为 " + op.getStationType()
                             + " 的可用工位，按全部可用工位兜底");
                 }
+                long workMinutes = minutes(order, op);
+                // 并行度按候选工位各自折算：同一道工序在不同工位上占用的墙钟时间可以不同
                 opDemands.add(new ApsScheduler.OperationDemand(op.getId(), op.getSeq(), op.getName(),
-                        minutes(order, op), candidates));
+                        workMinutes, candidates, occupyByStation(candidates, workMinutes, stationMap)));
             }
             // 交期只认 due_time：plan_end_time 是「计划完工」，应用方案时会被本模块回写，
             // 拿它当交期会让第二次排程用自己的上次结果排序，「是否延期」永远按期（自我参照）。
@@ -344,6 +346,7 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
             Station station = item.getStationId() == null ? null : stationMap.get(item.getStationId());
             iv.setStationCode(station == null ? null : station.getCode());
             iv.setStationName(station == null ? null : station.getName());
+            iv.setCapacity(station == null ? null : capacityOf(station));
             iv.setPlanStartTime(item.getPlanStartTime());
             iv.setPlanEndTime(item.getPlanEndTime());
             iv.setDueTime(item.getDueTime());
@@ -524,6 +527,27 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         return Math.max(minutes, 1);
     }
 
+    /**
+     * 每台候选工位的占用分钟 = ceil(工作分钟 / 并行度)，最少 1。
+     *
+     * <p>并行度只缩短单道工序的墙钟时长，不放开「同工位两工序重叠」——占用期内工位仍被该工序独占。
+     * 并行度缺省/非法一律按 1（串行）处理，排程不能因为主数据没填就排不出来。
+     */
+    private Map<Long, Long> occupyByStation(List<Long> candidates, long workMinutes,
+                                            Map<Long, Station> stationMap) {
+        Map<Long, Long> result = new HashMap<>();
+        for (Long stationId : candidates) {
+            result.put(stationId,
+                    ApsScheduler.occupyMinutes(workMinutes, capacityOf(stationMap.get(stationId))));
+        }
+        return result;
+    }
+
+    private static int capacityOf(Station station) {
+        Integer capacity = station == null ? null : station.getCapacity();
+        return capacity == null || capacity < 1 ? 1 : capacity;
+    }
+
     private List<Long> candidateStations(Operation op, Map<String, List<Long>> byType, Map<Long, Station> stationMap) {
         if (op.getDefaultStationId() != null) {
             Station preferred = stationMap.get(op.getDefaultStationId());
@@ -603,10 +627,83 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         List<SchedulePlan> plans = planMapper.selectList(Wrappers.<SchedulePlan>lambdaQuery()
                 .in(SchedulePlan::getId, candidatePlanIds)
                 .eq(SchedulePlan::getPlanStatus, "APPLIED"));
+        List<SchedulePlanItem> carried = new ArrayList<>();
         for (SchedulePlan plan : plans) {
+            carried.addAll(carryOverOtherOrders(plan, current, orderIds));
             plan.setPlanStatus("SUPERSEDED");
             planMapper.updateById(plan);
         }
+        if (!carried.isEmpty()) {
+            // 方案头上的统计必须跟着走：否则列表显示「1 工单」却挂着 2 张单的明细
+            current.setItemCount((current.getItemCount() == null ? 0 : current.getItemCount()) + carried.size());
+            Set<Long> carriedOrders = new HashSet<>();
+            carried.forEach(i -> carriedOrders.add(i.getWorkOrderId()));
+            current.setOrderCount((current.getOrderCount() == null ? 0 : current.getOrderCount())
+                    + carriedOrders.size());
+            planMapper.updateById(current);
+        }
+    }
+
+    /**
+     * 旧方案里「本次没有重排」的工单，明细搬进新方案再让旧方案退休。
+     *
+     * <p>问题：一张方案可以包含多个工单。只重排其中一张单就应用，旧方案整体变 SUPERSEDED，
+     * 另外那张单的占用凭空消失——负荷图会突然空出一块，插单时又把它排进已经占着的时间。
+     *
+     * <p>所以应用 = 「这份方案接管这些工单 + 继承其余工单的既有计划」：拷一份明细过来，
+     * 时间原样不动。拷的时候只拷一次（新方案里已有该工单就跳过），不会越应用越多。
+     */
+    private List<SchedulePlanItem> carryOverOtherOrders(SchedulePlan from, SchedulePlan to,
+                                                        Set<Long> rescheduledOrderIds) {
+        List<SchedulePlanItem> items = itemMapper.selectList(Wrappers.<SchedulePlanItem>lambdaQuery()
+                .eq(SchedulePlanItem::getPlanId, from.getId()));
+        if (items.isEmpty()) {
+            return List.of();
+        }
+        // 「新方案里已经有这张单了」要在拷之前一次性取快照：拷的过程中不能再往这个集合里加，
+        // 否则同一张单的第二道工序会被自己刚拷进去的第一道挡住，明细少一半
+        Set<Long> already = new HashSet<>();
+        itemMapper.selectList(Wrappers.<SchedulePlanItem>lambdaQuery()
+                        .eq(SchedulePlanItem::getPlanId, to.getId()))
+                .forEach(i -> already.add(i.getWorkOrderId()));
+        List<SchedulePlanItem> copied = new ArrayList<>();
+        for (SchedulePlanItem item : items) {
+            if (rescheduledOrderIds.contains(item.getWorkOrderId()) || already.contains(item.getWorkOrderId())) {
+                continue;
+            }
+            SchedulePlanItem copy = new SchedulePlanItem();
+            copy.setPlanId(to.getId());
+            copy.setWorkOrderId(item.getWorkOrderId());
+            copy.setSeq(item.getSeq());
+            copy.setOperationId(item.getOperationId());
+            copy.setStationId(item.getStationId());
+            copy.setPlanStartTime(item.getPlanStartTime());
+            copy.setPlanEndTime(item.getPlanEndTime());
+            copy.setDueTime(item.getDueTime());
+            copy.setEarliestEnd(item.getEarliestEnd());
+            copy.setLatestStart(item.getLatestStart());
+            copy.setFeasibility(item.getFeasibility());
+            copy.setItemStatus(item.getItemStatus());
+            // 来源必须写在明细上：否则界面看到一条「没人排过」的工单却占着机时，无从解释
+            copy.setMessage(item.getMessage() == null || item.getMessage().isBlank()
+                    ? "沿用 " + from.getDocNo() + " 的计划"
+                    : "沿用 " + from.getDocNo() + " 的计划：" + originMessage(item.getMessage()));
+            itemMapper.insert(copy);
+            copied.add(copy);
+        }
+        return copied;
+    }
+
+    /**
+     * 只继承原来的「说明」，不要连上一次的「沿用 … 的计划：」一起继承。
+     * 否则反复「单工单重排」会把前缀叠成一串「沿用 A 的计划：沿用 B 的计划：…」。
+     */
+    private static String originMessage(String message) {
+        if (message == null) {
+            return "";
+        }
+        int idx = message.lastIndexOf("的计划：");
+        return idx >= 0 ? message.substring(idx + 4) : message;
     }
 
     private List<SchedulePlanItem> items(Long planId) {

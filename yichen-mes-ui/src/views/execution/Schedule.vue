@@ -119,6 +119,7 @@
           <el-table-column label="工位" min-width="140">
             <template #default="{ row }">
               <span v-if="row.stationCode">{{ row.stationCode }} / {{ row.stationName }}</span>
+              <el-tag v-if="row.capacity > 1" type="warning" size="small">×{{ row.capacity }}</el-tag>
               <span v-else>—</span>
             </template>
           </el-table-column>
@@ -206,6 +207,7 @@
         <div class="filter-tip">
           只统计「已应用」方案里的工序，按每台工位自己的日历把跨天工序切到每天（250 分钟跨两天就是 10 + 240）；
           预览不占产能。已排 ≤ 可用，「排满」= 这天没有余量，再插单只能排到别的日子。
+          并行产能 ×N 的工位，已排分钟已是«工作分钟 ÷ N»后的墙钟占用，分母仍是当天班次分钟。
         </div>
       </el-card>
 
@@ -219,8 +221,11 @@
           empty-text="区间内没有可用工位"
         >
           <el-table-column prop="date" label="日期" width="115" />
-          <el-table-column label="工位" min-width="150">
-            <template #default="{ row }">{{ row.stationCode }} / {{ row.stationName }}</template>
+          <el-table-column label="工位" min-width="170">
+            <template #default="{ row }">
+              {{ row.stationCode }} / {{ row.stationName }}
+              <el-tag v-if="row.capacity > 1" type="warning" size="small">×{{ row.capacity }} 并行</el-tag>
+            </template>
           </el-table-column>
           <el-table-column prop="calendarCode" label="日历" width="110" />
           <el-table-column label="可用" width="90" align="right">

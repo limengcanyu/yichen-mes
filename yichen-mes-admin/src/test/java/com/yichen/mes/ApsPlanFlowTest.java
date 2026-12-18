@@ -150,6 +150,63 @@ class ApsPlanFlowTest extends PostgresIntegrationTest {
     }
 
     @Test
+    @DisplayName("接管其余工单：只重排其中一张单，旧方案里另一张单的占用不会丢")
+    void applyKeepsOtherOrdersSchedule() {
+        WorkOrder mine = createOrder(5);
+        WorkOrder other = createOrder(5);
+        ApsPlanRequest both = new ApsPlanRequest();
+        both.setWorkOrderIds(List.of(mine.getId(), other.getId()));
+        both.setAnchorTime(ANCHOR);
+        ApsPlanView group = apsService.preview(both);
+        apsService.apply(group.getPlanId());
+        ApsItemView otherBefore = group.getItems().stream()
+                .filter(i -> other.getId().equals(i.getWorkOrderId()) && i.getSeq() == 10)
+                .findFirst().orElseThrow();
+
+        // 只重排 mine：旧方案整体退休，但 other 的计划必须被新方案继承
+        ApsPlanView solo = preview(mine.getId());
+        apsService.apply(solo.getPlanId());
+
+        ApsPlanView applied = apsService.detail(solo.getPlanId());
+        ApsItemView otherAfter = applied.getItems().stream()
+                .filter(i -> other.getId().equals(i.getWorkOrderId()) && i.getSeq() == 10)
+                .findFirst().orElseThrow();
+        assertEquals(otherBefore.getPlanStartTime(), otherAfter.getPlanStartTime(),
+                "没被重排的工单，时间原样沿用");
+        assertEquals(otherBefore.getPlanEndTime(), otherAfter.getPlanEndTime());
+        assertEquals("SCHEDULED", otherAfter.getItemStatus());
+        assertTrue(otherAfter.getMessage() != null && otherAfter.getMessage().contains("沿用"),
+                "接口要能解释这条明细从哪来");
+        assertEquals(4, applied.getItems().size(), "本次 2 道 + 继承 2 道");
+        assertEquals(2, applied.getOrderCount(), "方案头的工单数要跟着继承走，不然列表写着 1 张单");
+        applied.getItems().stream()
+                .filter(i -> i.getMessage() != null && i.getMessage().startsWith("沿用"))
+                .forEach(i -> assertTrue(i.getMessage().split("的计划：", -1).length - 1 <= 1,
+                        "反复重排不能把「沿用 … 的计划：」叠成一串：" + i.getMessage()));
+    }
+
+    @Test
+    @DisplayName("接管只拷一次：连续两次只重排 mine，继承的明细不翻倍")
+    void carryOverDoesNotDuplicate() {
+        WorkOrder mine = createOrder(5);
+        WorkOrder other = createOrder(5);
+        ApsPlanRequest both = new ApsPlanRequest();
+        both.setWorkOrderIds(List.of(mine.getId(), other.getId()));
+        both.setAnchorTime(ANCHOR);
+        apsService.apply(apsService.preview(both).getPlanId());
+
+        apsService.apply(preview(mine.getId()).getPlanId());
+        ApsPlanView third = preview(mine.getId());
+        apsService.apply(third.getPlanId());
+
+        ApsPlanView applied = apsService.detail(third.getPlanId());
+        long otherItems = applied.getItems().stream()
+                .filter(i -> other.getId().equals(i.getWorkOrderId())).count();
+        assertEquals(2, otherItems, "继承过来的还是 2 道，不能每应用一次就多一份");
+        assertEquals(4, applied.getItems().size());
+    }
+
+    @Test
     @DisplayName("重排：已应用方案的占用区间不会挤自己，同一批工单重排结果不变")
     void replanExcludesItself() {
         WorkOrder order = createOrder(5);

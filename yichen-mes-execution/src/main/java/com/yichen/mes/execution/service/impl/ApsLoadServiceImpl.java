@@ -39,6 +39,9 @@ import java.util.Set;
  *
  * <p>口径必须与排程的 {@code loadBusySlots} 同源（APPLIED + SCHEDULED、排除完工/取消工单），
  * 否则出现「负荷图说满了、排程却还能排进去」的两套账，用户哪个都不信。**预览不占产能**。
+ *
+ * <p>工位并行产能（APS-3B）不在这里折算：计划起止时刻已经含了并行度，切分直接吃墙钟，
+ * 这里再折一次就是两套账。格子只透出 capacity 供界面标「×N」。
  */
 @Slf4j
 @Service
@@ -97,6 +100,7 @@ public class ApsLoadServiceImpl implements ApsLoadService {
                 cell.setStationCode(station.getCode());
                 cell.setStationName(station.getName());
                 cell.setCalendarCode(resolved.code());
+                cell.setCapacity(capacityOf(station));
                 cell.setCapacityMinutes(capacity);
                 cell.setLoadMinutes(load);
                 cell.setUtilization(capacity <= 0 ? null
@@ -119,6 +123,12 @@ public class ApsLoadServiceImpl implements ApsLoadService {
         view.setTotalCapacityMinutes(totalCapacity);
         view.setFullCells(fullCells);
         return view;
+    }
+
+    /** 并行度缺省/非法按 1（串行），与排程的 capacityOf 同口径 */
+    private static Integer capacityOf(Station station) {
+        Integer capacity = station.getCapacity();
+        return capacity == null || capacity < 1 ? 1 : capacity;
     }
 
     private List<Station> resolveStations(Long stationId) {
