@@ -67,7 +67,8 @@ public class FinishedCostRevaluator {
             throw new BusinessException(ErrorCode.WORK_ORDER_STATUS_ERROR,
                     "工单 " + order.getDocNo() + " 未完工，暂时没有完工入库成本可重估");
         }
-        BigDecimal target = targetAmount(order);
+        Amounts amounts = amounts(order);
+        BigDecimal target = amounts.total();
         // M22-C-1：人工进来后「已归集」不再是终态——补报工时会改变目标金额。
         // 只有「目标金额与已落定金额一致」才没有重估的必要，金额不同就该再调一次账
         if (order.getFinishedCostAmount() != null
@@ -76,7 +77,15 @@ public class FinishedCostRevaluator {
                     "工单 " + order.getDocNo() + " 的成品成本已与当前归集一致（"
                             + target.stripTrailingZeros().toPlainString() + "），无需重估");
         }
-        return doRevalue(order, target);
+        return doRevalue(order, amounts);
+    }
+
+    /** 三个分项；total 是参与 ERP 计算的总额（C-3：分项只用于单据留痕） */
+    private record Amounts(BigDecimal material, BigDecimal labor, BigDecimal overhead) {
+
+        BigDecimal total() {
+            return material.add(labor).add(overhead);
+        }
     }
 
     /**
@@ -85,22 +94,22 @@ public class FinishedCostRevaluator {
      * <p>材料不完整就没有目标：半截材料金额算出来的总额会把已入账成本改小。
      * 人工与费用缺失（0）不算不完整，正好对应「只有料没有工时」或「没配附加率」的真实工单。
      */
-    private BigDecimal targetAmount(WorkOrder order) {
+    private Amounts amounts(WorkOrder order) {
         WorkOrderMaterialCostCalculator.Result cost = costCalculator.evaluate(order);
         if (!cost.complete()) {
             throw new BusinessException(ErrorCode.WORK_ORDER_STATUS_ERROR, cost.note());
         }
-        return totalOf(cost, laborCostCalculator.evaluate(order));
+        return amountsOf(cost, laborCostCalculator.evaluate(order));
     }
 
-    /** 材料 + 人工 + 费用；重估必须传总额，只传材料会把已经入账的人工与费用冲掉 */
-    private BigDecimal totalOf(WorkOrderMaterialCostCalculator.Result cost,
-                               WorkOrderLaborCostCalculator.Result labor) {
+    /** 材料 + 人工 + 费用：重估必须带上全部三项，只传材料会把已经入账的人工与费用冲掉 */
+    private Amounts amountsOf(WorkOrderMaterialCostCalculator.Result cost,
+                              WorkOrderLaborCostCalculator.Result labor) {
         BigDecimal material = cost.netAmount() == null ? BigDecimal.ZERO : cost.netAmount();
         BigDecimal laborAmount = labor.amount() == null ? BigDecimal.ZERO : labor.amount();
-        WorkOrderOverheadCalculator.Result overhead = overheadCostCalculator.evaluate(laborAmount);
-        BigDecimal overheadAmount = overhead.amount() == null ? BigDecimal.ZERO : overhead.amount();
-        return material.add(laborAmount).add(overheadAmount);
+        WorkOrderOverheadCalculator.Result overheadResult = overheadCostCalculator.evaluate(laborAmount);
+        BigDecimal overhead = overheadResult.amount() == null ? BigDecimal.ZERO : overheadResult.amount();
+        return new Amounts(material, laborAmount, overhead);
     }
 
     /**
@@ -129,7 +138,7 @@ public class FinishedCostRevaluator {
                 return Result.skipped(cost.note());
             }
             // 自动重估同样按「材料 + 人工 + 费用」定价，否则会把已入账的人工与费用冲掉
-            return doRevalue(order, totalOf(cost, laborCostCalculator.evaluate(order)));
+            return doRevalue(order, amountsOf(cost, laborCostCalculator.evaluate(order)));
         } catch (Exception e) {
             // 重估是收尾动作：失败不能反向拖累领料成本回写与 outbox 投递
             log.warn("工单 {} 自动成本重估失败（可稍后手工触发）：{}", workOrderDocNo, e.getMessage(), e);
@@ -137,7 +146,8 @@ public class FinishedCostRevaluator {
         }
     }
 
-    private Result doRevalue(WorkOrder order, BigDecimal amount) {
+    private Result doRevalue(WorkOrder order, Amounts amounts) {
+        BigDecimal amount = amounts.total();
         if (!properties.isEnabled()) {
             return Result.skipped("未启用 ERP 集成，无法重估");
         }
@@ -146,7 +156,11 @@ public class FinishedCostRevaluator {
         request.setIdempotencyKey("CA:" + order.getDocNo() + ":"
                 + amount.stripTrailingZeros().toPlainString());
         request.setWorkOrderNo(order.getDocNo());
-        request.setMaterialCostAmount(amount);
+        // C-3：总额走 targetAmount，分项只用于 ERP 单据留痕（差额永远按总额算）
+        request.setTargetAmount(amount);
+        request.setMaterialCostAmount(amounts.material());
+        request.setLaborCostAmount(amounts.labor());
+        request.setOverheadCostAmount(amounts.overhead());
 
         ErpCostAdjustResponse response;
         try {

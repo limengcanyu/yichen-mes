@@ -180,8 +180,12 @@ class OverheadCostTest extends PostgresIntegrationTest {
         FinishedCostRevaluator.Result result = revaluator.revalue(WORK_ORDER);
 
         assertTrue(result.revalued());
-        assertEquals(0, new BigDecimal("12.8").compareTo(OverheadStub.lastAdjust.getMaterialCostAmount()),
-                "目标金额 = 材料 + 人工 + 费用，漏费用等于把已入账的制造费用冲掉");
+        ErpCostAdjustRequest sent = OverheadStub.lastAdjust;
+        assertEquals(0, new BigDecimal("12.8").compareTo(sent.getTargetAmount()),
+                "目标总额 = 材料 + 人工 + 费用，漏费用等于把已入账的制造费用冲掉");
+        assertEquals(0, new BigDecimal("3.2").compareTo(sent.getMaterialCostAmount()), "分项：材料");
+        assertEquals(0, new BigDecimal("8").compareTo(sent.getLaborCostAmount()), "分项：人工");
+        assertEquals(0, new BigDecimal("1.6").compareTo(sent.getOverheadCostAmount()), "分项：费用");
         assertEquals(0, new BigDecimal("12.8").compareTo(
                 workOrderMapper.selectById(WORK_ORDER).getFinishedCostAmount()));
     }

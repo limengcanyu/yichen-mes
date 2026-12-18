@@ -179,8 +179,10 @@ class LaborCostTest extends PostgresIntegrationTest {
         assertTrue(result.revalued());
         ErpCostAdjustRequest sent = CostAdjustStub.lastRequest;
         assertNotNull(sent);
-        assertEquals(0, new BigDecimal("3.2").add(new BigDecimal("8")).compareTo(sent.getMaterialCostAmount()),
-                "目标金额 = 材料 + 人工，只传材料会把已入账的人工抹掉");
+        assertEquals(0, new BigDecimal("11.2").compareTo(sent.getTargetAmount()),
+                "目标总额 = 材料 + 人工，只传材料会把已入账的人工抹掉");
+        assertEquals(0, new BigDecimal("3.2").compareTo(sent.getMaterialCostAmount()), "分项：材料");
+        assertEquals(0, new BigDecimal("8").compareTo(sent.getLaborCostAmount()), "分项：人工");
         assertEquals(0, new BigDecimal("11.2").compareTo(
                 workOrderMapper.selectById(WORK_ORDER).getFinishedCostAmount()), "落定金额写回工单");
     }

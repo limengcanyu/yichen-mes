@@ -134,22 +134,32 @@ req.price  >
 
 **为什么基数锁死人工**：车间管理费是「人管出来的」——一份工单的人越多、工时越长，占用的车间资源越多；若按材料金额分摊，贵料工单（哪怕只装配 10 分钟）会被摊走一大笔与它无关的费用，而劳动密集型工单反而摊得少。这也与 SAP 用「作业类型 × 工时」分摊的思路一致，只是把作业类型这一层砍掉。
 
-### 4.3 C-3 分项成本重估
+### 4.3 C-3 分项成本重估（已交付，V34）
 
-M22-B 的 `POST /open/v1/inventory/cost-adjust` 目前只有一个 `materialCostAmount`（实为总额）。C-3 把它变成三分项：
+M22-B 的 `POST /open/v1/inventory/cost-adjust` 只有一个 `materialCostAmount`（实为总额）。C-3 把它改成「一个总额 + 三个明细」：
 
-```
-targetAmount            必填，目标总成本（材料 + 人工 + 费用）
-materialCostAmount      可选，明细
-laborCostAmount         可选，明细
-overheadCostAmount      可选，明细
-```
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| `targetAmount` | 是（可缺省） | 目标总成本 = 材料 + 人工 + 制造费用；**不传时退回 `materialCostAmount`**（兼容 M22-B 调用方） |
+| `materialCostAmount` / `laborCostAmount` / `overheadCostAmount` | 否 | 明细，只用于单据留痕与备注，**不参与差额计算** |
 
-- 三项和为 `targetAmount`（容差 0.01，超出抛 10001）；
-- 三项只用于 `inv_cost_adjust` 留痕与备注，**不参与差额计算**（差额依旧 =（新单价 − 旧单价）× 在手量）；
-- 兼容：老调用方只传 `materialCostAmount` 时，`targetAmount` 缺省取它（等价于 M22-B 行为）。
+- 三项和与 `targetAmount` 容差 0.01，超出抛 10001（分项自己算错时，按总额入账会让单据金额与明细自相矛盾）；
+- `materialCostAmount` 的语义分裂要特别处理：M22-B 里它就是总额的同义词。**只有调用方另外给了 `targetAmount` 或人工 / 费用明细**，才把它当材料明细落 `material_cost_amount`；否则落空——不然老调用方的单据上会多出一句「（材料 12.6）」这种把总额说成材料的假明细（真机回归抓到过）。
+- 差额仍按「（新单价 − 本单原入库单价）× min(本单入库量, 在手量)」，分项完全不参与。
 
-**但 C-1 就必须先修一处**：`FinishedCostRevaluator` 现在把材料成本当目标总额上传，人工进来后这条会把人工冲掉（口径第 9 条）。C-1 的最小改法是——重估时目标金额取 `材料 + 人工`（C-2 之后再加费用），请求仍走 `materialCostAmount` 字段，靠 ERP 侧字段名暂时不改完成过渡；C-3 再把字段正名为 `targetAmount` 并补分项明细。这样 C-1 不动 ERP 的接口契约，只动 MES 的取值。
+**ERP 侧改动**
+
+| 层 | 改动 |
+|----|------|
+| 表（V34） | `inv_cost_adjust` 新增 `target_amount` + 三个明细列；历史 `target_amount` 用 `new_amount` 回填（数量就是原入库数量，两者相等），不存在可改名的旧列（旧版只把总额写进 `remark`） |
+| 实体 / 出参 | `InvCostAdjust`、`CostAdjustOutcome`、`CostAdjustResponse` 各加 4 个金额字段 |
+| 服务 | `InvCostAdjustService.adjustByWorkOrder(workOrderNo, target, material, labor, overhead)`，旧 2 参重载委托；备注写「目标成本 X（材料 A + 人工 B + 费用 C）」，分项全空时不加括号 |
+| 开放平台 | `OpenApiCostAdjustService` 做缺省与容差校验，`toResponse` 映射四个新字段 |
+| 前端 | 「成本重估单」详情抽屉加「目标总成本」「成本构成（材料 + 人工 + 费用）」；分项为空显示 `-` |
+
+**MES 侧改动**
+
+`FinishedCostRevaluator` 把「材料 / 人工 / 费用」收进私有 record `Amounts`，`total()` 就是目标总额；自动与手工两条重估路径共用 `amountsOf`，请求带 `targetAmount` + 三个分项。这样 ERP 单据上能直接看出「这个 147.2 是 3.2 + 120 + 24 来的」，不用再翻 MES 工单。
 
 ## 5. 接口契约（C-1）
 
@@ -237,6 +247,25 @@ C-1 改为「min(本单入库数量, 在手量) × （新单价 − 本单入库
 | 前端 | 工单抽屉「其中人工 ¥80.00（120 分钟）」「其中制造费用 ¥16.00」，浏览器 14 断言全 PASS、零 pageerror |
 | 测试 | MES 219 全绿（新增 `OverheadCostTest` 5 例）；ERP 无改动，138 保持 |
 
+**C-3（重估分项化）**
+
+- 老调用方只传 `materialCostAmount` 仍能把成本改对，且单据上不出现假分项；
+- 传 `targetAmount` + 三项（和相等）时，单据四列都落库、备注写明构成，差额与只传总额时一致；
+- 三项和与总额差 0.1 时必须 10001 拒绝，台账不动、不落单；
+- MES 手工重估走完整链路，ERP 单据上的分项与 MES 工单的人工 / 费用一致。
+
+**C-3 验收记录（2026-12-18，真机 + 浏览器）**
+
+| 项 | 结果 |
+|----|------|
+| 迁移 | V34 在真库执行成功；历史三张单 `target_amount` 回填为 `new_amount`（CA-003 = 123.2），分项列全空（老调用方语义） |
+| ERP 接收分项 | 直接调 `POST /open/v1/inventory/cost-adjust`：target 133.2 / 材料 3.2 / 人工 80 / 费用 50 → `CA20261218-004`，`new_price 133.2000`、差额 +34，备注「目标成本 133.2（材料 3.2 + 人工 80 + 费用 50）（原 99.2，差 34）」 |
+| MES → ERP 全链路 | 工序费率改 60（人工 120、费用 24，材料 3.2）→ MES `POST /execution/orders/{id}/revalue-cost` 返回 `CA20261218-005` / 147.2 / 差 48；ERP 单据四列 = 147.2 / 3.2 / 120 / 24，台账 439.0008 → 520.9995（21 件、均价 24.8095），MES `finished_cost_amount` 回写 147.2 |
+| 老调用方 | 单测覆盖：只传 `materialCostAmount` 时 `targetAmount` 退回、人工 / 费用为 null、备注无括号 |
+| 容差 | 单测覆盖：分项和 10 vs 总额 12.6 → 10001，台账仍 20、单据 0 条 |
+| 前端 | 「成本重估单」详情抽屉「目标总成本 133.20」「成本构成 材料 3.20 + 人工 80.00 + 费用 50.00」；历史单显示 `-`；浏览器 **10 断言全 PASS**、零 pageerror |
+| 测试 | ERP **142 全绿**（`CostAdjustTest` 6 → 10）；MES **219 全绿**（订正 3 处断言为 `targetAmount` + 分项） |
+
 ## 8. 不做
 
 - 工作中心与期间费率（`KP26`）；
@@ -251,6 +280,6 @@ C-1 改为「min(本单入库数量, 在手量) × （新单价 − 本单入库
 |------|------|------|
 | C-1 | 工序费率 + 工时归集 + ERP 按分项定价 | M22-A |
 | C-2 | 制造费用附加率（**已交付**，V31） | C-1 |
-| C-3 | 成本重估分项化 | C-1、C-2、M22-B |
+| C-3 | 成本重估分项化（**已交付**，ERP V34） | C-1、C-2、M22-B |
 
 一次只做一个分段，做完一段跑全量测试 + 真机 + 浏览器回归再进下一段。

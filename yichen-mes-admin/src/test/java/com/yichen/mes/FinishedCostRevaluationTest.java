@@ -123,7 +123,7 @@ class FinishedCostRevaluationTest extends PostgresIntegrationTest {
         ErpCostAdjustRequest sent = CostAdjustStub.lastRequest;
         assertNotNull(sent, "必须真的调了 ERP");
         assertEquals(order.getDocNo(), sent.getWorkOrderNo());
-        assertEquals(0, new BigDecimal("100").compareTo(sent.getMaterialCostAmount()), "传总额不传单价");
+        assertEquals(0, new BigDecimal("100").compareTo(sent.getTargetAmount()), "传总额不传单价");
         assertTrue(sent.getIdempotencyKey().startsWith("CA:" + order.getDocNo() + ":"),
                 "幂等键要带工单号，实际：" + sent.getIdempotencyKey());
 
