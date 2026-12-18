@@ -15,6 +15,7 @@
           <template #title><el-icon><OfficeBuilding /></el-icon><span>基础建模</span></template>
           <el-menu-item v-if="hasPermission('base:factory')" index="/base/factory">厂区管理</el-menu-item>
           <el-menu-item v-if="hasPermission('base:routing')" index="/base/routing">工艺路线</el-menu-item>
+          <el-menu-item v-if="hasPermission('base:routing')" index="/base/operations">工序维护</el-menu-item>
           <el-menu-item v-if="hasPermission('base:bom')" index="/base/bom">制造 BOM</el-menu-item>
           <el-menu-item v-if="hasPermission('collector:device')" index="/collector/devices">设备接入</el-menu-item>
         </el-sub-menu>

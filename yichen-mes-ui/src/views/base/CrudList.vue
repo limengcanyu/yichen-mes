@@ -1,6 +1,7 @@
 <template>
   <el-card>
     <div class="toolbar">
+      <slot name="toolbar" />
       <el-button type="primary" @click="openCreate">新建</el-button>
     </div>
 
@@ -8,12 +9,16 @@
       <el-table-column
         v-for="col in columns"
         :key="col.prop"
-        :prop="col.prop"
         :label="col.label"
         :min-width="col.minWidth || 120"
-      />
-      <el-table-column label="操作" width="140" fixed="right">
+      >
         <template #default="{ row }">
+          <span>{{ col.format ? col.format(row) : row[col.prop] }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" :width="actionWidth" fixed="right">
+        <template #default="{ row }">
+          <slot name="row-actions" :row="row" />
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
         </template>
@@ -39,13 +44,16 @@
           >
             <el-option v-for="opt in f.options || []" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select>
-          <el-input-number
-            v-else-if="f.type === 'number'"
-            v-model="form[f.prop]"
-            :precision="f.precision || 0"
-            :min="0"
-            style="width: 100%"
-          />
+          <div v-else-if="f.type === 'number'" class="num-field">
+            <el-input-number
+              v-model="form[f.prop]"
+              :precision="f.precision || 0"
+              :min="0"
+              :value-on-clear="null"
+              style="flex: 1"
+            />
+            <span v-if="f.suffix" class="num-suffix">{{ f.suffix }}</span>
+          </div>
           <el-switch
             v-else-if="f.type === 'switch'"
             v-model="form[f.prop]"
@@ -70,10 +78,16 @@
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
-interface Column { prop: string; label: string; minWidth?: number }
+interface Column {
+  prop: string; label: string; minWidth?: number
+  /** 列展示格式化：返回空串表示不显示（如 null 费率显示"—"） */
+  format?: (row: any) => string
+}
 interface FormField {
   prop: string; label: string; required?: boolean
   type?: string; placeholder?: string; precision?: number
+  /** 数字字段右侧单位文案，如「元/小时」 */
+  suffix?: string
   options?: { label: string; value: any }[]
 }
 
@@ -82,6 +96,10 @@ const props = defineProps<{
   columns: Column[]
   formFields: FormField[]
   emptyForm: Record<string, any>
+  /** 固定附加筛选条件（如按工艺路线看工序），与列表查询参数合并 */
+  extraQuery?: Record<string, any>
+  /** 操作列宽度：行操作插槽多一个按钮就调大，默认 140 */
+  actionWidth?: number
 }>()
 
 const records = ref<any[]>([])
@@ -97,7 +115,7 @@ async function load(page = 1) {
   pageNum.value = page
   loading.value = true
   try {
-    const data = await props.api.list({ pageNum: pageNum.value, pageSize }) as any
+    const data = await props.api.list({ ...props.extraQuery, pageNum: pageNum.value, pageSize }) as any
     records.value = data.records
     total.value = Number(data.total)
   } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 
@@ -147,9 +165,14 @@ async function handleDelete(row: any) {
 }
 
 onMounted(() => load())
+
+/** 父页面改筛选条件（extraQuery 变化）后手动刷新：listRef.value.load() */
+defineExpose({ load, openCreate })
 </script>
 
 <style scoped>
-.toolbar { display: flex; align-items: center; margin-bottom: 12px; }
+.toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.num-field { display: flex; align-items: center; gap: 6px; width: 100%; }
+.num-suffix { color: var(--el-text-color-secondary); font-size: 12px; white-space: nowrap; }
 .pager { margin-top: 12px; justify-content: flex-end; }
 </style>

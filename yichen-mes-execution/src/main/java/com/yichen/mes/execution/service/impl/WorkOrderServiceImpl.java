@@ -35,6 +35,7 @@ import com.yichen.mes.execution.mapper.ExceptionEventMapper;
 import com.yichen.mes.execution.mapper.OperationTaskMapper;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
+import com.yichen.mes.execution.service.WorkOrderLaborCostCalculator;
 import com.yichen.mes.execution.service.WorkOrderMaterialCostCalculator;
 import com.yichen.mes.execution.service.WorkOrderService;
 import com.yichen.mes.execution.statemachine.States;
@@ -84,6 +85,7 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     private final FinishedGoodsQualityPort finishedGoodsQualityPort;
     private final BackflushGapCalculator gapCalculator;
     private final WorkOrderMaterialCostCalculator materialCostCalculator;
+    private final WorkOrderLaborCostCalculator laborCostCalculator;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -566,6 +568,16 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
                     log.info("工单 {} 材料成本归集 {}", order.getDocNo(), cost.netAmount().toPlainString());
                 } else {
                     log.warn("工单 {} 材料成本未归集：{}", order.getDocNo(), cost.note());
+                }
+                // M22-C-1：人工与材料分开归集。人工缺失（没填工时 / 没配费率）只记录不阻断——
+                // 工时是选填字段，不能因为它把成品卡在库外；补报工时后可以重估补回来
+                WorkOrderLaborCostCalculator.Result labor = laborCostCalculator.evaluate(order);
+                payload.put("laborCostAmount", labor.hasCost() ? labor.amount() : null);
+                payload.put("laborMinutes", labor.minutes());
+                if (labor.hasCost()) {
+                    log.info("工单 {} {}", order.getDocNo(), labor.note(order.getDocNo()));
+                } else {
+                    log.warn("工单 {} {}", order.getDocNo(), labor.note(order.getDocNo()));
                 }
             }
 

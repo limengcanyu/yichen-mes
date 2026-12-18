@@ -33,4 +33,13 @@ public class WorkOrderCompletedPayload {
     private BigDecimal materialCostAmount;
     /** 成本未归集（M22-A）：存在领料行成本还没从 ERP 回读，本次入库按 ERP 默认价暂估 */
     private Boolean costPending;
+
+    /**
+     * 本工单人工成本（M22-C-1）：Σ 报工工时 ÷ 60 × 工序费率，总额由 ERP 折成单价。
+     * 为 0 时不上送（null）——传 0 会让 ERP 按「有人工但就是 0 元」处理。
+     */
+    private BigDecimal laborCostAmount;
+
+    /** 本工单有效报工工时（分钟）：仅用于对账与展示，不参与定价 */
+    private Integer laborMinutes;
 }

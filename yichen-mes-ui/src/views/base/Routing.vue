@@ -4,12 +4,20 @@
     :columns="columns"
     :form-fields="formFields"
     :empty-form="emptyForm"
-  />
+    :action-width="200"
+  >
+    <template #row-actions="{ row }">
+      <el-button link type="primary" @click="goOperations(row)">工序</el-button>
+    </template>
+  </CrudList>
 </template>
 
 <script setup lang="ts">
+import { useRouter } from 'vue-router'
 import CrudList from './CrudList.vue'
 import { routingApi } from '@/api/base'
+
+const router = useRouter()
 
 const columns = [
   { prop: 'code', label: '路线编码', minWidth: 140 },
@@ -28,4 +36,9 @@ const formFields = [
 ]
 
 const emptyForm = { code: '', name: '', routeVersion: '1.0', productMaterialId: null, remark: '' }
+
+/** 带路线 id 跳工序页：工序列表按该路线过滤（人工费率就维护在那儿） */
+function goOperations(row: any) {
+  router.push({ path: '/base/operations', query: { routingId: String(row.id) } })
+}
 </script>

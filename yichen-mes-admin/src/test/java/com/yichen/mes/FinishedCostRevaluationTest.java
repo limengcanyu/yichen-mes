@@ -138,12 +138,15 @@ class FinishedCostRevaluationTest extends PostgresIntegrationTest {
         WorkOrder order = completedOrder();
         Long lineId = issueManual(order.getId(), DEMAND);
         setCost(lineId, "100", "0");
-        jdbc.update("UPDATE wo_order SET finished_cost_amount = 88 WHERE id = ?", order.getId());
+        // 已归集金额与当前目标（材料 100 + 人工 0）一致：重估不会改变任何数字，直接拒绝。
+        // M22-C-1 起「已归集」不再是终态——补报工会让目标金额变大，那种情况要允许再调一次账
+        // （见 LaborCostTest.revalueAllowsChangedAmount）
+        jdbc.update("UPDATE wo_order SET finished_cost_amount = 100 WHERE id = ?", order.getId());
 
         BusinessException e = assertThrows(BusinessException.class, () -> revaluator.revalue(order.getId()));
 
         assertEquals(30001, e.getCode(), "状态类错误");
-        assertTrue(e.getMessage().contains("已按材料成本归集"), "提示要说清为什么拒绝：" + e.getMessage());
+        assertTrue(e.getMessage().contains("已与当前归集一致"), "提示要说清为什么拒绝：" + e.getMessage());
         assertEquals(0, CostAdjustStub.calls.get(), "条件不满足时不得发起 HTTP");
     }
 

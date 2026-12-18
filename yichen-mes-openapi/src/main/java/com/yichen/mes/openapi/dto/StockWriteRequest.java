@@ -43,6 +43,12 @@ public class StockWriteRequest {
     /** 生产订单材料成本净额（M22-A，入库可选，总额）：ERP 自己除数量算单价；与 price 同时传以 price 为准 */
     private BigDecimal materialCostAmount;
 
+    /** 工单人工成本总额（M22-C-1，入库可选）：与 materialCostAmount 合计定价，字段名必须与 ERP 一一对应 */
+    private BigDecimal laborCostAmount;
+
+    /** 工单制造费用总额（M22-C-2，入库可选）：MES 侧按人工附加率算出，ERP 只入账不再分摊 */
+    private BigDecimal overheadCostAmount;
+
     /** 外部业务单号（工单号），写入 ERP 库存流水 biz_no */
     private String externalNo;
 

@@ -68,4 +68,10 @@ public class WorkOrder extends BaseEntity {
 
     /** 对应 ERP 完工入库单号（MI…），重估时回查用 */
     private String finishedInboundNo;
+
+    /** 工单人工成本（M22-C-1）：Σ 报工工时 ÷ 60 × 工序费率，完工入库时回写 */
+    private BigDecimal laborCostAmount;
+
+    /** 工单有效报工工时（分钟），与 laborCostAmount 同口径 */
+    private Integer laborMinutes;
 }

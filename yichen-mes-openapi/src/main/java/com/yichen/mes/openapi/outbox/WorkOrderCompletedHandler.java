@@ -63,18 +63,21 @@ public class WorkOrderCompletedHandler {
         request.setQuantity(quantity);
         // M22-A：有归集好的材料成本就让 ERP 按实际耗用定价；未归集时退回默认价暂估并留痕，
         // 绝不传 0（0 会把成品成本打成 0，比暂估更糟）
-        if (Boolean.TRUE.equals(payload.getCostPending())) {
-            log.warn("工单 {} 材料成本未归集，本次按默认价 {} 暂估入库",
-                    payload.getDocNo(), properties.getDefaultInboundPrice());
-        } else if (payload.getMaterialCostAmount() != null
-                && payload.getMaterialCostAmount().compareTo(BigDecimal.ZERO) > 0) {
-            request.setMaterialCostAmount(payload.getMaterialCostAmount());
-        } else {
-            log.warn("工单 {} 完工载荷没有材料成本金额，按默认价 {} 暂估入库",
-                    payload.getDocNo(), properties.getDefaultInboundPrice());
-        }
-        if (request.getMaterialCostAmount() == null) {
+        boolean materialSettled = !Boolean.TRUE.equals(payload.getCostPending())
+                && payload.getMaterialCostAmount() != null
+                && payload.getMaterialCostAmount().compareTo(BigDecimal.ZERO) > 0;
+        if (!materialSettled) {
+            // M22-C-1：材料没算出来时**人工也不单独入账**。分项缺失在 ERP 是按 0 相加定价的，
+            // 「材料 0 + 人工 60」会把成品成本系统性打低，与 M22-A「没算出来不能当 0 传」同一条原则。
+            // 整单按默认价暂估，材料回填后自动重估会把人工一起补进来（目标金额 = 材料 + 人工）
+            log.warn("工单 {} 材料成本未归集，本次按默认价 {} 暂估入库（人工 {} 待重估时一并补入）",
+                    payload.getDocNo(), properties.getDefaultInboundPrice(),
+                    payload.getLaborCostAmount() == null ? "—" : payload.getLaborCostAmount().stripTrailingZeros().toPlainString());
             request.setPrice(properties.getDefaultInboundPrice());
+        } else {
+            request.setMaterialCostAmount(payload.getMaterialCostAmount());
+            request.setLaborCostAmount(payload.getLaborCostAmount());
+            // 制造费用（M22-C-2）到 C-2 才计算并写进载荷，这里暂不透传
         }
         request.setExternalNo(payload.getDocNo());
         request.setQualityStatus(payload.getQualityStatus());
@@ -88,7 +91,8 @@ public class WorkOrderCompletedHandler {
 
         StockWriteResponse response = client.inbound(request);
         // M22-B：把「入库单号 / 已落定金额」记回工单，供之后判断要不要重估
-        recordFinishedCost(payload.getDocNo(), response, request.getMaterialCostAmount());
+        recordFinishedCost(payload.getDocNo(), response, request.getMaterialCostAmount(),
+                request.getLaborCostAmount(), payload.getLaborMinutes());
         log.info("工单 {} 完工入库成功：bizNo={}, qty={}, balance={}, idempotent={}",
                 payload.getDocNo(), response.getBizNo(), quantity,
                 response.getBalanceQty(), response.isIdempotent());
@@ -103,13 +107,31 @@ public class WorkOrderCompletedHandler {
      * 回写失败只 WARN —— 库存已经入账，不能因为本地字段没写就重投一次入库。
      */
     private void recordFinishedCost(String workOrderDocNo, StockWriteResponse response, BigDecimal materialCost) {
+        recordFinishedCost(workOrderDocNo, response, materialCost, null, null);
+    }
+
+    /**
+     * 记完工入库单号；本次若已按工单成本定价，同时把金额写进 finished_cost_amount。
+     * 人工单独落 labor_cost_amount / labor_minutes（M22-C-1），与成品金额分开存：
+     * 重估时需要「材料 + 人工」重新合计，只有总额是算不回来的。
+     */
+    private void recordFinishedCost(String workOrderDocNo, StockWriteResponse response, BigDecimal materialCost,
+                                    BigDecimal laborCost, Integer laborMinutes) {
         try {
             var update = Wrappers.<WorkOrder>lambdaUpdate()
                     .set(WorkOrder::getFinishedInboundNo, response.getBizNo())
                     .eq(WorkOrder::getDocNo, workOrderDocNo);
-            if (materialCost != null && materialCost.compareTo(BigDecimal.ZERO) > 0
-                    && response.getCostAmount() != null) {
-                update.set(WorkOrder::getFinishedCostAmount, response.getCostAmount());
+            if ((materialCost != null && materialCost.compareTo(BigDecimal.ZERO) > 0)
+                    || (laborCost != null && laborCost.compareTo(BigDecimal.ZERO) > 0)) {
+                if (response.getCostAmount() != null) {
+                    update.set(WorkOrder::getFinishedCostAmount, response.getCostAmount());
+                }
+            }
+            if (laborCost != null && laborCost.compareTo(BigDecimal.ZERO) > 0) {
+                update.set(WorkOrder::getLaborCostAmount, laborCost);
+                if (laborMinutes != null) {
+                    update.set(WorkOrder::getLaborMinutes, laborMinutes);
+                }
             }
             workOrderMapper.update(null, update);
         } catch (Exception e) {

@@ -23,6 +23,11 @@ public class Operation extends BaseEntity {
     private String stationType;
     /** 标准工时（分钟） */
     private BigDecimal stdMinutes;
+    /**
+     * 人工费率（元/小时，M22-C-1）。空 = 取全局 yichen.mes.cost.default-labor-rate；
+     * 两处都为 0 时该工序的人工不计入成品成本（不建工作中心，费率直接挂工序）。
+     */
+    private BigDecimal laborRate;
     private Boolean isKeyOperation;
     private Boolean inspectionRequired;
     private Long inspectionPlanId;

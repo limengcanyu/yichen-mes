@@ -49,6 +49,7 @@ public class OperationController {
         if (entity.getStatus() == null) {
             entity.setStatus("DRAFT");
         }
+        checkLaborRate(entity.getLaborRate());
         service.save(entity);
         return Result.ok(entity);
     }
@@ -57,8 +58,20 @@ public class OperationController {
     public Result<Void> update(@PathVariable Long id, @RequestBody Operation entity) {
         entity.setId(id);
         entity.setCode(null); // 编码创建后不允许修改
+        checkLaborRate(entity.getLaborRate());
         service.updateById(entity);
+        // 费率的「空」是有语义的（= 取全局默认 default-labor-rate），而 updateById 会跳过 null 字段，
+        // 导致「把费率清空」不生效、界面显示清掉了但成本仍按旧费率算。PUT 是整单覆盖，这里显式落 null。
+        service.lambdaUpdate().eq(Operation::getId, id)
+                .set(Operation::getLaborRate, entity.getLaborRate())
+                .update();
         return Result.ok();
+    }
+
+    private void checkLaborRate(java.math.BigDecimal laborRate) {
+        if (laborRate != null && laborRate.signum() < 0) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "人工费率不能为负数");
+        }
     }
 
     @DeleteMapping("/{id}")

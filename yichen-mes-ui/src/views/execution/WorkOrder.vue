@@ -171,11 +171,16 @@
               入库成本 <b>¥{{ money(currentOrder.finishedCostAmount) }}</b>
               <span v-if="currentOrder.finishedInboundNo" class="tip-sub">（{{ currentOrder.finishedInboundNo }}）</span>
             </span>
+            <!-- M22-C-1：人工成本已含在入库成本里，单列出来便于核对（工时不填则为空） -->
+            <span v-if="currentOrder.laborCostAmount != null" class="tip-sub">
+              其中人工 <b>¥{{ money(currentOrder.laborCostAmount) }}</b>
+              <template v-if="currentOrder.laborMinutes != null">（{{ currentOrder.laborMinutes }} 分钟）</template>
+            </span>
           </template>
           <template v-else-if="currentStatus === 'COMPLETED'">
             <el-tag type="warning" size="small">成品按默认价暂估入库</el-tag>
-            <span class="tip-sub">领料成本补齐后可重估，把成品金额纠正到这张工单的实际材料成本</span>
-            <el-button link type="primary" :loading="revaluing" @click="doRevalue">按材料成本重估</el-button>
+            <span class="tip-sub">领料成本与工时补齐后可重估，把成品金额纠正到这张工单的实际材料 + 人工成本</span>
+            <el-button link type="primary" :loading="revaluing" @click="doRevalue">按工单成本重估</el-button>
           </template>
         </div>
         <div v-if="(variance?.returnedByReason || []).length" class="reason-summary">
