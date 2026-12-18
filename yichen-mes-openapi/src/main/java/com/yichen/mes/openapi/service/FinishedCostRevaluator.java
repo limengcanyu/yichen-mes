@@ -7,6 +7,7 @@ import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.WorkOrderLaborCostCalculator;
 import com.yichen.mes.execution.service.WorkOrderMaterialCostCalculator;
+import com.yichen.mes.execution.service.WorkOrderOverheadCalculator;
 import com.yichen.mes.openapi.client.ErpCallException;
 import com.yichen.mes.openapi.client.ErpOpenApiClient;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
@@ -41,6 +42,7 @@ public class FinishedCostRevaluator {
     private final WorkOrderMapper workOrderMapper;
     private final WorkOrderMaterialCostCalculator costCalculator;
     private final WorkOrderLaborCostCalculator laborCostCalculator;
+    private final WorkOrderOverheadCalculator overheadCostCalculator;
     private final ErpOpenApiClient client;
     private final ErpIntegrationProperties properties;
 
@@ -78,20 +80,27 @@ public class FinishedCostRevaluator {
     }
 
     /**
-     * 目标成本 = 材料 + 人工（M22-C-2 之后再加制造费用）。
+     * 目标成本 = 材料 + 人工 + 制造费用（M22-C 三项）。
      *
      * <p>材料不完整就没有目标：半截材料金额算出来的总额会把已入账成本改小。
-     * 人工缺失（0）不算不完整，正好对应「只有料没有工时」的真实工单。
+     * 人工与费用缺失（0）不算不完整，正好对应「只有料没有工时」或「没配附加率」的真实工单。
      */
     private BigDecimal targetAmount(WorkOrder order) {
         WorkOrderMaterialCostCalculator.Result cost = costCalculator.evaluate(order);
         if (!cost.complete()) {
             throw new BusinessException(ErrorCode.WORK_ORDER_STATUS_ERROR, cost.note());
         }
-        WorkOrderLaborCostCalculator.Result labor = laborCostCalculator.evaluate(order);
+        return totalOf(cost, laborCostCalculator.evaluate(order));
+    }
+
+    /** 材料 + 人工 + 费用；重估必须传总额，只传材料会把已经入账的人工与费用冲掉 */
+    private BigDecimal totalOf(WorkOrderMaterialCostCalculator.Result cost,
+                               WorkOrderLaborCostCalculator.Result labor) {
         BigDecimal material = cost.netAmount() == null ? BigDecimal.ZERO : cost.netAmount();
         BigDecimal laborAmount = labor.amount() == null ? BigDecimal.ZERO : labor.amount();
-        return material.add(laborAmount);
+        WorkOrderOverheadCalculator.Result overhead = overheadCostCalculator.evaluate(laborAmount);
+        BigDecimal overheadAmount = overhead.amount() == null ? BigDecimal.ZERO : overhead.amount();
+        return material.add(laborAmount).add(overheadAmount);
     }
 
     /**
@@ -119,11 +128,8 @@ public class FinishedCostRevaluator {
             if (!cost.complete()) {
                 return Result.skipped(cost.note());
             }
-            // 自动重估同样按「材料 + 人工」定价，否则会把已入账的人工冲掉
-            WorkOrderLaborCostCalculator.Result labor = laborCostCalculator.evaluate(order);
-            BigDecimal material = cost.netAmount() == null ? BigDecimal.ZERO : cost.netAmount();
-            BigDecimal laborAmount = labor.amount() == null ? BigDecimal.ZERO : labor.amount();
-            return doRevalue(order, material.add(laborAmount));
+            // 自动重估同样按「材料 + 人工 + 费用」定价，否则会把已入账的人工与费用冲掉
+            return doRevalue(order, totalOf(cost, laborCostCalculator.evaluate(order)));
         } catch (Exception e) {
             // 重估是收尾动作：失败不能反向拖累领料成本回写与 outbox 投递
             log.warn("工单 {} 自动成本重估失败（可稍后手工触发）：{}", workOrderDocNo, e.getMessage(), e);

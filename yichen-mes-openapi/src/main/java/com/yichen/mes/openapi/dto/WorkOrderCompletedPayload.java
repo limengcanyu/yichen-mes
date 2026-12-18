@@ -42,4 +42,10 @@ public class WorkOrderCompletedPayload {
 
     /** 本工单有效报工工时（分钟）：仅用于对账与展示，不参与定价 */
     private Integer laborMinutes;
+
+    /**
+     * 本工单制造费用（M22-C-2）：人工成本 × 附加率。
+     * 附加率为 0 或没有人工基数时为 0，此时不上送（null）。
+     */
+    private BigDecimal overheadCostAmount;
 }

@@ -74,4 +74,7 @@ public class WorkOrder extends BaseEntity {
 
     /** 工单有效报工工时（分钟），与 laborCostAmount 同口径 */
     private Integer laborMinutes;
+
+    /** 工单制造费用（M22-C-2）：人工成本 × 附加率，完工入库时回写；0 表示未分摊 */
+    private BigDecimal overheadCostAmount;
 }

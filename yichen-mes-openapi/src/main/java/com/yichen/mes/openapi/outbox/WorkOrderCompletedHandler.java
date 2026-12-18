@@ -70,14 +70,15 @@ public class WorkOrderCompletedHandler {
             // M22-C-1：材料没算出来时**人工也不单独入账**。分项缺失在 ERP 是按 0 相加定价的，
             // 「材料 0 + 人工 60」会把成品成本系统性打低，与 M22-A「没算出来不能当 0 传」同一条原则。
             // 整单按默认价暂估，材料回填后自动重估会把人工一起补进来（目标金额 = 材料 + 人工）
-            log.warn("工单 {} 材料成本未归集，本次按默认价 {} 暂估入库（人工 {} 待重估时一并补入）",
+            log.warn("工单 {} 材料成本未归集，本次按默认价 {} 暂估入库（人工 {} / 费用 {} 待重估时一并补入）",
                     payload.getDocNo(), properties.getDefaultInboundPrice(),
-                    payload.getLaborCostAmount() == null ? "—" : payload.getLaborCostAmount().stripTrailingZeros().toPlainString());
+                    amountOrDash(payload.getLaborCostAmount()), amountOrDash(payload.getOverheadCostAmount()));
             request.setPrice(properties.getDefaultInboundPrice());
         } else {
             request.setMaterialCostAmount(payload.getMaterialCostAmount());
             request.setLaborCostAmount(payload.getLaborCostAmount());
-            // 制造费用（M22-C-2）到 C-2 才计算并写进载荷，这里暂不透传
+            // M22-C-2：制造费用（人工 × 附加率），未分摊时为 null，ERP 侧按缺失分项不参与合价
+            request.setOverheadCostAmount(payload.getOverheadCostAmount());
         }
         request.setExternalNo(payload.getDocNo());
         request.setQualityStatus(payload.getQualityStatus());
@@ -92,7 +93,8 @@ public class WorkOrderCompletedHandler {
         StockWriteResponse response = client.inbound(request);
         // M22-B：把「入库单号 / 已落定金额」记回工单，供之后判断要不要重估
         recordFinishedCost(payload.getDocNo(), response, request.getMaterialCostAmount(),
-                request.getLaborCostAmount(), payload.getLaborMinutes());
+                request.getLaborCostAmount(), payload.getLaborMinutes(),
+                request.getOverheadCostAmount());
         log.info("工单 {} 完工入库成功：bizNo={}, qty={}, balance={}, idempotent={}",
                 payload.getDocNo(), response.getBizNo(), quantity,
                 response.getBalanceQty(), response.isIdempotent());
@@ -107,7 +109,7 @@ public class WorkOrderCompletedHandler {
      * 回写失败只 WARN —— 库存已经入账，不能因为本地字段没写就重投一次入库。
      */
     private void recordFinishedCost(String workOrderDocNo, StockWriteResponse response, BigDecimal materialCost) {
-        recordFinishedCost(workOrderDocNo, response, materialCost, null, null);
+        recordFinishedCost(workOrderDocNo, response, materialCost, null, null, null);
     }
 
     /**
@@ -116,27 +118,38 @@ public class WorkOrderCompletedHandler {
      * 重估时需要「材料 + 人工」重新合计，只有总额是算不回来的。
      */
     private void recordFinishedCost(String workOrderDocNo, StockWriteResponse response, BigDecimal materialCost,
-                                    BigDecimal laborCost, Integer laborMinutes) {
+                                    BigDecimal laborCost, Integer laborMinutes, BigDecimal overheadCost) {
         try {
             var update = Wrappers.<WorkOrder>lambdaUpdate()
                     .set(WorkOrder::getFinishedInboundNo, response.getBizNo())
                     .eq(WorkOrder::getDocNo, workOrderDocNo);
-            if ((materialCost != null && materialCost.compareTo(BigDecimal.ZERO) > 0)
-                    || (laborCost != null && laborCost.compareTo(BigDecimal.ZERO) > 0)) {
+            if (positive(materialCost) || positive(laborCost) || positive(overheadCost)) {
                 if (response.getCostAmount() != null) {
                     update.set(WorkOrder::getFinishedCostAmount, response.getCostAmount());
                 }
             }
-            if (laborCost != null && laborCost.compareTo(BigDecimal.ZERO) > 0) {
+            if (positive(laborCost)) {
                 update.set(WorkOrder::getLaborCostAmount, laborCost);
                 if (laborMinutes != null) {
                     update.set(WorkOrder::getLaborMinutes, laborMinutes);
                 }
             }
+            // 分项各存各的：重估时要「材料 + 人工 + 费用」重新合计，只有总额是算不回来的
+            if (positive(overheadCost)) {
+                update.set(WorkOrder::getOverheadCostAmount, overheadCost);
+            }
             workOrderMapper.update(null, update);
         } catch (Exception e) {
             log.warn("工单 {} 完工入库成功，但回写 finished_inbound_no 失败：{}", workOrderDocNo, e.getMessage(), e);
         }
+    }
+
+    private static boolean positive(BigDecimal value) {
+        return value != null && value.compareTo(BigDecimal.ZERO) > 0;
+    }
+
+    private static String amountOrDash(BigDecimal value) {
+        return value == null ? "—" : value.stripTrailingZeros().toPlainString();
     }
 
     private WorkOrderCompletedPayload parse(String raw) {

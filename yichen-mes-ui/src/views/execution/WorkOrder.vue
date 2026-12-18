@@ -176,10 +176,14 @@
               其中人工 <b>¥{{ money(currentOrder.laborCostAmount) }}</b>
               <template v-if="currentOrder.laborMinutes != null">（{{ currentOrder.laborMinutes }} 分钟）</template>
             </span>
+            <!-- M22-C-2：制造费用 = 人工 × 附加率；未配置附加率时不显示（不是「0 元费用」，是「没摊」） -->
+            <span v-if="currentOrder.overheadCostAmount != null" class="tip-sub">
+              其中制造费用 <b>¥{{ money(currentOrder.overheadCostAmount) }}</b>
+            </span>
           </template>
           <template v-else-if="currentStatus === 'COMPLETED'">
             <el-tag type="warning" size="small">成品按默认价暂估入库</el-tag>
-            <span class="tip-sub">领料成本与工时补齐后可重估，把成品金额纠正到这张工单的实际材料 + 人工成本</span>
+            <span class="tip-sub">领料成本与工时补齐后可重估，把成品金额纠正到这张工单的实际材料 + 人工 + 制造费用成本</span>
             <el-button link type="primary" :loading="revaluing" @click="doRevalue">按工单成本重估</el-button>
           </template>
         </div>

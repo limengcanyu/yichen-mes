@@ -37,6 +37,7 @@ import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.WorkOrderLaborCostCalculator;
 import com.yichen.mes.execution.service.WorkOrderMaterialCostCalculator;
+import com.yichen.mes.execution.service.WorkOrderOverheadCalculator;
 import com.yichen.mes.execution.service.WorkOrderService;
 import com.yichen.mes.execution.statemachine.States;
 import lombok.RequiredArgsConstructor;
@@ -86,6 +87,7 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     private final BackflushGapCalculator gapCalculator;
     private final WorkOrderMaterialCostCalculator materialCostCalculator;
     private final WorkOrderLaborCostCalculator laborCostCalculator;
+    private final WorkOrderOverheadCalculator overheadCostCalculator;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -578,6 +580,15 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
                     log.info("工单 {} {}", order.getDocNo(), labor.note(order.getDocNo()));
                 } else {
                     log.warn("工单 {} {}", order.getDocNo(), labor.note(order.getDocNo()));
+                }
+                // M22-C-2：制造费用按人工基数分摊。附加率默认 0（不分摊），
+                // 这样没配费率的环境行为与 C-1 完全一致；费用为 0 时不传字段（传 0 与不传在 ERP 侧等价，但不传更诚实）
+                WorkOrderOverheadCalculator.Result overhead =
+                        overheadCostCalculator.evaluate(labor.amount());
+                payload.put("overheadCostAmount", overhead.hasCost() ? overhead.amount() : null);
+                if (overhead.hasCost()) {
+                    log.info("工单 {} {}", order.getDocNo(),
+                            overhead.note(labor.amount(), order.getDocNo()));
                 }
             }
 
