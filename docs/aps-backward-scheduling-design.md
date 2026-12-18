@@ -208,7 +208,8 @@ ALTER TABLE wo_schedule_plan_item ADD COLUMN feasibility  VARCHAR(16);
 |------|------|------|
 | APS-1 | 日历 + 工位串行 + EDD 正排 + 方案预览/应用 + 下达带出 | 已完成 |
 | APS-2 | 本文：倒排（最晚开工）+ 无限产能基线 + 交期三态 | 本期 |
-| APS-3 | 插单增量重排、车间资源池、工位并行产能、产能负荷图 | 待定 |
+| APS-3A | 产能负荷图（工位 × 日期的已排/可用） | 已完成（`docs/aps-capacity-load-design.md`） |
+| APS-3B/C/D | 工位并行产能、车间资源池、插单增量重排 | 待定 |
 
 一次只做一个分段。
 

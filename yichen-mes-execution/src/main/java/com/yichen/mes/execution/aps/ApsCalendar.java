@@ -5,6 +5,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 排程用的工作日历（纯值对象 + 纯函数，无 Spring 依赖，可直接单测）。
@@ -142,6 +144,46 @@ public final class ApsCalendar {
             cur = previousWorkingMoment(start.minusMinutes(1));
         }
         throw new IllegalStateException("工序时长超出可排范围：" + minutes + " 分钟");
+    }
+
+    /**
+     * 把区间切成「按天、只算班次内」的工作分钟。负荷图的一格就是这里的一段。
+     *
+     * <p>只取工作日 {@code [dayStart, dayEnd)} 与区间的交集：跨天工序夜里那段空档不算负荷
+     * （它不是越班，只是没在干活），跨周末的周末也不出量。合计 = 该工序按日历算的工作分钟，
+     * 也就是排程 {@link #advance} 吃掉的分钟，**不等于墙钟 {@code Duration}**。
+     *
+     * <p>正因为按班次裁，负荷永远不会超过当天可用分钟——「排满」= 正好 100%，
+     * 不存在「125%」这种既想表达超载、又和被裁过的数字自相矛盾的格子。
+     */
+    public List<DaySlice> splitByDay(LocalDateTime start, LocalDateTime end) {
+        List<DaySlice> slices = new ArrayList<>();
+        if (start == null || end == null || !end.isAfter(start)) {
+            return slices;
+        }
+        LocalDate last = end.toLocalDate();
+        for (LocalDate d = start.toLocalDate(); !d.isAfter(last) && slices.size() < 3660; d = d.plusDays(1)) {
+            if (!isWorkingDay(d)) {
+                continue;
+            }
+            long minutes = overlapMinutes(start, end, dayStartOf(d), dayEndOf(d));
+            // 正好在上班那一刻结束 / 在下班那一刻才开始，都不给这一行（0 分钟的行只是噪音）
+            if (minutes > 0) {
+                slices.add(new DaySlice(d, minutes));
+            }
+        }
+        return slices;
+    }
+
+    private static long overlapMinutes(LocalDateTime aStart, LocalDateTime aEnd,
+                                       LocalDateTime bStart, LocalDateTime bEnd) {
+        LocalDateTime from = aStart.isAfter(bStart) ? aStart : bStart;
+        LocalDateTime to = aEnd.isBefore(bEnd) ? aEnd : bEnd;
+        return to.isAfter(from) ? Duration.between(from, to).toMinutes() : 0;
+    }
+
+    /** 一天在班次内的工作分钟 */
+    public record DaySlice(LocalDate date, long minutes) {
     }
 
     public LocalTime dayStart() {
