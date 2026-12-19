@@ -1,0 +1,50 @@
+package com.yichen.mes.execution.dto;
+
+import lombok.Data;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * MRP 毛需求结果（M24-A）：销售订单 → 逐层 BOM 展开 → 自制件 / 采购件两张清单。
+ *
+ * <p><b>只出毛需求</b>：不减库存、不减在途、不减在制（M24-B 才做净需求）。
+ * 页面必须显式说明，否则计划员会照着毛需求把仓里已有的货再买一遍。
+ */
+@Data
+public class MrpResult {
+
+    private LocalDate from;
+
+    private LocalDate to;
+
+    /** ERP 不可用（未启用 / 超时 / 签名失败）：清单为空但「没有需求」是两件事 */
+    private boolean erpMissing;
+
+    private String message;
+
+    /** 参与汇总的销售订单张数（去重） */
+    private Integer orderCount = 0;
+
+    /** 需求行数（销售订单明细行） */
+    private Integer demandLineCount = 0;
+
+    /** 物料数 = makeLines + buyLines */
+    private Integer materialCount = 0;
+
+    private Integer makeCount = 0;
+
+    private Integer buyCount = 0;
+
+    /** 自制件毛需求（需要开工的成品/半成品） */
+    private List<MrpLine> makeLines = new ArrayList<>();
+
+    /** 采购件毛需求（需要买的料） */
+    private List<MrpLine> buyLines = new ArrayList<>();
+
+    private List<MrpSkip> skipped = new ArrayList<>();
+
+    /** 口径提示（无 BOM 按采购处理等） */
+    private List<String> notes = new ArrayList<>();
+}

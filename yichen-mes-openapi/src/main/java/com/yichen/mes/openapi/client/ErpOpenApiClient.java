@@ -12,6 +12,7 @@ import com.yichen.mes.openapi.dto.ErpPage;
 import com.yichen.mes.openapi.dto.ErpRequisitionProgress;
 import com.yichen.mes.openapi.dto.ErpRequisitionRequest;
 import com.yichen.mes.openapi.dto.ErpRequisitionResponse;
+import com.yichen.mes.openapi.dto.ErpSalesItemDto;
 import com.yichen.mes.openapi.dto.ErpStockDto;
 import com.yichen.mes.openapi.dto.QualityReleaseRequest;
 import com.yichen.mes.openapi.dto.QualityReleaseResponse;
@@ -31,8 +32,10 @@ import org.springframework.web.client.RestClientResponseException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,6 +77,14 @@ public class ErpOpenApiClient {
     static final String QUALITY_RELEASE_PATH = "/api/v1/open/v1/inventory/quality-release";
 
     static final String COSTS_PATH = "/api/v1/open/v1/inventory/costs";
+
+    /** 待交销售订单行（ERP 读接口，scope sales:read，M24-A） */
+    /** 待交销售行分页上限与页大小：防止 ERP 侧异常时无限翻页 */
+    private static final int MAX_SALES_PAGES = 10;
+
+    private static final int SALES_PAGE_SIZE = 200;
+
+    static final String SALES_OPEN_ITEMS_PATH = "/api/v1/open/v1/sales/open-items";
 
     /** 产成品成本重估（ERP M22-B 写接口，scope inventory:write） */
     static final String COST_ADJUST_PATH = "/api/v1/open/v1/inventory/cost-adjust";
@@ -262,6 +273,45 @@ public class ErpOpenApiClient {
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 物料响应解析失败：" + e.getMessage(), false);
         }
+    }
+
+    /**
+     * 拉取待交销售订单行（M24-A）：按交期区间分页拉全量，上限 {@value #MAX_SALES_PAGES} 页。
+     * ERP 的 total 序列化成字符串，这里只按 records 是否为空判断继续翻页。
+     */
+    public List<ErpSalesItemDto> fetchOpenSalesItems(LocalDate from, LocalDate to) {
+        List<ErpSalesItemDto> all = new ArrayList<>();
+        for (int page = 1; page <= MAX_SALES_PAGES; page++) {
+            Map<String, String> query = new LinkedHashMap<>();
+            query.put("pageNum", String.valueOf(page));
+            query.put("pageSize", String.valueOf(SALES_PAGE_SIZE));
+            if (from != null) {
+                query.put("from", from.toString());
+            }
+            if (to != null) {
+                query.put("to", to.toString());
+            }
+            JsonNode data = get(SALES_OPEN_ITEMS_PATH, query);
+            if (data == null || data.isNull()) {
+                break;
+            }
+            ErpPage<ErpSalesItemDto> pageData;
+            try {
+                pageData = objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                        .constructParametricType(ErpPage.class, ErpSalesItemDto.class));
+            } catch (Exception e) {
+                throw new ErpCallException(-1, "ERP 待交销售行响应解析失败：" + e.getMessage(), false);
+            }
+            List<ErpSalesItemDto> records = pageData.getRecords();
+            if (records == null || records.isEmpty()) {
+                break;
+            }
+            all.addAll(records);
+            if (records.size() < SALES_PAGE_SIZE) {
+                break;
+            }
+        }
+        return all;
     }
 
     private JsonNode get(String path, Map<String, String> query) {

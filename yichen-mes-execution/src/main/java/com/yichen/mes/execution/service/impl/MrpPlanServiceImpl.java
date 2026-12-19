@@ -1,0 +1,257 @@
+package com.yichen.mes.execution.service.impl;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.yichen.mes.base.dto.BomExplodeLine;
+import com.yichen.mes.base.dto.BomExplodeResult;
+import com.yichen.mes.base.entity.Bom;
+import com.yichen.mes.base.mapper.BomMapper;
+import com.yichen.mes.base.service.BomService;
+import com.yichen.mes.common.BusinessException;
+import com.yichen.mes.common.ErrorCode;
+import com.yichen.mes.execution.dto.MrpLine;
+import com.yichen.mes.execution.dto.MrpResult;
+import com.yichen.mes.execution.dto.MrpSkip;
+import com.yichen.mes.execution.service.MrpPlanService;
+import com.yichen.mes.execution.stock.SalesDemandLine;
+import com.yichen.mes.execution.stock.SalesDemandPort;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * MRP 毛需求（M24-A）：销售订单待交行 → 按物料合并 → 逐层 BOM 展开 → 自制件 / 采购件两张清单。
+ *
+ * <p>口径唯一：展开一律走 {@link BomService#explode}，本类不重写用量公式；
+ * 毛需求不减任何供给（库存/在途/在制），净需求在 M24-B 补齐。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class MrpPlanServiceImpl implements MrpPlanService {
+
+    private static final int DEFAULT_WINDOW_DAYS = 30;
+
+    private static final int MAX_WINDOW_DAYS = 180;
+
+    private static final int MAX_PATHS = 3;
+
+    private final SalesDemandPort salesDemandPort;
+    private final BomService bomService;
+    private final BomMapper bomMapper;
+
+    @Override
+    public MrpResult salesDemand(LocalDate from, LocalDate to) {
+        LocalDate start = from != null ? from : LocalDate.now();
+        LocalDate end = to != null ? to : start.plusDays(DEFAULT_WINDOW_DAYS);
+        if (end.isBefore(start)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "结束日期不能早于开始日期");
+        }
+        if (start.plusDays(MAX_WINDOW_DAYS).isBefore(end)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR,
+                    "查询区间最长 " + MAX_WINDOW_DAYS + " 天，请缩小区间");
+        }
+
+        MrpResult result = new MrpResult();
+        result.setFrom(start);
+        result.setTo(end);
+
+        List<SalesDemandLine> demands = salesDemandPort.openSalesItems(start, end);
+        if (demands == null) {
+            result.setErpMissing(true);
+            result.setMessage("ERP 未配置或暂时不可用，销售需求未知");
+            return result;
+        }
+        result.setDemandLineCount(demands.size());
+
+        // 1) 顶层按物料合并：数量相加、交期取最早、订单号全部保留
+        Map<Long, TopDemand> tops = new LinkedHashMap<>();
+        Set<String> orderNos = new LinkedHashSet<>();
+        for (SalesDemandLine line : demands) {
+            if (line.getMaterialId() == null || line.getOpenQty() == null
+                    || line.getOpenQty().signum() <= 0) {
+                continue;
+            }
+            TopDemand top = tops.computeIfAbsent(line.getMaterialId(), id -> new TopDemand(line));
+            top.qty = top.qty.add(line.getOpenQty());
+            if (line.getDeliveryDate() != null
+                    && (top.earliest == null || line.getDeliveryDate().isBefore(top.earliest))) {
+                top.earliest = line.getDeliveryDate();
+            }
+            if (StringUtils.hasText(line.getOrderNo())) {
+                top.orderNos.add(line.getOrderNo());
+                orderNos.add(line.getOrderNo());
+            }
+            if (top.code == null && line.getMaterialCode() != null) {
+                top.code = line.getMaterialCode();
+            }
+            if (top.name == null && line.getMaterialName() != null) {
+                top.name = line.getMaterialName();
+            }
+            if (top.unit == null && line.getUnit() != null) {
+                top.unit = line.getUnit();
+            }
+        }
+        result.setOrderCount(orderNos.size());
+
+        // 2) 每个顶层物料各自展开（BOM 的 MAKE/BUY 判定与 explode 一致：有 ACTIVE BOM = MAKE）
+        Map<Long, MrpLine> makeMap = new LinkedHashMap<>();
+        Map<Long, MrpLine> buyMap = new LinkedHashMap<>();
+        for (Map.Entry<Long, TopDemand> entry : tops.entrySet()) {
+            Long materialId = entry.getKey();
+            TopDemand top = entry.getValue();
+            Bom bom = activeBom(materialId);
+            if (bom == null) {
+                // 没有 BOM：按采购处理（买来就卖），但必须留痕，不能静默当作「系统认为这是采购件」
+                MrpLine buy = newLine(materialId, top);
+                buy.setMinLevel(0);
+                mergeLine(buyMap, buy, null);
+                result.getNotes().add("物料 " + displayCode(top) + " 无生效 BOM，按采购处理；若为自制件请先建 BOM");
+                continue;
+            }
+            List<BomExplodeLine> exploded;
+            try {
+                BomExplodeResult explode = bomService.explode(bom.getId(), top.qty);
+                exploded = explode.getLines();
+            } catch (BusinessException e) {
+                result.getSkipped().add(new MrpSkip(displayCode(top), "BOM_ERROR",
+                        "BOM 展开失败，未计入需求：" + e.getMessage()));
+                continue;
+            } catch (RuntimeException e) {
+                log.warn("MRP 展开 BOM 失败：materialId={}, bomId={}", materialId, bom.getId(), e);
+                result.getSkipped().add(new MrpSkip(displayCode(top), "BOM_ERROR",
+                        "BOM 展开异常，未计入需求：" + e.getMessage()));
+                continue;
+            }
+            // 顶层本身是自制件：需求 = 未交量（展开成功才落行，展开失败整体进 skipped）
+            MrpLine root = newLine(materialId, top);
+            root.setMinLevel(0);
+            root.setBomId(bom.getId());
+            root.setRoutingId(bom.getRoutingId());
+            mergeLine(makeMap, root, null);
+
+            for (BomExplodeLine line : exploded) {
+                MrpLine row = new MrpLine();
+                row.setMaterialId(line.getMaterialId());
+                row.setMaterialCode(line.getMaterialCode());
+                row.setMaterialName(line.getMaterialName());
+                row.setUnit(line.getUnit());
+                row.setDemandQty(line.getDemandQty());
+                row.setMinLevel(line.getLevel());
+                row.setEarliestDate(top.earliest);
+                row.setOrderNos(new ArrayList<>(top.orderNos));
+                row.setBomId(line.getBomId());
+                row.setRoutingId(line.getRoutingId());
+                if (line.getPath() != null) {
+                    row.getPaths().add(line.getPath());
+                }
+                boolean make = "MAKE".equals(line.getMakeOrBuy());
+                mergeLine(make ? makeMap : buyMap, row, top.earliest);
+            }
+        }
+
+        List<MrpLine> makes = new ArrayList<>(makeMap.values());
+        List<MrpLine> buys = new ArrayList<>(buyMap.values());
+        makes.sort(Comparator.comparing(MrpLine::getMinLevel, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(l -> l.getMaterialCode() == null ? "" : l.getMaterialCode()));
+        buys.sort(Comparator.comparing(l -> l.getMaterialCode() == null ? "" : l.getMaterialCode()));
+
+        result.setMakeLines(makes);
+        result.setBuyLines(buys);
+        result.setMakeCount(makes.size());
+        result.setBuyCount(buys.size());
+        result.setMaterialCount(makes.size() + buys.size());
+        return result;
+    }
+
+    // ---------------- 私有方法 ----------------
+
+    /** 同一物料在展开树里出现多次要合并：数量相加、层级取最浅、路径去重留 3 条 */
+    private void mergeLine(Map<Long, MrpLine> target, MrpLine row, LocalDate earliest) {
+        MrpLine exist = target.get(row.getMaterialId());
+        if (exist == null) {
+            row.setEarliestDate(earliest != null ? earliest : row.getEarliestDate());
+            target.put(row.getMaterialId(), row);
+            return;
+        }
+        exist.setDemandQty(exist.getDemandQty().add(row.getDemandQty()));
+        if (row.getMinLevel() != null
+                && (exist.getMinLevel() == null || row.getMinLevel() < exist.getMinLevel())) {
+            exist.setMinLevel(row.getMinLevel());
+        }
+        if (exist.getEarliestDate() == null
+                || (row.getEarliestDate() != null && row.getEarliestDate().isBefore(exist.getEarliestDate()))) {
+            exist.setEarliestDate(row.getEarliestDate());
+        }
+        if (exist.getBomId() == null) {
+            exist.setBomId(row.getBomId());
+        }
+        if (exist.getRoutingId() == null) {
+            exist.setRoutingId(row.getRoutingId());
+        }
+        for (String orderNo : row.getOrderNos()) {
+            if (!exist.getOrderNos().contains(orderNo)) {
+                exist.getOrderNos().add(orderNo);
+            }
+        }
+        for (String path : row.getPaths()) {
+            if (exist.getPaths().size() >= MAX_PATHS) {
+                break;
+            }
+            if (!exist.getPaths().contains(path)) {
+                exist.getPaths().add(path);
+            }
+        }
+    }
+
+    private MrpLine newLine(Long materialId, TopDemand top) {
+        MrpLine line = new MrpLine();
+        line.setMaterialId(materialId);
+        line.setMaterialCode(top.code);
+        line.setMaterialName(top.name);
+        line.setUnit(top.unit);
+        line.setDemandQty(top.qty);
+        line.setEarliestDate(top.earliest);
+        line.setOrderNos(new ArrayList<>(top.orderNos));
+        return line;
+    }
+
+    /** 生效 BOM：同一产品库层只允许一个 ACTIVE，仍按 id 取最新兜历史脏数据 */
+    private Bom activeBom(Long materialId) {
+        List<Bom> list = bomMapper.selectList(Wrappers.<Bom>lambdaQuery()
+                .eq(Bom::getProductMaterialId, materialId)
+                .eq(Bom::getStatus, "ACTIVE")
+                .orderByDesc(Bom::getId)
+                .last("LIMIT 1"));
+        return list.isEmpty() ? null : list.get(0);
+    }
+
+    private String displayCode(TopDemand top) {
+        return top.code != null ? top.code : String.valueOf(top.materialId);
+    }
+
+    /** 顶层需求（按物料合并后的销售需求） */
+    private static class TopDemand {
+        private BigDecimal qty = BigDecimal.ZERO;
+        private LocalDate earliest;
+        private final Set<String> orderNos = new LinkedHashSet<>();
+        private String code;
+        private String name;
+        private String unit;
+        private final Long materialId;
+
+        private TopDemand(SalesDemandLine line) {
+            this.materialId = line.getMaterialId();
+        }
+    }
+}

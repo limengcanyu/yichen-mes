@@ -66,6 +66,11 @@ export const exceptionApi = {
     request.post(`${base}/exceptions/${id}/close`, null, { params: { resolution } })
 }
 
+/** MRP 毛需求（M24-A）：ERP 待交销售订单行 → 逐层 BOM 展开 */
+export const mrpApi = {
+  salesDemand: (params: { from?: string; to?: string }) => request.get(`${base}/mrp/sales-demand`, { params })
+}
+
 /** 计划接口：跨工单净需求汇总（对标 SAP MD04） */
 export const requirementApi = {
   /** statuses 用逗号串传，Spring 默认按逗号拆 List<String> */
