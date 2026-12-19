@@ -27,6 +27,8 @@ public class ErpRequisitionRequest {
     public static class Line {
         private Long materialId;
         private BigDecimal quantity;
+        /** 需求到货日（M24-F）：MRP 需求日，ERP 侧为 pur_requisition_item.delivery_date */
+        private LocalDate deliveryDate;
         private BigDecimal price;
         private String remark;
     }

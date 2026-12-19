@@ -64,6 +64,14 @@ public class MrpResult {
     /** 在途未知：仅有采购件受影响（这些行 netQty=null），自制件照常 */
     private boolean inTransitUnknown;
 
+    /**
+     * 采购在途已按到货日分档（M24-F）：false = 已降级到汇总口径，采购件净需求偏乐观。
+     *
+     * <p>与 {@link #inTransitUnknown} 正交：分档失败但汇总可用 → dated=false / unknown=false；
+     * 两者都失败 → dated=false / unknown=true（净需求 null）。
+     */
+    private boolean inTransitDated;
+
     /** 有缺口的行数（netQty > 0，M24-E 起按行统计，与表格对得上） */
     private Integer shortageCount = 0;
 

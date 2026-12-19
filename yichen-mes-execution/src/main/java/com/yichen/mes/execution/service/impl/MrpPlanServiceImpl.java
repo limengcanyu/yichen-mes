@@ -16,12 +16,14 @@ import com.yichen.mes.execution.dto.MrpSkip;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.MrpPlanService;
+import com.yichen.mes.execution.stock.MaterialInTransitDatedPort;
 import com.yichen.mes.execution.stock.MaterialInTransitPort;
 import com.yichen.mes.execution.stock.MaterialStockSummaryPort;
 import com.yichen.mes.execution.stock.SalesDemandLine;
 import com.yichen.mes.execution.stock.SalesDemandPort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -76,6 +78,9 @@ public class MrpPlanServiceImpl implements MrpPlanService {
     private final SalesDemandPort salesDemandPort;
     private final MaterialStockSummaryPort stockSummaryPort;
     private final MaterialInTransitPort inTransitPort;
+
+    /** 分档在途（M24-F）：可选注入，未接 ERP 的环境没有 bean，自动走汇总口径 */
+    private final ObjectProvider<MaterialInTransitDatedPort> inTransitDatedPortProvider;
     private final BomService bomService;
     private final BomMapper bomMapper;
     private final WorkOrderMapper workOrderMapper;
@@ -289,20 +294,53 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         }
 
         // 2) 采购在途：只有存在采购件才查（自制件与在途无关，避免无谓请求）。
-        //    ERP 只回数量汇总、无交期，按「无日期供给」处理（见设计文档 §4.1）
-        Map<Long, BigDecimal> inTransit = Map.of();
+        //    M24-F 起优先按到货日分档（ERP /purchase/in-transit/dated），
+        //    分档不可用时回落汇总口径并置 inTransitDated=false（偏乐观，必须显式提示）。
+        TransitSplit transitSplit = TransitSplit.EMPTY;
         if (!buys.isEmpty()) {
             List<Long> buyIds = buys.stream().map(MrpLine::getMaterialId)
                     .filter(Objects::nonNull).distinct().toList();
-            try {
-                Map<Long, BigDecimal> fetched = inTransitPort.inTransit(buyIds);
-                if (fetched != null) {
-                    inTransit = fetched;
+            List<MaterialInTransitDatedPort.InTransitBucket> dated = null;
+            MaterialInTransitDatedPort datedPort = inTransitDatedPortProvider.getIfAvailable();
+            if (datedPort != null) {
+                try {
+                    dated = datedPort.inTransitBuckets(buyIds);
+                    result.setInTransitDated(true);
+                } catch (RuntimeException e) {
+                    log.warn("在途分档不可用，回落汇总在途（采购件净需求可能偏乐观）：{}", e.getMessage());
                 }
-            } catch (RuntimeException e) {
-                // 在途查不到只影响采购件；自制件照常算，不能整页拖成未知
-                log.warn("MRP 查询采购在途失败，采购件净需求按未知处理：{}", e.getMessage());
-                result.setInTransitUnknown(true);
+            }
+            // 分档「成功但一个桶都没回」有两种可能：真的没有在途，或契约漂移（老 ERP / 空 body）。
+            // 前者无害，后者会把在途静默清零导致重复下单 —— 用汇总口径交叉校验一次，
+            // 汇总有量就按汇总回落并显式降级（宁可偏乐观并提示，也不能假装没有）。
+            if (dated != null && dated.isEmpty()) {
+                Map<Long, BigDecimal> probe = null;
+                try {
+                    probe = inTransitPort.inTransit(buyIds);
+                } catch (RuntimeException e) {
+                    log.warn("在途分档返回空、汇总口径不可用：{}", e.getMessage());
+                }
+                if (probe != null && probe.values().stream()
+                        .anyMatch(q -> q != null && q.signum() > 0)) {
+                    log.warn("在途分档返回空但汇总口径有量，按汇总回落（采购件净需求偏乐观）");
+                    dated = null;
+                    result.setInTransitDated(false);
+                    transitSplit = new TransitSplit(probe, Map.of());
+                }
+            }
+            if (dated != null) {
+                transitSplit = splitTransitBuckets(dated);
+            } else {
+                try {
+                    Map<Long, BigDecimal> fetched = inTransitPort.inTransit(buyIds);
+                    if (fetched != null) {
+                        transitSplit = new TransitSplit(fetched, Map.of());
+                    }
+                } catch (RuntimeException e) {
+                    // 在途查不到只影响采购件；自制件照常算，不能整页拖成未知
+                    log.warn("MRP 查询采购在途失败，采购件净需求按未知处理：{}", e.getMessage());
+                    result.setInTransitUnknown(true);
+                }
             }
         }
 
@@ -310,8 +348,8 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         //    两者状态集互斥：CREATED/SCHEDULED 算已计划，RELEASED/IN_PROGRESS/ON_HOLD 算在制；
         //    取消/关闭两边都不算 —— 否则取消了工单缺口也不会重新暴露。
         //    M24-E 起带上可用日（plan_end_time → due_time），按需求日分档抵减
-        Map<Long, List<SupplyBucket>> wip = queryBuckets(makes, WIP_STATUSES, true);
-        Map<Long, List<SupplyBucket>> planned = queryBuckets(makes, PLANNED_STATUSES, false);
+        Map<Long, List<SupplyBucket>> wip = queryBuckets(makes, WIP_STATUSES, SupplyKind.WIP);
+        Map<Long, List<SupplyBucket>> planned = queryBuckets(makes, PLANNED_STATUSES, SupplyKind.PLANNED);
 
         int shortage = 0;
         int satisfied = 0;
@@ -345,7 +383,7 @@ public class MrpPlanServiceImpl implements MrpPlanService {
                 MrpLine row = rows.get(i);
                 BigDecimal safetyAdd = i == 0 ? safe : BigDecimal.ZERO;
                 row.setSafetyStockQty(safetyAdd);
-                fillRow(row, pool, safetyAdd, false);
+                fillRow(row, pool, safetyAdd, false, false);
                 if (row.getNetQty().signum() > 0) {
                     shortage++;
                 } else {
@@ -354,7 +392,7 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             }
         }
 
-        // 采购件：库存 + 在途（都是无日期供给，不参与分档）
+        // 采购件：库存 + 在途（M24-F 起在途也按到货日分档：有日期的只抵它之后的需求）
         for (Map.Entry<Long, List<MrpLine>> entry : groupByMaterial(buys).entrySet()) {
             Long materialId = entry.getKey();
             List<MrpLine> rows = sortByDueDate(entry.getValue());
@@ -367,7 +405,7 @@ public class MrpPlanServiceImpl implements MrpPlanService {
                 }
                 continue;
             }
-            BigDecimal transit = result.isInTransitUnknown() ? null : nz(inTransit.get(materialId));
+            BigDecimal transit = result.isInTransitUnknown() ? null : nz(transitSplit.undated().get(materialId));
             if (transit == null) {
                 for (MrpLine row : rows) {
                     row.setUnknownReason(UNKNOWN_IN_TRANSIT);
@@ -375,13 +413,14 @@ public class MrpPlanServiceImpl implements MrpPlanService {
                 }
                 continue;
             }
-            SupplyPool pool = new SupplyPool(totalStock, transit, List.of());
+            SupplyPool pool = new SupplyPool(totalStock, transit,
+                    transitSplit.dated().getOrDefault(materialId, List.of()));
             BigDecimal safe = nz(safety.get(materialId));
             for (int i = 0; i < rows.size(); i++) {
                 MrpLine row = rows.get(i);
                 BigDecimal safetyAdd = i == 0 ? safe : BigDecimal.ZERO;
                 row.setSafetyStockQty(safetyAdd);
-                fillRow(row, pool, safetyAdd, true);
+                fillRow(row, pool, safetyAdd, true, result.isInTransitDated());
                 if (row.getNetQty().signum() > 0) {
                     shortage++;
                 } else {
@@ -416,11 +455,16 @@ public class MrpPlanServiceImpl implements MrpPlanService {
     }
 
     /** 填一行的净需求并把用掉的部分从供给池扣掉（只扣真正用掉的，余量留给后续行） */
-    private void fillRow(MrpLine row, SupplyPool pool, BigDecimal safetyAdd, boolean buy) {
+    private void fillRow(MrpLine row, SupplyPool pool, BigDecimal safetyAdd, boolean buy, boolean datedTransit) {
         SupplyPool.Snapshot snap = pool.snapshot(row.getEarliestDate());
         row.setStockQty(snap.stock());
         if (buy) {
-            row.setInTransitQty(snap.transit());
+            // 「可用在途」必须是无日期 + 有日期之和：只取无日期会让分档部分在页面上凭空消失
+            row.setInTransitQty(snap.transit().add(snap.datedTransit()));
+            // 降级时没有分档信息，晚到量给 null（不是 0——0 会被读成「确认没有晚到货」）
+            if (datedTransit) {
+                row.setLaterSupplyQty(pool.laterTransit(row.getEarliestDate()));
+            }
         } else {
             row.setWipQty(snap.wip());
             row.setPlannedQty(snap.planned());
@@ -451,7 +495,46 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         return map;
     }
 
-    /** 供给池：无日期（库存 / 在途）+ 有日期（在制 / 已计划），按需求日逐行消耗，每笔只消耗一次 */
+    /** 供给类型（M24-F 三类）：在制 / 已计划归自制件，在途归采购件，不能互相串列 */
+    private enum SupplyKind {
+        /** 已下达工单的剩余量 */
+        WIP,
+        /** 草稿 / 已排程工单（M24-C 落单生成） */
+        PLANNED,
+        /** 采购在途（M24-F，按 PO / PR 交期分档） */
+        TRANSIT
+    }
+
+    /**
+     * 采购在途拆成两半：无日期（抵所有行）+ 有日期（只抵它之后的需求）。
+     *
+     * <p>分档接口不可用时 {@code dated} 为空、全部在 {@code undated} 里——那是「降级」，
+     * 由 {@code MrpResult.inTransitDated=false} 对外明示，不是这里能判断的。
+     */
+    private record TransitSplit(Map<Long, BigDecimal> undated, Map<Long, List<SupplyBucket>> dated) {
+
+        private static final TransitSplit EMPTY = new TransitSplit(Map.of(), Map.of());
+    }
+
+    private static TransitSplit splitTransitBuckets(List<MaterialInTransitDatedPort.InTransitBucket> buckets) {
+        Map<Long, BigDecimal> undated = new LinkedHashMap<>();
+        Map<Long, List<SupplyBucket>> dated = new LinkedHashMap<>();
+        for (MaterialInTransitDatedPort.InTransitBucket bucket : buckets) {
+            if (bucket == null || bucket.materialId() == null
+                    || bucket.qty() == null || bucket.qty().signum() <= 0) {
+                continue;
+            }
+            if (bucket.dueDate() == null) {
+                undated.merge(bucket.materialId(), bucket.qty(), BigDecimal::add);
+            } else {
+                dated.computeIfAbsent(bucket.materialId(), k -> new ArrayList<>())
+                        .add(new SupplyBucket(bucket.dueDate(), SupplyKind.TRANSIT, bucket.qty()));
+            }
+        }
+        return new TransitSplit(undated, dated);
+    }
+
+    /** 供给池：无日期（库存 / 在途）+ 有日期（在制 / 已计划 / 在途），按需求日逐行消耗，每笔只消耗一次 */
     private static final class SupplyPool {
 
         private BigDecimal stock;
@@ -467,10 +550,10 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             this.buckets.addAll(buckets);
             this.buckets.sort(Comparator.comparing(SupplyBucket::date,
                             Comparator.nullsLast(Comparator.naturalOrder()))
-                    .thenComparing(SupplyBucket::wip, Comparator.reverseOrder()));
+                    .thenComparing(SupplyBucket::kind, Comparator.reverseOrder()));
         }
 
-        /** 该笔供给对本行是否可用：库存/在途恒可用；在制/已计划看可用日是否不晚于需求日 */
+        /** 该笔供给对本行是否可用：库存/无日期在途恒可用；有日期的看可用日是否不晚于需求日 */
         private static boolean usable(SupplyBucket bucket, LocalDate due) {
             return due == null || bucket.date() == null || !bucket.date().isAfter(due);
         }
@@ -478,17 +561,37 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         Snapshot snapshot(LocalDate due) {
             BigDecimal wip = BigDecimal.ZERO;
             BigDecimal planned = BigDecimal.ZERO;
+            BigDecimal datedTransit = BigDecimal.ZERO;
             for (SupplyBucket bucket : buckets) {
                 if (!usable(bucket, due)) {
                     continue;
                 }
-                if (bucket.wip()) {
-                    wip = wip.add(bucket.qty());
-                } else {
-                    planned = planned.add(bucket.qty());
+                switch (bucket.kind()) {
+                    case WIP -> wip = wip.add(bucket.qty());
+                    case PLANNED -> planned = planned.add(bucket.qty());
+                    case TRANSIT -> datedTransit = datedTransit.add(bucket.qty());
                 }
             }
-            return new Snapshot(stock, transit, wip, planned);
+            return new Snapshot(stock, transit, wip, planned, datedTransit);
+        }
+
+        /**
+         * 严格晚于本行需求日的有日期在途余额（M24-F「后续到货」列）。
+         *
+         * <p>行按需求日升序处理、更早的桶已被前面的行消耗，所以直接求和就是「晚到的剩余量」，
+         * 不需要额外记账。降级时没有 TRANSIT 桶，调用方据此显示 null 而不是 0。
+         */
+        BigDecimal laterTransit(LocalDate due) {
+            BigDecimal later = BigDecimal.ZERO;
+            for (SupplyBucket bucket : buckets) {
+                if (bucket.kind() != SupplyKind.TRANSIT || bucket.date() == null) {
+                    continue;
+                }
+                if (due == null || bucket.date().isAfter(due)) {
+                    later = later.add(bucket.qty());
+                }
+            }
+            return later;
         }
 
         void consume(LocalDate due, BigDecimal need) {
@@ -514,26 +617,27 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             }
         }
 
-        record Snapshot(BigDecimal stock, BigDecimal transit, BigDecimal wip, BigDecimal planned) {
+        record Snapshot(BigDecimal stock, BigDecimal transit, BigDecimal wip, BigDecimal planned,
+                        BigDecimal datedTransit) {
 
             BigDecimal total() {
-                return stock.add(transit).add(wip).add(planned);
+                return stock.add(transit).add(wip).add(planned).add(datedTransit);
             }
         }
     }
 
-    /** 一笔有可用日的供给（在制或已计划）。qty 会随消耗递减，所以是普通类而不是 record */
+    /** 一笔有可用日的供给（在制 / 已计划 / 在途）。qty 会随消耗递减，所以是普通类而不是 record */
     private static final class SupplyBucket {
 
         private final LocalDate date;
 
-        private final boolean wip;
+        private final SupplyKind kind;
 
         private BigDecimal qty;
 
-        private SupplyBucket(LocalDate date, boolean wip, BigDecimal qty) {
+        private SupplyBucket(LocalDate date, SupplyKind kind, BigDecimal qty) {
             this.date = date;
-            this.wip = wip;
+            this.kind = kind;
             this.qty = qty;
         }
 
@@ -541,8 +645,8 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             return date;
         }
 
-        private boolean wip() {
-            return wip;
+        private SupplyKind kind() {
+            return kind;
         }
 
         private BigDecimal qty() {
@@ -585,7 +689,7 @@ public class MrpPlanServiceImpl implements MrpPlanService {
      * 都为空时归「无日期供给」（抵所有行）——当成无限远忽略会让计划员对已在做的工单重复下单。
      */
     private Map<Long, List<SupplyBucket>> queryBuckets(List<MrpLine> makes, List<String> statuses,
-                                                       boolean wip) {
+                                                       SupplyKind kind) {
         List<Long> ids = makes.stream().map(MrpLine::getMaterialId)
                 .filter(Objects::nonNull).distinct().toList();
         if (ids.isEmpty()) {
@@ -608,7 +712,7 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             LocalDate date = order.getPlanEndTime() != null ? order.getPlanEndTime().toLocalDate()
                     : order.getDueTime() != null ? order.getDueTime().toLocalDate() : null;
             map.computeIfAbsent(order.getProductMaterialId(), k -> new ArrayList<>())
-                    .add(new SupplyBucket(date, wip, remain));
+                    .add(new SupplyBucket(date, kind, remain));
         }
         return map;
     }

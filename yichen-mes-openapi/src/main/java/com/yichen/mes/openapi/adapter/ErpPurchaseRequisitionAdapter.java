@@ -49,6 +49,7 @@ public class ErpPurchaseRequisitionAdapter implements PurchaseRequisitionPort {
             ErpRequisitionRequest.Line target = new ErpRequisitionRequest.Line();
             target.setMaterialId(line.getMaterialId());
             target.setQuantity(line.getQuantity());
+            target.setDeliveryDate(line.getDeliveryDate());
             target.setPrice(line.getPrice());
             target.setRemark(line.getRemark());
             lines.add(target);

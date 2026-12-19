@@ -338,6 +338,9 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
                 RequisitionPushLine pushLine = new RequisitionPushLine();
                 pushLine.setMaterialId(line.getMaterialId());
                 pushLine.setQuantity(line.getNetQty());
+                // M24-F：带上 MRP 需求日，ERP 落 pur_requisition_item.delivery_date，
+                // 下次 MRP 回读在途时就能按时间分档（不传 = 这份在途永远抵所有行）
+                pushLine.setDeliveryDate(line.getEarliestDate());
                 // 单价不传：由 ERP 转单时回退物料采购价，避免两套定价口径
                 pushLine.setRemark("MRP 净需求 " + num(line.getNetQty())
                         + "，需求日 " + line.getEarliestDate());

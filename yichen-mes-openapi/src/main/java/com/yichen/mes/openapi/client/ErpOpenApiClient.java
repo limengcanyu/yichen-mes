@@ -6,6 +6,7 @@ import com.yichen.mes.openapi.config.ErpIntegrationProperties;
 import com.yichen.mes.openapi.dto.ErpCostAdjustRequest;
 import com.yichen.mes.openapi.dto.ErpCostAdjustResponse;
 import com.yichen.mes.openapi.dto.ErpCostDto;
+import com.yichen.mes.openapi.dto.ErpInTransitBucketDto;
 import com.yichen.mes.openapi.dto.ErpInTransitDto;
 import com.yichen.mes.openapi.dto.ErpMaterialDto;
 import com.yichen.mes.openapi.dto.ErpPage;
@@ -73,6 +74,8 @@ public class ErpOpenApiClient {
 
     /** 采购在途（ERP 读接口，scope purchase:read，M12-B） */
     static final String IN_TRANSIT_PATH = "/api/v1/open/v1/purchase/in-transit";
+
+    static final String IN_TRANSIT_DATED_PATH = "/api/v1/open/v1/purchase/in-transit/dated";
 
     /** 质检判定回写：按判定自动搬库存状态（ERP M15 写接口，scope inventory:write） */
     static final String QUALITY_RELEASE_PATH = "/api/v1/open/v1/inventory/quality-release";
@@ -221,6 +224,30 @@ public class ErpOpenApiClient {
     }
 
     /** 批量查物料采购在途（已审核未收货 PO + 未转单 PR）；只返回有在途的物料 */
+    /**
+     * 采购在途按到货日分档（M24-F）：ERP 侧要求新接口存在，旧 ERP 会回 404。
+     *
+     * <p>不在这里做「失败回退汇总」——回退是业务决策（要不要用偏乐观的口径继续算），
+     * 必须由调用方（MRP）显式决定并标记，否则这次降级在页面上无迹可寻。
+     */
+    public List<ErpInTransitBucketDto> fetchInTransitDated(List<Long> materialIds) {
+        if (materialIds == null || materialIds.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("materialIds", materialIds.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",")));
+        JsonNode data = get(IN_TRANSIT_DATED_PATH, query);
+        if (data == null || data.isNull()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, ErpInTransitBucketDto.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 在途分档响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
     public List<ErpInTransitDto> fetchInTransit(List<Long> materialIds) {
         if (materialIds == null || materialIds.isEmpty()) {
             return List.of();

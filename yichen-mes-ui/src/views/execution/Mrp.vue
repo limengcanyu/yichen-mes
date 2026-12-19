@@ -49,6 +49,15 @@
       </div>
     </el-alert>
 
+    <el-alert v-if="mode === 'net' && !result.inTransitDated && !result.inTransitUnknown && !result.stockUnknown"
+      type="warning" :closable="false" show-icon class="tip"
+      title="采购在途没有交期：全部按「随时可用」抵减">
+      <div class="tip-line">
+        分档接口不可用，已回落为汇总在途。此时最早一行的缺口会被「其实下周才到」的在途填掉，
+        净需求可能偏小；排查 ERP /purchase/in-transit/dated 的连通与 purchase:read 权限后刷新即可。
+      </div>
+    </el-alert>
+
     <el-alert v-if="mode === 'gross'" type="warning" :closable="false" show-icon class="tip"
       title="这里出的是毛需求：不减库存、不减在途、不减在制">
       <div class="tip-line">
@@ -63,7 +72,8 @@
         自制件 = 库存 + 在制余量（只算已下达工单：下达/生产中/暂停）+ 已计划（草稿/已排程工单），
         采购件 = 库存 + 采购在途。质检/冻结库存不算可用。
         <b>供给按需求日分档</b>：逐行从早到晚消耗，完工日/交期晚于本行的工单不会抵本行缺口；
-        采购在途只回数量、没有交期，按「随时可用」处理。
+        采购在途按采购订单/请购单行上的<b>到货日</b>分档（没填到货日的历史单据才按「随时可用」），
+        晚于本行到货的量记在「后续到货」列，只提示不抵减——否则会漏下单。
         同一物料多行时，库存/在制/已计划显示的是<b>轮到这一行还能用多少</b>（会逐行递减），不是该物料的总量。
         <b>安全库存</b>来自物料同步（ERP 是唯一权威），只加在该物料最早一行；净需求 = 毛需求 + 安全库存 − 供给。
       </div>
@@ -173,6 +183,13 @@
         </el-table-column>
         <el-table-column label="可用在途" width="100" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.inTransitQty) }}</span></template>
+        </el-table-column>
+        <el-table-column label="后续到货" width="100" align="right">
+          <template #default="{ row }">
+            <span :class="Number(row.laterSupplyQty) ? 'later' : 'supply'" :title="'晚于本行需求日才到货、已下单未到'">
+              {{ fmt(row.laterSupplyQty) }}
+            </span>
+          </template>
         </el-table-column>
         <el-table-column label="净需求" width="105" align="right">
           <template #default="{ row }"><span class="qty net">{{ fmt(row.netQty) }}</span></template>
@@ -560,6 +577,12 @@ onMounted(() => {
 .safety {
   color: var(--el-color-warning);
   font-weight: 600;
+}
+
+/* 后续到货：只是提示「买了没到」，不能当本行供给 */
+.later {
+  color: var(--el-color-warning);
+  font-style: italic;
 }
 
 /* 需求日缺失：这行仍要落单，但必须让人看见它是「按空交期」处理的 */
