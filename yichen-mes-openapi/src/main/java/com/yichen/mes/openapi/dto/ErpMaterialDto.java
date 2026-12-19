@@ -28,6 +28,9 @@ public class ErpMaterialDto {
 
     private BigDecimal salePrice;
 
+    /** 安全库存（ERP base_material.safety_stock，恒非空；未设置时 0） */
+    private BigDecimal safetyStock;
+
     private LocalDateTime updatedTime;
 
     /** ERP 侧逻辑删除标记：为 true 时 MES 同步删除本地缓存 */

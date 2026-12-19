@@ -36,6 +36,13 @@ public class Material extends BaseEntity {
 
     private BigDecimal salePrice;
 
+    /**
+     * 安全库存（ERP {@code base_material.safety_stock} 的同步镜像，M24-D）。
+     *
+     * <p>MRP 净需求按「毛需求 + 安全库存 − 供给」计算；同步有延迟，读到的是上次同步的快照。
+     */
+    private BigDecimal safetyStock;
+
     /** ERP 侧 updated_time，增量同步水位 */
     private LocalDateTime erpUpdatedTime;
 

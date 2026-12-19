@@ -19,5 +19,13 @@ public class MrpReleaseRequest {
     /** 重试已失败批次：传批次号则复用其单号与幂等键，不再新建批次 */
     private String releaseNo;
 
+    /**
+     * 落单时间围栏天数（M24-D，0 = 不限）：只落需求日 ≤ 今天 + fenceDays 的缺口。
+     *
+     * <p>空 = 沿用重试批次上记录的值（没有批次则 0）。围栏会落进批次，重试不传就照旧，
+     * 避免同一幂等键前后落出不同的行。
+     */
+    private Integer fenceDays;
+
     private String remark;
 }

@@ -15,5 +15,15 @@ public interface MrpPlanService {
     MrpResult salesDemand(LocalDate from, LocalDate to);
 
     /** 净需求：毛需求抵减供给（自制件抵库存+在制，采购件抵库存+在途）；未知处置空不入 0 */
-    MrpResult netDemand(LocalDate from, LocalDate to);
+    default MrpResult netDemand(LocalDate from, LocalDate to) {
+        return netDemand(from, to, 0);
+    }
+
+    /**
+     * 净需求（M24-D）：安全库存并入需求侧——{@code 净需求 = max(0, 毛需求 + 安全库存 − 供给)}。
+     *
+     * @param fenceDays 落单围栏天数，<b>只用于统计</b> {@code fencedCount}，不影响任何数量；
+     *                  0 或 null = 不限（行为与 M24-B 一致）
+     */
+    MrpResult netDemand(LocalDate from, LocalDate to, Integer fenceDays);
 }

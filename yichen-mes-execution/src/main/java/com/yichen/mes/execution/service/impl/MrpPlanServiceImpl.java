@@ -4,7 +4,9 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.yichen.mes.base.dto.BomExplodeLine;
 import com.yichen.mes.base.dto.BomExplodeResult;
 import com.yichen.mes.base.entity.Bom;
+import com.yichen.mes.base.entity.Material;
 import com.yichen.mes.base.mapper.BomMapper;
+import com.yichen.mes.base.mapper.MaterialMapper;
 import com.yichen.mes.base.service.BomService;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
@@ -40,7 +42,8 @@ import java.util.Set;
  *
  * <p><b>毛需求（M24-A）</b>：不减任何供给。展开一律走 {@link BomService#explode}，本类不重写用量公式。
  *
- * <p><b>净需求（M24-B）</b>：毛需求抵减三类供给——
+ * <p><b>净需求（M24-B/D）</b>：{@code 净需求 = max(0, 毛需求 + 安全库存 − 供给)}，供给抵减三类——
+ * 安全库存是需求侧加项（不是从供给里扣），页面上能一眼核对；时间围栏只影响落单，不影响这里的数值。
  * 现库存（ERP 跨仓可用量，MAKE/BUY 都抵）、采购在途（仅 BUY）、在制余量（仅 MAKE）。
  * 未知（库存/在途查不到）时 {@code netQty=null}，<b>绝不能当 0 抵减</b>（会重复采购），
  * 也不能用毛需求顶替（会被读成「库存为 0」）。
@@ -55,6 +58,9 @@ public class MrpPlanServiceImpl implements MrpPlanService {
     private static final int MAX_WINDOW_DAYS = 180;
 
     private static final int MAX_PATHS = 3;
+
+    /** 落单围栏上限（天）：再长就没意义了，越界当参数错误 */
+    private static final int MAX_FENCE_DAYS = 365;
 
     /** 在制只算已下达工单：CREATED/SCHEDULED 未下达、COMPLETED/CLOSED/CANCELED 不再产出 */
     private static final List<String> WIP_STATUSES = List.of("RELEASED", "IN_PROGRESS", "ON_HOLD");
@@ -72,6 +78,7 @@ public class MrpPlanServiceImpl implements MrpPlanService {
     private final BomService bomService;
     private final BomMapper bomMapper;
     private final WorkOrderMapper workOrderMapper;
+    private final MaterialMapper materialMapper;
 
     @Override
     public MrpResult salesDemand(LocalDate from, LocalDate to) {
@@ -79,15 +86,29 @@ public class MrpPlanServiceImpl implements MrpPlanService {
     }
 
     @Override
-    public MrpResult netDemand(LocalDate from, LocalDate to) {
+    public MrpResult netDemand(LocalDate from, LocalDate to, Integer fenceDays) {
         MrpResult result = expand(from, to);
         result.setNetMode(true);
+        int fence = normalizeFence(fenceDays);
+        result.setFenceDays(fence);
         // 需求本身未知时没有可抵减的对象，直接返回（erpMissing 已置）
         if (result.isErpMissing()) {
             return result;
         }
-        applySupply(result);
+        applySupply(result, fence);
         return result;
+    }
+
+    /** 围栏只接受 0..MAX_FENCE_DAYS，越界按参数错误处理（不能静默当 0，否则人会以为围栏生效了） */
+    private int normalizeFence(Integer fenceDays) {
+        if (fenceDays == null) {
+            return 0;
+        }
+        if (fenceDays < 0 || fenceDays > MAX_FENCE_DAYS) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR,
+                    "落单围栏天数必须在 0–" + MAX_FENCE_DAYS + " 之间");
+        }
+        return fenceDays;
     }
 
     // ---------------- 展开（毛需求，M24-A） ----------------
@@ -221,7 +242,7 @@ public class MrpPlanServiceImpl implements MrpPlanService {
      * 供给抵减。顺序与口径见 docs/mrp-net-demand-design.md §3：
      * 自制件 = 库存 + 在制，采购件 = 库存 + 在途；未知置 null 而不是 0。
      */
-    private void applySupply(MrpResult result) {
+    private void applySupply(MrpResult result, int fenceDays) {
         List<MrpLine> makes = result.getMakeLines();
         List<MrpLine> buys = result.getBuyLines();
         if (makes.isEmpty() && buys.isEmpty()) {
@@ -235,6 +256,9 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             allIds.add(line.getMaterialId());
         }
         List<Long> materialIds = allIds.stream().filter(Objects::nonNull).distinct().toList();
+
+        // 0) 安全库存（M24-D）：物料同步镜像，恒为数值；物料没同步过来时 BOM 都展不开，不存在「未知」
+        Map<Long, BigDecimal> safety = querySafetyStock(materialIds);
 
         // 1) 现库存（跨仓汇总）：null = 未知
         Map<Long, BigDecimal> stock = stockSummaryPort.availableByMaterials(materialIds);
@@ -282,9 +306,11 @@ public class MrpPlanServiceImpl implements MrpPlanService {
                 unknown++;
                 continue;
             }
+            BigDecimal safetyQty = nz(safety.get(line.getMaterialId()));
+            line.setSafetyStockQty(safetyQty);
             BigDecimal supply = stockQty.add(line.getWipQty()).add(line.getPlannedQty());
             line.setSupplyQty(supply);
-            line.setNetQty(nonNegative(line.getDemandQty().subtract(supply)));
+            line.setNetQty(nonNegative(line.getDemandQty().add(safetyQty).subtract(supply)));
             if (line.getNetQty().signum() > 0) {
                 shortage++;
             } else {
@@ -308,9 +334,11 @@ public class MrpPlanServiceImpl implements MrpPlanService {
                 unknown++;
                 continue;
             }
+            BigDecimal safetyQty = nz(safety.get(line.getMaterialId()));
+            line.setSafetyStockQty(safetyQty);
             BigDecimal supply = stockQty.add(transitQty);
             line.setSupplyQty(supply);
-            line.setNetQty(nonNegative(line.getDemandQty().subtract(supply)));
+            line.setNetQty(nonNegative(line.getDemandQty().add(safetyQty).subtract(supply)));
             if (line.getNetQty().signum() > 0) {
                 shortage++;
             } else {
@@ -321,8 +349,50 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         result.setSatisfiedCount(satisfied);
         result.setUnknownCount(unknown);
         result.setPlannedCount(plannedCount);
+        // 围栏只做统计：净需求数值不受影响（远期缺口照常显示），围栏在落单入口生效
+        LocalDate fenceEnd = fenceDays > 0 ? LocalDate.now().plusDays(fenceDays) : null;
+        int fenced = 0;
+        int releaseable = 0;
+        for (MrpLine line : concat(makes, buys)) {
+            if (line.getNetQty() == null || line.getNetQty().signum() <= 0) {
+                continue;
+            }
+            boolean outside = fenceEnd != null && line.getEarliestDate() != null
+                    && line.getEarliestDate().isAfter(fenceEnd);
+            if (outside) {
+                fenced++;
+            } else {
+                // 可落单 = 有缺口 + 供给已知 + 在围栏内（缺需求日的行仍算可落单，落单时会单独跳过）
+                releaseable++;
+            }
+        }
+        result.setFencedCount(fenced);
         // 可落单 = 有缺口且供给已知：未知行禁止落单（否则可能与既有供给重复）
-        result.setReleaseableCount(shortage);
+        result.setReleaseableCount(releaseable);
+    }
+
+    /** 安全库存：从物料同步镜像批量取（erpMaterialId → safetyStock），查不到按 0 */
+    private Map<Long, BigDecimal> querySafetyStock(List<Long> materialIds) {
+        if (materialIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Material> rows = materialMapper.selectList(Wrappers.<Material>lambdaQuery()
+                .in(Material::getErpMaterialId, materialIds)
+                .select(Material::getErpMaterialId, Material::getSafetyStock));
+        Map<Long, BigDecimal> map = new HashMap<>();
+        for (Material m : rows) {
+            if (m.getErpMaterialId() != null && m.getSafetyStock() != null) {
+                map.put(m.getErpMaterialId(), m.getSafetyStock());
+            }
+        }
+        return map;
+    }
+
+    private static List<MrpLine> concat(List<MrpLine> a, List<MrpLine> b) {
+        List<MrpLine> all = new ArrayList<>(a.size() + b.size());
+        all.addAll(a);
+        all.addAll(b);
+        return all;
     }
 
     /** 在制余量：已下达工单 plan − 完工 − 报废，下限 0；同一物料多张工单相加 */

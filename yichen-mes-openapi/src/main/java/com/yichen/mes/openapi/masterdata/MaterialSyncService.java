@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -139,6 +140,7 @@ public class MaterialSyncService {
         target.setSpec(dto.getSpec());
         target.setPurchasePrice(dto.getPurchasePrice());
         target.setSalePrice(dto.getSalePrice());
+        target.setSafetyStock(dto.getSafetyStock() == null ? BigDecimal.ZERO : dto.getSafetyStock());
         target.setErpUpdatedTime(dto.getUpdatedTime());
         target.setSyncTime(now);
     }

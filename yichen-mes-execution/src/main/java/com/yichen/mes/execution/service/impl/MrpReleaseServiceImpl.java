@@ -54,6 +54,9 @@ import java.util.Set;
  *   <li>请购单幂等键 {@code MES-<MR 单号>} —— 本地回滚后重试防重复。</li>
  * </ol>
  *
+ * <p>时间围栏（M24-D）：只落需求日 ≤ 今天 + {@code fenceDays} 的缺口，围栏外的行标 {@code FENCED} 跳过；
+ * 围栏落进批次（{@code fence_days}），重试不带参数则沿用。围栏不影响净需求数值。
+ *
  * <p>失败边界：数据不完整（缺工艺路线 / BOM / 需求日）只跳过该行；
  * 外部系统失败（ERP 推送）整批回滚，批次记 {@code FAILED} 供同号重试。
  */
@@ -72,6 +75,17 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
     private static final String KIND_BUY = "BUY";
 
     private static final int MAX_RECENT = 50;
+
+    /** 跳过原因码：围栏外（M24-D）与其他原因分开，前端按码配色 */
+    private static final String REASON_FENCED = "FENCED";
+
+    private static final String REASON_MISSING_DUE_DATE = "MISSING_DUE_DATE";
+
+    private static final String REASON_MISSING_ROUTING = "MISSING_ROUTING";
+
+    private static final String REASON_MISSING_BOM = "MISSING_BOM";
+
+    private static final String REASON_UNKNOWN = "UNKNOWN";
 
     private final MrpPlanService mrpPlanService;
     private final WorkOrderService workOrderService;
@@ -94,7 +108,13 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
                 : (existing == null ? null : existing.getFromDate());
         LocalDate to = request.getTo() != null ? request.getTo()
                 : (existing == null ? null : existing.getToDate());
-        MrpResult plan = mrpPlanService.netDemand(from, to);
+        // 围栏同样沿用：重试的语义是「把上次失败的那批补出来」，
+        // 按前端当前值重算会落出上次没有的远期行，幂等键却还是同一个
+        Integer fenceDays = request.getFenceDays() != null ? request.getFenceDays()
+                : (existing == null || existing.getFenceDays() == null ? 0 : existing.getFenceDays());
+        MrpResult plan = mrpPlanService.netDemand(from, to, fenceDays);
+        int fence = plan.getFenceDays() == null ? 0 : plan.getFenceDays();
+        LocalDate fenceEnd = fence > 0 ? LocalDate.now().plusDays(fence) : null;
         if (plan.isErpMissing()) {
             throw new BusinessException(ErrorCode.ERP_UNAVAILABLE,
                     "ERP 不可用，无法计算净需求，不能落单");
@@ -105,11 +125,15 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
         List<MrpLine> makeTargets = new ArrayList<>();
         List<MrpLine> buyTargets = new ArrayList<>();
         List<MrpSkipLine> skipped = new ArrayList<>();
-        collect(plan.getMakeLines(), true, filter, makeTargets, skipped);
-        collect(plan.getBuyLines(), false, filter, buyTargets, skipped);
+        collect(plan.getMakeLines(), true, filter, fence, fenceEnd, makeTargets, skipped);
+        collect(plan.getBuyLines(), false, filter, fence, fenceEnd, buyTargets, skipped);
 
         if (makeTargets.isEmpty() && buyTargets.isEmpty()) {
-            throw param("没有可落单的净需求" + skipHint(skipped));
+            long fenced = skipped.stream().filter(s -> REASON_FENCED.equals(s.getReasonCode())).count();
+            // 全部被围栏挡住必须与「真的没缺口」区分：否则人会以为系统算错了
+            throw param(fenced > 0
+                    ? "没有可落单的净需求（" + fenced + " 行在时间围栏外）"
+                    : "没有可落单的净需求" + skipHint(skipped));
         }
 
         List<MrpLine> allTargets = new ArrayList<>(makeTargets);
@@ -125,13 +149,15 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
         record.setFromDate(plan.getFrom());
         record.setToDate(plan.getTo());
         record.setSnapshotHash(hash);
+        record.setFenceDays(fence);
         record.setStatus("PENDING");
         record.setRemark(request.getRemark());
 
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
         MrpReleaseResult result;
         try {
-            result = tx.execute(status -> doRelease(record, docNo, plan, makeTargets, buyTargets, skipped));
+            result = tx.execute(status ->
+                    doRelease(record, docNo, plan, fence, makeTargets, buyTargets, skipped));
         } catch (RuntimeException e) {
             // 整批回滚后单独落一条 FAILED，供「为什么这批没成」可查、可同号重试
             markFailed(record, e.getMessage());
@@ -164,6 +190,7 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
             v.setBuyQty(r.getBuyQty());
             v.setWorkOrderNos(r.getWorkOrderNos());
             v.setRequisitionNo(r.getRequisitionNo());
+            v.setFenceDays(r.getFenceDays() == null ? 0 : r.getFenceDays());
             v.setErrorMsg(r.getErrorMsg());
             v.setCreatedTime(r.getCreatedTime());
             v.setRemark(r.getRemark());
@@ -180,25 +207,36 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
      * <p>未知行（库存/在途查不到）一律不落单：此时无法判断会不会与既有供给重复。
      */
     private void collect(List<MrpLine> lines, boolean make, Set<Long> filter,
+                         int fenceDays, LocalDate fenceEnd,
                          List<MrpLine> targets, List<MrpSkipLine> skipped) {
         for (MrpLine line : lines) {
             if (filter != null && !filter.contains(line.getMaterialId())) {
                 continue;
             }
             if (line.getNetQty() == null) {
-                skipped.add(skip(line, make ? KIND_MAKE : KIND_BUY, unknownReason(line)));
+                skipped.add(skip(line, make ? KIND_MAKE : KIND_BUY,
+                        REASON_UNKNOWN, unknownReason(line)));
                 continue;
             }
             if (line.getNetQty().signum() <= 0) {
                 continue;
             }
             if (line.getEarliestDate() == null) {
-                skipped.add(skip(line, make ? KIND_MAKE : KIND_BUY, "缺少需求日，无法确定交期"));
+                skipped.add(skip(line, make ? KIND_MAKE : KIND_BUY,
+                        REASON_MISSING_DUE_DATE, "缺少需求日，无法确定交期"));
+                continue;
+            }
+            // 围栏按「最早需求日」判断：合并口径下同一物料只有一个需求日（见设计 §4.6）
+            if (fenceEnd != null && line.getEarliestDate().isAfter(fenceEnd)) {
+                skipped.add(skip(line, make ? KIND_MAKE : KIND_BUY, REASON_FENCED,
+                        "需求日 " + line.getEarliestDate() + " 超出落单围栏（" + fenceDays
+                                + " 天，今天起至 " + fenceEnd + "）"));
                 continue;
             }
             if (make) {
                 if (line.getRoutingId() == null) {
-                    skipped.add(skip(line, KIND_MAKE, "没有可用工艺路线（工单必须引用路线）"));
+                    skipped.add(skip(line, KIND_MAKE, REASON_MISSING_ROUTING,
+                            "没有可用工艺路线（工单必须引用路线）"));
                     continue;
                 }
                 if (line.getBomId() == null && line.getMaterialId() != null) {
@@ -209,7 +247,7 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
                     }
                 }
                 if (line.getBomId() == null) {
-                    skipped.add(skip(line, KIND_MAKE, "没有已发布 BOM"));
+                    skipped.add(skip(line, KIND_MAKE, REASON_MISSING_BOM, "没有已发布 BOM"));
                     continue;
                 }
             }
@@ -217,12 +255,13 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
         }
     }
 
-    private MrpSkipLine skip(MrpLine line, String kind, String reason) {
+    private MrpSkipLine skip(MrpLine line, String kind, String reasonCode, String reason) {
         MrpSkipLine s = new MrpSkipLine();
         s.setMaterialId(line.getMaterialId());
         s.setMaterialCode(line.getMaterialCode());
         s.setMaterialName(line.getMaterialName());
         s.setKind(kind);
+        s.setReasonCode(reasonCode);
         s.setReason(reason);
         return s;
     }
@@ -248,13 +287,14 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
 
     // ---------------- 事务内：建单 + 推送 ----------------
 
-    private MrpReleaseResult doRelease(MrpRelease record, String docNo, MrpResult plan,
+    private MrpReleaseResult doRelease(MrpRelease record, String docNo, MrpResult plan, int fenceDays,
                                        List<MrpLine> makeTargets, List<MrpLine> buyTargets,
                                        List<MrpSkipLine> skipped) {
         MrpReleaseResult result = new MrpReleaseResult();
         result.setDocNo(docNo);
         result.setFrom(plan.getFrom());
         result.setTo(plan.getTo());
+        result.setFenceDays(fenceDays);
         result.setSkipped(skipped);
 
         BigDecimal makeQty = BigDecimal.ZERO;
@@ -365,6 +405,8 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
                     row.setFromDate(record.getFromDate());
                     row.setToDate(record.getToDate());
                     row.setSnapshotHash(record.getSnapshotHash());
+                    // 围栏必须留在失败批次上，否则同号重试会按 0（不限）落出上次没有的远期行
+                    row.setFenceDays(record.getFenceDays());
                     row.setRemark(record.getRemark());
                 }
                 row.setStatus("FAILED");

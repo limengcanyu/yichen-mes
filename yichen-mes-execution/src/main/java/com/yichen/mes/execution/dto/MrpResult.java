@@ -73,4 +73,15 @@ public class MrpResult {
 
     /** 可落单的物料数：netQty > 0 且供给已知（M24-C） */
     private Integer releaseableCount = 0;
+
+    /** 本次统计使用的落单围栏天数（M24-D，0 = 不限），仅回显，不参与数量计算 */
+    private Integer fenceDays = 0;
+
+    /**
+     * 围栏外的物料数（M24-D）：有需求日、netQty &gt; 0、且需求日晚于「今天 + fenceDays」。
+     *
+     * <p>只做统计——净需求数值不受围栏影响（远期缺口照常显示），围栏只在落单时生效。
+     * 缺需求日的行归 {@code MISSING_DUE_DATE}，不计入这里。
+     */
+    private Integer fencedCount = 0;
 }

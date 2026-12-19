@@ -69,10 +69,19 @@ export const exceptionApi = {
 /** MRP 毛需求（M24-A）/ 净需求（M24-B）：ERP 待交销售订单行 → 逐层 BOM 展开 → 抵减库存/在途/在制 */
 export const mrpApi = {
   salesDemand: (params: { from?: string; to?: string }) => request.get(`${base}/mrp/sales-demand`, { params }),
-  /** 净需求（M24-B）：毛需求抵减现库存 + 采购在途 / 在制余量 / 已计划量；未知行 netQty=null */
-  netDemand: (params: { from?: string; to?: string }) => request.get(`${base}/mrp/net-demand`, { params }),
-  /** 落单（M24-C）：净需求 → 工单草稿 + 请购单；materialIds 空 = 全部可落单行，releaseNo 传批次号即重试 */
-  release: (data: { from?: string; to?: string; materialIds?: number[]; releaseNo?: string; remark?: string }) =>
+  /**
+   * 净需求（M24-B/D）：毛需求 + 安全库存 − 供给（库存 + 在途 / 在制 + 已计划）；未知行 netQty=null。
+   * fenceDays 只用来算统计里的「围栏外」行数，不影响任何数量。
+   */
+  netDemand: (params: { from?: string; to?: string; fenceDays?: number }) =>
+    request.get(`${base}/mrp/net-demand`, { params }),
+  /**
+   * 落单（M24-C/D）：净需求 → 工单草稿 + 请购单。
+   * materialIds 空 = 全部可落单行；releaseNo 传批次号即重试（沿用批次的窗口与围栏）；
+   * fenceDays 空 = 沿用批次记录，无批次则 0（不限）。
+   */
+  release: (data: { from?: string; to?: string; materialIds?: number[]; releaseNo?: string;
+    fenceDays?: number; remark?: string }) =>
     request.post(`${base}/mrp/release`, data),
   /** 最近落单批次 */
   releases: (limit = 10) => request.get(`${base}/mrp/releases`, { params: { limit } })

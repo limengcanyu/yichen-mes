@@ -44,13 +44,17 @@ public class MrpController {
     /**
      * 净需求（M24-B）：毛需求抵减现库存 + 采购在途 / 在制余量。
      * 库存/在途未知时对应行 netQty=null（不显示 0，更不能当库存为 0 下单）。
+     *
+     * <p>{@code fenceDays}（M24-D）只用来算统计里的「围栏外」行数，不影响任何数量——
+     * 远期缺口照常显示，围栏只在落单入口生效。
      */
     @GetMapping("/net-demand")
     @PreAuthorize("hasAuthority('exe:workorder')")
     public Result<MrpResult> netDemand(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
-        return Result.ok(mrpPlanService.netDemand(from, to));
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) Integer fenceDays) {
+        return Result.ok(mrpPlanService.netDemand(from, to, fenceDays));
     }
 
     /**

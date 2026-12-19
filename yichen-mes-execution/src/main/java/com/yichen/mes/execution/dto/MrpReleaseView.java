@@ -32,6 +32,9 @@ public class MrpReleaseView {
 
     private String requisitionNo;
 
+    /** 本次落单的围栏天数（0 = 不限），重试时沿用 */
+    private Integer fenceDays;
+
     private String errorMsg;
 
     private LocalDateTime createdTime;

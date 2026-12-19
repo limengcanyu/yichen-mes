@@ -12,6 +12,16 @@
       </el-button>
       <el-button style="margin-left: 8px" :disabled="!allLines.length" @click="exportCsv">导出 CSV</el-button>
       <el-checkbox v-if="mode === 'net'" v-model="onlyShortage" style="margin-left: 12px">只看缺口</el-checkbox>
+      <span v-if="mode === 'net'" class="fence">
+        <span class="fence-label">落单围栏</span>
+        <el-input-number v-model="fenceDays" :min="0" :max="365" size="small" controls-position="right"
+          style="width: 100px" @change="onFenceChange" />
+        <span class="fence-unit">天</span>
+        <el-tooltip content="只落需求日 ≤ 今天 + 围栏天数的缺口；0 = 不限。远期缺口照常显示，只是本次不落单"
+          placement="top">
+          <span class="fence-hint">0 天 = 不限</span>
+        </el-tooltip>
+      </span>
       <el-button v-if="mode === 'net'" type="danger" style="margin-left: 12px"
         :disabled="!result.releaseableCount" :loading="releasing" @click="confirmRelease">
         落单{{ result.releaseableCount ? `（${result.releaseableCount}）` : '' }}
@@ -52,6 +62,7 @@
       <div class="tip-line">
         自制件 = 库存 + 在制余量（只算已下达工单：下达/生产中/暂停）+ 已计划（草稿/已排程工单），
         采购件 = 库存 + 采购在途。质检/冻结库存不算可用。<b>供给未按交期分桶</b>：远期货也会抵近期缺口，请结合交期人工复核。
+        <b>安全库存</b>来自物料同步（ERP 是唯一权威），净需求 = 毛需求 + 安全库存 − 供给；未同步到的新物料按 0 计。
       </div>
     </el-alert>
 
@@ -69,6 +80,7 @@
         <el-statistic title="已满足" :value="result.satisfiedCount" />
         <el-statistic title="未知" :value="result.unknownCount" />
         <el-statistic title="可落单" :value="result.releaseableCount" />
+        <el-statistic v-if="fenceDays > 0" title="围栏外" :value="result.fencedCount" />
       </template>
     </div>
 
@@ -89,6 +101,13 @@
         <template #default="{ row }"><span class="qty">{{ fmt(row.demandQty) }}</span></template>
       </el-table-column>
       <template v-if="mode === 'net'">
+        <el-table-column label="安全库存" width="100" align="right">
+          <template #default="{ row }">
+            <span :class="Number(row.safetyStockQty) ? 'safety' : 'supply'">
+              {{ Number(row.safetyStockQty) ? fmt(row.safetyStockQty) : '—' }}
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column label="库存" width="95" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.stockQty) }}</span></template>
         </el-table-column>
@@ -132,6 +151,13 @@
         <template #default="{ row }"><span class="qty">{{ fmt(row.demandQty) }}</span></template>
       </el-table-column>
       <template v-if="mode === 'net'">
+        <el-table-column label="安全库存" width="100" align="right">
+          <template #default="{ row }">
+            <span :class="Number(row.safetyStockQty) ? 'safety' : 'supply'">
+              {{ Number(row.safetyStockQty) ? fmt(row.safetyStockQty) : '—' }}
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column label="库存" width="95" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.stockQty) }}</span></template>
         </el-table-column>
@@ -168,7 +194,8 @@
       展开一律走制造 BOM 多级展开（损耗逐层累乘），「有生效 BOM = 自制，无 = 采购」；
       无 BOM 的顶层物料按采购处理，并在上方提示里点名。
       <template v-if="mode === 'net'">
-        净需求 = max(0, 毛需求 − 供给)；供给未知时净需求留空（「—」），不会按 0 抵减。
+        净需求 = max(0, 毛需求 + 安全库存 − 供给)；供给未知时净需求留空（「—」），不会按 0 抵减。
+        落单围栏只决定「哪些缺口本次动手」，不改变净需求数值（远期缺口照常显示）。
         「已计划」= 草稿/已排程工单的剩余量：落单后缺口立刻被抵掉，不会重复落单；工单取消或删除后缺口自动恢复。
       </template>
     </div>
@@ -178,6 +205,9 @@
         <el-alert :type="releaseResult.status === 'SUCCESS' ? 'success' : 'warning'" :closable="false" show-icon
           :title="`批次 ${releaseResult.docNo}：${statusText(releaseResult.status)}`">
           <div class="tip-line">{{ releaseResult.message || '全部可落单行已生成单据' }}</div>
+          <div v-if="Number(releaseResult.fenceDays) > 0" class="tip-line">
+            本次只落需求日 ≤ {{ fenceEnd(releaseResult.fenceDays) }} 的缺口（围栏 {{ releaseResult.fenceDays }} 天）
+          </div>
         </el-alert>
         <el-table :data="releaseResult.makeOrders || []" size="small" border style="margin-top: 12px"
           empty-text="没有生成工单">
@@ -194,8 +224,9 @@
         </div>
         <div v-if="(releaseResult.skipped || []).length" style="margin-top: 12px">
           <div class="tip-line"><b>未落单的行（{{ releaseResult.skipped.length }}）</b></div>
-          <div v-for="(s, i) in releaseResult.skipped" :key="`rs${i}`" class="tip-line">
-            {{ s.materialCode }}（{{ s.kind === 'MAKE' ? '自制' : '采购' }}）：{{ s.reason }}
+          <div v-for="(s, i) in releaseResult.skipped" :key="`rs${i}`" class="tip-line"
+            :class="s.reasonCode === 'FENCED' ? 'skip-fenced' : 'skip-bad'">
+            {{ s.materialCode }}（{{ s.kind === 'MAKE' ? '自制' : '采购' }}）{{ reasonLabel(s.reasonCode) }}：{{ s.reason }}
           </div>
         </div>
       </div>
@@ -218,6 +249,9 @@
         <el-table-column label="工单" width="70" align="right">
           <template #default="{ row }">{{ row.makeCount || 0 }}</template>
         </el-table-column>
+        <el-table-column label="围栏" width="70" align="right">
+          <template #default="{ row }">{{ Number(row.fenceDays) ? `${row.fenceDays} 天` : '不限' }}</template>
+        </el-table-column>
         <el-table-column label="请购单" width="140">
           <template #default="{ row }">{{ row.requisitionNo || '—' }}</template>
         </el-table-column>
@@ -237,7 +271,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { mrpApi } from '@/api/execution'
 import { downloadCsv } from '@/utils/csv'
@@ -248,6 +282,35 @@ const onlyShortage = ref(true)
 const range = ref<[string, string] | null>(null)
 const loading = ref(false)
 const router = useRouter()
+const route = useRoute()
+
+// ---------------- 落单围栏（M24-D） ----------------
+// 0 = 不限（默认）：向后兼容 M24-C，不改变任何既有行为
+const fenceDays = ref<number>(Number(route.query.fenceDays) > 0 ? Number(route.query.fenceDays) : 0)
+
+/** 围栏进 URL query：刷新/分享后口径不丢 */
+function onFenceChange() {
+  const query: Record<string, any> = { ...route.query }
+  delete query.fenceDays
+  if (fenceDays.value > 0) query.fenceDays = String(fenceDays.value)
+  router.replace({ query })
+  load()
+}
+
+/** 围栏终点：服务端按自己的 LocalDate.now() 算，前端只做文案提示 */
+function fenceEnd(days: number) {
+  const d = new Date()
+  d.setDate(d.getDate() + Number(days))
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+const reasonLabel = (code: string) => ({
+  FENCED: '［围栏外］',
+  MISSING_DUE_DATE: '［缺需求日］',
+  MISSING_ROUTING: '［缺路线］',
+  MISSING_BOM: '［缺 BOM］',
+  UNKNOWN: '［供给未知］'
+} as Record<string, string>)[code] || ''
 
 // ---------------- 落单（M24-C） ----------------
 const releasing = ref(false)
@@ -282,6 +345,8 @@ const result = reactive<any>({
   unknownCount: 0,
   plannedCount: 0,
   releaseableCount: 0,
+  fenceDays: 0,
+  fencedCount: 0,
   makeLines: [] as any[],
   buyLines: [] as any[],
   skipped: [] as any[],
@@ -311,13 +376,17 @@ const allLines = computed(() =>
 async function load() {
   loading.value = true
   try {
-    const params = {
-      from: range.value?.[0] || undefined,
-      to: range.value?.[1] || undefined
-    }
     const data = mode.value === 'net'
-      ? await mrpApi.netDemand(params)
-      : await mrpApi.salesDemand(params)
+      ? await mrpApi.netDemand({
+          from: range.value?.[0] || undefined,
+          to: range.value?.[1] || undefined,
+          // 只用来算「围栏外」统计，不影响任何数量
+          fenceDays: fenceDays.value > 0 ? fenceDays.value : undefined
+        })
+      : await mrpApi.salesDemand({
+          from: range.value?.[0] || undefined,
+          to: range.value?.[1] || undefined
+        })
     Object.assign(result, data)
   } catch (e: any) {
     ElMessage.error(e?.message || '计算失败')
@@ -329,7 +398,8 @@ async function load() {
 function exportCsv() {
   const net = mode.value === 'net'
   const header = net
-    ? ['类型', '物料编码', '物料名称', '单位', '毛需求', '库存', '已计划', '在途/在制', '净需求', '状态', '需求日', '来源订单']
+    ? ['类型', '物料编码', '物料名称', '单位', '毛需求', '安全库存', '库存', '已计划', '在途/在制',
+       '净需求', '状态', '需求日', '来源订单']
     : ['类型', '物料编码', '物料名称', '单位', '毛需求', '层级', '需求日', '来源订单', '展开路径']
   const rows = allLines.value.map((row: any) => {
     if (!net) {
@@ -341,7 +411,7 @@ function exportCsv() {
     const state = row.netQty === null || row.netQty === undefined ? '未知'
       : Number(row.netQty) > 0 ? '缺口' : '满足'
     return [row.kind, row.materialCode, row.materialName, row.unit, row.demandQty,
-      row.stockQty ?? '', planned ?? '', supply ?? '', row.netQty ?? '', state,
+      row.safetyStockQty ?? 0, row.stockQty ?? '', planned ?? '', supply ?? '', row.netQty ?? '', state,
       row.earliestDate || '', (row.orderNos || []).join('、')]
   })
   const stamp = new Date().toISOString().slice(0, 10)
@@ -354,9 +424,14 @@ async function confirmRelease() {
     .filter((r: any) => r.netQty !== null && r.netQty !== undefined && Number(r.netQty) > 0).length
   const buyCount = (result.buyLines || [])
     .filter((r: any) => r.netQty !== null && r.netQty !== undefined && Number(r.netQty) > 0).length
+  const fenceText = fenceDays.value > 0
+    ? `本次只落需求日 ≤ ${fenceEnd(fenceDays.value)} 的缺口（围栏 ${fenceDays.value} 天），`
+      + `另有 ${result.fencedCount || 0} 行在围栏外不落。`
+    : ''
   try {
     await ElMessageBox.confirm(
-      `将生成 ${makeCount} 张工单草稿` + (buyCount ? `、1 张请购单（${buyCount} 行）` : '')
+      fenceText
+      + `将生成 ${makeCount} 张工单草稿` + (buyCount ? `、1 张请购单（${buyCount} 行）` : '')
       + '。工单只到草稿态，下达与排程请到工单页处理。',
       '确认落单', { type: 'warning', confirmButtonText: '落单', cancelButtonText: '取消' })
   } catch {
@@ -366,7 +441,8 @@ async function confirmRelease() {
   try {
     const data = await mrpApi.release({
       from: range.value?.[0] || undefined,
-      to: range.value?.[1] || undefined
+      to: range.value?.[1] || undefined,
+      fenceDays: fenceDays.value > 0 ? fenceDays.value : undefined
     }) as any
     releaseResult.value = data
     resultDialog.value = true
@@ -464,6 +540,43 @@ onMounted(() => {
 
 .supply {
   color: var(--el-text-color-secondary);
+}
+
+.safety {
+  color: var(--el-color-warning);
+  font-weight: 600;
+}
+
+.fence {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 16px;
+}
+
+.fence-label {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.fence-unit {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.fence-hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  border-bottom: 1px dashed var(--el-border-color);
+  cursor: help;
+}
+
+.skip-fenced {
+  color: var(--el-color-warning);
+}
+
+.skip-bad {
+  color: var(--el-color-danger);
 }
 
 .hint {

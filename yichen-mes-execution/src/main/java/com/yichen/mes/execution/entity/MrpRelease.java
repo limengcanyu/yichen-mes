@@ -43,5 +43,13 @@ public class MrpRelease extends BaseEntity {
     /** 落单结果快照（MrpReleaseResult 的 JSON） */
     private String payloadJson;
 
+    /**
+     * 本次落单使用的时间围栏天数（M24-D，0 = 不限）。
+     *
+     * <p>必须落库：重试的语义是「把上次失败的那批补出来」，若按前端当前值重算围栏，
+     * 同一幂等键会落出上次没有的远期行，追溯就断了。
+     */
+    private Integer fenceDays;
+
     private String errorMsg;
 }

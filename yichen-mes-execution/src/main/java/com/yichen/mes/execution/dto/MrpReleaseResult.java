@@ -25,6 +25,9 @@ public class MrpReleaseResult {
 
     private LocalDate to;
 
+    /** 本次落单的围栏天数（0 = 不限），回显给结果弹窗 */
+    private Integer fenceDays = 0;
+
     private List<MrpMakeOrder> makeOrders = new ArrayList<>();
 
     private List<MrpSkipLine> skipped = new ArrayList<>();

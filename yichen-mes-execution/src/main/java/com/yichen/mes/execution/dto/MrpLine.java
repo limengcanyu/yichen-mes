@@ -66,10 +66,18 @@ public class MrpLine {
      */
     private BigDecimal plannedQty;
 
-    /** 供给合计 = 库存 + 在途 / (在制 + 已计划)；null = 供给未知 */
+    /**
+     * 安全库存（M24-D，来自物料同步镜像，恒为数值，未设置为 0）。
+     *
+     * <p>它不是供给的一部分，而是<b>需求侧的加项</b>：{@code 净需求 = max(0, 毛需求 + 安全库存 − 供给)}。
+     * 不设「未知」状态：物料没同步过来时 BOM 展不开，轮不到算这一项。
+     */
+    private BigDecimal safetyStockQty = BigDecimal.ZERO;
+
+    /** 供给合计 = 库存 + 在途 / (在制 + 已计划)；null = 供给未知（不含安全库存） */
     private BigDecimal supplyQty;
 
-    /** 净需求 = max(0, 毛需求 − 供给)；null = 未知（未知不能显示成 0 或毛需求） */
+    /** 净需求 = max(0, 毛需求 + 安全库存 − 供给)；null = 未知（未知不能显示成 0 或毛需求） */
     private BigDecimal netQty;
 
     /** 未知原因：STOCK（库存未知）/ IN_TRANSIT（在途未知）；null = 已知 */
