@@ -180,7 +180,7 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 74. **record 的访问器没有 `get` 前缀**：`ApsScheduler.ScheduledOperation.workOrderId()` 写成 `getWorkOrderId()` 编译不过；`@Data` 的普通类才有 getter
 75. **测试类里不能用 `var`**：本项目 `maven-compiler-plugin` 的 source 级别低于 10，`private var item(...)` 直接报「此处不允许使用 'var'」，改成具体 DTO 类型（`ApsItemView`）
 
-## 7. 当前进度（2026-12-19，M24-A 完成）
+## 7. 当前进度（2026-12-19，M24-B 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -240,9 +240,11 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 
 - **M24-A 销售订单驱动 MRP 毛需求（无 MES 迁移）**：**MRP 引擎放 MES**——BOM、工艺路线、工单都在 MES，ERP 是进销存 + 财务、没有 BOM 实体，硬在 ERP 建一套 BOM 等于造第二份真值。ERP 侧只补两件：`sales_order_item.delivery_date` / `sales_order.delivery_date`（V36，头级只做冗余、真值在行，改单一律走 service 由 `earliestDelivery` 重算）和 `GET /api/v1/open/v1/sales/open-items`（`SCOPE_sales:read`，只回 `APPROVED` 且 `delivered_qty < quantity` 的行，`from`/`to` 按交期过滤，`pageSize` 上限 200）。MES 侧 `SalesDemandPort`（**ERP 不可用返回 null，空列表 = 确实没需求**，两者混同会让计划员以为订单都交完了）→ 顶层**按物料合并**（数量相加、交期取最早、订单号全留）→ 逐个走 `BomService.explode` → 展开行再按 `materialId` 合并（层级取最浅、路径至多 3 条）→ 分自制件 / 采购件两张清单。**毛需求 ≠ 净需求**：本分段不减库存/在途/在制，页面必须显式写明否则会被照单重复采购。MAKE/BUY 判定与 `explode` 一致（有 ACTIVE BOM = MAKE），无 BOM 的顶层物料按采购处理并在 `notes` 点名（MES 没有 make/buy 主数据字段）。BOM 展开失败（成环等）**整支不进清单**并落 `skipped=BOM_ERROR`，只出成品不出料比报错更糟。设计见 `docs/mrp-sales-demand-design.md`（§8 验收记录）
 
+- **M24-B MRP 净需求抵减（无迁移）**：净需求 = `max(0, 毛需求 − 供给)`，供给三源各自只在自己的适用范围内生效——**现库存**（ERP `inv_stock.quantity` 跨仓跨批汇总，只算非限制状态、**不扣 `locked_qty`**，与库存台账「可用量」同口径）、**采购在途**（ERP `/purchase/in-transit`，**只抵 BUY 行**）、**在制余量**（MES `wo_order` 的 `plan_qty − produced_qty − scrap_qty` 下限 0，**只抵 MAKE 行**且**只算 RELEASED / IN_PROGRESS / ON_HOLD**）。MAKE 不看在途、BUY 不看在制：同一种料的在途与在制不会同时存在，交叉抵减等于把「还没下采购单的料」算成已有。**未知必须留空不能当 0**：`netQty = null` 表达「算不出来」，写成 0 会被读成「库存为零、赶紧采购」，写成毛需求又会被当成「供给全无」。两类未知分开标记（`stockUnknown` 库存未知 → 全部行 null；`inTransitUnknown` 在途未知 → 仅 BUY 行 null）。**供给不分时间桶**（在途接口没有交期、在制也没有承诺日），远期货会抵近期缺口，页面必须显式写「未按时间分桶」并把人工复核交给计划员。ERP 新增 `GET /api/v1/open/v1/inventory/stock-summary?materialIds=`（`SCOPE_inventory:read`，上限 50、超限抛 10001；**只回有台账行的物料**——没返回即结存 0，调用方不能把它读成「查不到」；QC / 冻结量单独透出但不进可用）。MES 端口 `MaterialStockSummaryPort` 的契约与在途**故意不同**：未知返回 `null`、在途未知抛异常（适配器里 `ObjectProvider` 缺省也要返回 null，不能抛）。页面 `/execution/mrp` 加口径切换（**默认净需求**）、「只看缺口」默认开（未知行必须留下）、两类未知的 error alert、统计四项（有缺口 / 已满足 / 未知）、CSV 分毛/净两套表头；菜单与路由标题由「MRP 毛需求」改为「MRP 需求」。设计见 `docs/mrp-net-demand-design.md`（§9 验收记录）
+
 - **M23-APS3C 车间资源池（V36）**：`base_operation.workshop_id`（可空，空 = 不限车间，保持旧行为）。**工序可绑车间**，指定车间的工序**只在本车间内挑工位**，本车间没有类型匹配的可用工位时**不排（`UNSCHEDULED`）且不跨车间兜底**——兜底等于伪造现场做不到的计划。工位归属哪个车间**不新增列**，由 `station.line_id → base_production_line.workshop_id` 推导（避免双份真值）；派生关系算不出时按「不限」处理。三条硬口径：① 首选工位与车间冲突时**以车间为准**（车间是物理约束，首选只是偏好）；② 先按车间筛候选、再按每台工位并行度折算（与 3B 正交，不重复折算）；③ 改车间只影响之后的排程，已 `APPLIED` 的方案不回算。未排原因的文案优先用排程服务自己拼的 `blockedNotes`（`工序「X」未排程：车间「Y」内没有类型为 T 的可用工位`），调度器的通用「无可用工位」只作兜底。`PUT /base/operations/{id}` 传不存在的车间抛 `10001 车间不存在：X`，传 `null` 走显式 `lambdaUpdate().set(workshopId, null)`（`updateById` 跳 null，否则清不掉）。前端工序页加「车间」列（空显示「不限」）+ 表单「归属车间」下拉（clearable，占位「空 = 不限，全厂按类型挑工位」），`CrudList` 的 select 字段新增 `clearable` / `placeholder` 配置位；排程页脚注补「不跨车间兜底」。设计见 `docs/aps-workshop-pool-design.md`（§8 验收记录）
 
-**测试**：311 个 `@Test`，48 个测试类——**MRP 毛需求流程 8（M24-A）**、**车间资源池流程 8（M23-APS3C）**、**工位并行产能算法 8（M23-APS3B）**、**工位并行产能流程 6（M23-APS3B）**、产能负荷算法 7（M23-APS3A）、产能负荷流程 9（M23-APS3A）、倒排算法 10（M23-APS2）、倒排流程 11（M23-APS2）、排程算法 10（M23-APS1）、排程流程 15（M23-APS1，含 APS-3B 的接管 2）、制造费用 5（M22-C-2）、人工成本 6（M22-C-1）、产成品成本重估 3（M22-B）、产成品材料成本 4（M22-A）、倒冲净额 6、净需求推送 10（含 M12-A 进度合并/降级 2）、净需求汇总 11（含 M12-B 扣在途/在途未知 2）、多级 BOM 展开 8、BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 9（含红冲投递 1、M17 生产日期透传 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 6（含 M17 生产日期 1）、倒冲差异补领 5、退料原因 4（M19）、生产报废 6（M20）、用料成本 5（M21-B）、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
+**测试**：319 个 `@Test`，49 个测试类——**MRP 净需求流程 8（M24-B）**、**MRP 毛需求流程 8（M24-A）**、**车间资源池流程 8（M23-APS3C）**、**工位并行产能算法 8（M23-APS3B）**、**工位并行产能流程 6（M23-APS3B）**、产能负荷算法 7（M23-APS3A）、产能负荷流程 9（M23-APS3A）、倒排算法 10（M23-APS2）、倒排流程 11（M23-APS2）、排程算法 10（M23-APS1）、排程流程 15（M23-APS1，含 APS-3B 的接管 2）、制造费用 5（M22-C-2）、人工成本 6（M22-C-1）、产成品成本重估 3（M22-B）、产成品材料成本 4（M22-A）、倒冲净额 6、净需求推送 10（含 M12-A 进度合并/降级 2）、净需求汇总 11（含 M12-B 扣在途/在途未知 2）、多级 BOM 展开 8、BOM 投入工序倒冲 6、采集信号 11（含状态区间 3）、设备 OEE 6、采集认证 5、报表计算 12、领料发料 11（含红冲 3）、HTTP 端到端 8、Outbox 投递 9（含红冲投递 1、M17 生产日期透传 1）、物料同步 7、制造 BOM 7、Outbox 运维 5、报表接口 5、倒冲 5、领料建议 4、退料 5、质量流程 5、完工质检载荷 6（含 M17 生产日期 1）、倒冲差异补领 5、退料原因 4（M19）、生产报废 6（M20）、用料成本 5（M21-B）、齐套校验 4、Demo 4、签名 3、工单流程 3、追溯流程 3、用料差异 3、M1 集成 2、冒烟 2。
 
 **前端质量**：19 个页面；ID 传参全链路字符串（后端按值域序列化 + 前端文本输入）；业务错误由拦截器统一提示，页面只用 `catch` 复位状态；`public/favicon.svg` 消掉 404 噪声。
 
@@ -263,6 +265,8 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 **真机验收（M23-APS3B 并行产能）**：V35 迁移成功（`Migrating schema "public" to version "35 - station capacity"`）。工单 `WO202612180008`（50 件、两序 5 / 2 分钟）在 `ST-M9A` capacity=1 时 OP10 `12-22 10:30 → 12-23 10:40`、OP20 收在 `12-24 08:20`；改成 2 后 OP10 `12-22 10:30 → 12-23 08:35`、OP20 `08:35 → 09:25`（单段墙钟正好减半），`ApsItemView.capacity` 回显 2；负荷 `/aps/load` 落在 `12-21 70/240`、`12-22 160/240`、`12-23 85/240`，格子 `capacity=2`，换算回工作分钟与改动前一致（没折两次）。接管缺陷复验：`SC20261218024`（2 工单 4 工序）应用后再只重排 `WO202612180008` 得 `SC20261218025`，`itemCount=4 / orderCount=2`，两条 `WO202612160002` 明细带「沿用 SC20261218024 的计划：…」且无二次嵌套，负荷仍为 70 / 160 / 85（合计 315）。浏览器 26 断言全绿（工位页 `×2`→改 1 变「串行」→改回 `×2`、方案头「工单 2 张 · 工序 4 道」、明细 `×2` 与沿用说明、负荷 `×2 并行` 与 ÷ N 脚注、零 pageerror / 零 4xx），脚本 `/tmp/pw/browser-aps3b.cjs`，截图 `/tmp/aps3b-station-capacity.png`
 
 **真机验收（M24-A MRP 毛需求）**：ERP 重启触发 V36（`Migrating schema "public" to version "36 - sales order delivery date"`），`sales_order(_item).delivery_date` 与两个索引进库；给 MES 应用补 `sales:read` 后签名 GET `/api/v1/open/v1/sales/open-items` 回 2 行（交期 12-25 / 12-22，`dateFallback=false`，`total` 是字符串）。经 API 建 `SO20261219-001`（`MES-E2E-001` 10 @12-25、`MAT-001` 5 @12-22）→ 提交 → 审核，**头冗余交期自动落 12-22**。MES `GET /execution/mrp/sales-demand` 得 `1 单 / 2 行 / 3 物料（自制 2 + 采购 1）`：`MAT-001 25`（顶层 5 + 展开 20）、`MES-E2E-001 10`、`MAT-002 35`（成品 10 + MAT-001 25），`MAT-002` 三条路径含 `MES-E2E-001 > MAT-001 > MAT-002`，与手算一致。浏览器 27 断言全绿（菜单、路由、毛需求口径三条提示、统计四项、两表列头/数值/路径/来源订单、页脚口径、零 pageerror 零 4xx），脚本 `/tmp/pw/browser-m24a.cjs`，截图 `/tmp/m24a-mrp.png`
+
+**真机验收（M24-B MRP 净需求）**：先发现 MES 应用 scopes 缺 `purchase:read` → `/purchase/in-transit` 回「无权限访问」，接口按设计降级成 `inTransitUnknown=true`、BUY 行 `netQty=null`（**配置缺失的表现是「净需求未知」，不是报错**）；补齐后造验收单 `SO20261219-002`（`MES-E2E-001` 500 件，提交→审核，头交期落 12-28）。净需求逐行与手算一致：`MES-E2E-001 510 = 112 库存 + 311 在制 → 净 87`（不算在制应为 398，差 311 即在制）、`MAT-001 1025 − 264 → 761`（自制 `inTransitQty=null`）、`MAT-002 1535 − (244 + 327) → 964`（采购 `wipQty=null`），统计 `shortageCount=3 / satisfiedCount=0 / unknownCount=0`。在途 327 = PO 未收 270 + PR 未转 57；**首轮真机暴露出 ERP 在途把已转单的请购量重复计入**（`MAT-002` 报 364，虚高 37），修 `OpenApiQueryService.purchaseInTransit` 按 `quantity − converted_qty` 计剩余量后归位。浏览器 21 断言全绿（默认净需求、只看缺口默认开、未按时间分桶提示、三行 87/761/964、统计「有缺口 3 / 未知 0」、毛需求列头出现「展开路径」且「净需求」列消失、菜单与标题改「MRP 需求」、零 pageerror 零 4xx），脚本 `/tmp/pw/browser-m24b.cjs`，截图 `/tmp/m24b-mrp.png`
 
 **真机验收（M23-APS3C 车间资源池）**：V36 迁移成功（`Migrating schema "public" to version "36 - operation workshop"`）。开发库造 `WS-ASM 装配车间 / LN-ASM 装配一线 / ST-ASM 装配工位（ASSEMBLE, IDLE）`，原 `ST-M9A` 补 `station_type=ASSEMBLY`。`PUT /base/operations/{id}` 传 `workshopId=999999` → `10001 车间不存在：999999`；`OP10` 绑采集验收车间、`OP20` 绑装配车间后预览 `WO202612180008` 得 `SC20261218026`：`OP10` 落 `ST-M9A`，`OP20` **未排程**并写明 `工序「包装入库」未排程：车间「装配车间」内没有类型为 ASSEMBLY 的可用工位`，**没有**跨车间兜到 `ST-M9A`；把 `OP20` 车间传 `null` 后库里真为 `NULL`，重排 `SC20261218027` 两道工序都回 `ST-M9A`。浏览器 21 断言全绿（工序页「车间」列与「不限」、弹窗「归属车间」选「装配车间」保存后行变、清空保存后回「不限」且接口复核 `null`、排程明细未排说明点名车间与类型、全表只有一处 `ST-M9A`、零 pageerror / 零 4xx），脚本 `/tmp/pw/browser-aps3c.cjs`，截图 `/tmp/aps3c-operation-workshop.png`
 
@@ -315,10 +319,10 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 2. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲（**ERP 侧 M21-C-2 已判定不做**：成本差异统一由成本重估与 5001 净额口径覆盖，这条要么取消、要么改成「只记差异不冲成本」，动手前先与 ERP 口径对一次）
 3. ~~质检库存维度~~（ERP M14 已完成，V28；放行已由 M15 自动完成，无需人工开转移单）
 4. APS-3 余下分段（见 `docs/aps-scheduling-design.md` §7）：**3A 产能负荷图、3B 工位并行产能、3C 车间资源池已完成**；3D 插单增量重排暂缓（用户已决定不做）
-5. MRP 后续分段（见 `docs/mrp-sales-demand-design.md` §7）：**M24-A 毛需求已完成**；M24-B 抵减（现库存跨仓汇总 + 采购在途 + 在制余量 → 净需求）、M24-C 落单（建议转子工单、采购建议转请购单，复用 M11-C 推送链路）、M24-D 安全库存/时间围栏/预测，均待定
+5. MRP 后续分段（见 `docs/mrp-sales-demand-design.md` §7、`docs/mrp-net-demand-design.md`）：**M24-A 毛需求、M24-B 净需求抵减已完成**；M24-C 落单（建议转子工单、采购建议转请购单，复用 M11-C 推送链路）、M24-D 安全库存/时间围栏/预测，均待定
 6. （M13-D 候选，已决定暂缓）与 ERP 合并部署：共享 network + 顶层 `deploy-all.sh` + 开放平台应用种子，见 `docs/deploy-design.md` §8
 
-**验收标准**：`mvn test` 通过（311 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
+**验收标准**：`mvn test` 通过（319 tests）；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。
 
 ## 8. AI 开发工作流约定
 
@@ -351,5 +355,6 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 96. **列表断言不要用 `includes` 找行**：自制件表里 `MAT-001` 行的「展开路径」含 `MES-E2E-001 > MAT-001`，用 `rows.find(t => t.includes('MES-E2E-001'))` 会命中 `MAT-001` 那一行，得到「第二行不存在」的假失败。按行首列前缀匹配（`t.trim().startsWith(code)`）
 97. **ERP 分页响应的 `total` 是字符串**：`Long` 被序列化成 `"2"`，MES 客户端翻页只看 `records` 是否满页，别去 `pageData.getTotal()` 做算术
 98. **Vite dev server 只监听 `localhost`（IPv6）**：Playwright 用 `http://127.0.0.1:5174` 会 `ERR_CONNECTION_REFUSED`，浏览器回归脚本的 BASE 一律写 `http://localhost:5174`；用 `curl 127.0.0.1` 探活也会得到 000，别误判成前端没起来
-
-
+99. **在途算「未转单的请购量」必须扣 `converted_qty`**：M12-F 让请购单可以部分转单，行上的 `quantity` 还是原申请量，`converted_qty` 才是已经变成 PO 的部分。按 `quantity` 全家会让「已转成 PO」的量既在 PR 全量里、又在 PO 未收差额里各算一次（真机 `MAT-002` 在途 364 vs 实际 327，净需求被低估 37）。凡是从「申请量」汇总到「在途」的地方，一律 `quantity − converted_qty` 且剩余 ≤ 0 的行不计
+100. **开放平台 scope 少一个，表现是「业务数据未知」而不是报错**：MES 应用缺 `purchase:read` 时 `/purchase/in-transit` 回「无权限访问」，服务层按设计降级成 `inTransitUnknown=true`、BUY 行净需求为空——页面看着像「没算出来」，日志里只有一条 WARN。部署或换应用密钥后，先核对 `sys_open_app.scopes` 是否含 `base:read,inventory:read,purchase:read,sales:read`（MES 侧读接口全部需要）
+101. **默认口径要按「用户下一步动作」定，不是按「功能上线顺序」定**：MRP 页先有毛需求，加净需求后排第一的是毛需求——但计划员进页面是为了下决定（净需求），毛需求只是核对构成。默认口径放净需求，毛需求留作切换；菜单名同理，从「MRP 毛需求」改成「MRP 需求」（否则页面里一半是净需求、菜单却写着毛需求）

@@ -14,6 +14,7 @@ import com.yichen.mes.openapi.dto.ErpRequisitionRequest;
 import com.yichen.mes.openapi.dto.ErpRequisitionResponse;
 import com.yichen.mes.openapi.dto.ErpSalesItemDto;
 import com.yichen.mes.openapi.dto.ErpStockDto;
+import com.yichen.mes.openapi.dto.ErpStockSummaryDto;
 import com.yichen.mes.openapi.dto.QualityReleaseRequest;
 import com.yichen.mes.openapi.dto.QualityReleaseResponse;
 import com.yichen.mes.openapi.dto.StockWriteRequest;
@@ -88,6 +89,14 @@ public class ErpOpenApiClient {
 
     /** 产成品成本重估（ERP M22-B 写接口，scope inventory:write） */
     static final String COST_ADJUST_PATH = "/api/v1/open/v1/inventory/cost-adjust";
+
+    /** 按物料汇总库存（ERP 读接口，scope inventory:read，M24-B） */
+    static final String STOCK_SUMMARY_PATH = "/api/v1/open/v1/inventory/stock-summary";
+
+    /** 库存汇总单批上限（与 ERP 契约一致）与最多批数：防止物料爆炸时无限请求 */
+    private static final int STOCK_SUMMARY_BATCH = 50;
+
+    private static final int MAX_STOCK_SUMMARY_BATCHES = 20;
 
     private final ErpIntegrationProperties properties;
     private final ObjectMapper objectMapper;
@@ -228,6 +237,43 @@ public class ErpOpenApiClient {
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 采购在途响应解析失败：" + e.getMessage(), false);
         }
+    }
+
+    /**
+     * 按物料批量拉库存汇总（M24-B）：ERP 单次最多 50 个物料，这里按 50 分批，
+     * 最多 {@value #MAX_STOCK_SUMMARY_BATCHES} 批；超过直接报错而不是静默只查前 N 个
+     * （「以为抵了全部库存其实只抵了一部分」会让净需求偏大，属于静默错账）。
+     */
+    public List<ErpStockSummaryDto> fetchStockSummary(List<Long> materialIds) {
+        List<Long> wanted = materialIds == null ? List.of() : materialIds.stream()
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (wanted.isEmpty()) {
+            return List.of();
+        }
+        int limit = STOCK_SUMMARY_BATCH * MAX_STOCK_SUMMARY_BATCHES;
+        if (wanted.size() > limit) {
+            throw new ErpCallException(-1, "库存汇总一次最多 " + limit + " 个物料，本次 " + wanted.size() + " 个", false);
+        }
+        List<ErpStockSummaryDto> all = new ArrayList<>(wanted.size());
+        for (int start = 0; start < wanted.size(); start += STOCK_SUMMARY_BATCH) {
+            List<Long> batch = wanted.subList(start, Math.min(start + STOCK_SUMMARY_BATCH, wanted.size()));
+            Map<String, String> query = new LinkedHashMap<>();
+            query.put("materialIds", batch.stream().map(String::valueOf)
+                    .collect(java.util.stream.Collectors.joining(",")));
+            JsonNode data = get(STOCK_SUMMARY_PATH, query);
+            if (data == null || data.isNull()) {
+                continue;
+            }
+            try {
+                all.addAll(objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                        .constructCollectionType(List.class, ErpStockSummaryDto.class)));
+            } catch (Exception e) {
+                throw new ErpCallException(-1, "ERP 库存汇总响应解析失败：" + e.getMessage(), false);
+            }
+        }
+        return all;
     }
 
     /** 查某物料在某仓的结存；无记录返回 null（不是 0，调用方按“未知”处理） */

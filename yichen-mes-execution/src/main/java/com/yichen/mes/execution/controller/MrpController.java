@@ -32,4 +32,16 @@ public class MrpController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         return Result.ok(mrpPlanService.salesDemand(from, to));
     }
+
+    /**
+     * 净需求（M24-B）：毛需求抵减现库存 + 采购在途 / 在制余量。
+     * 库存/在途未知时对应行 netQty=null（不显示 0，更不能当库存为 0 下单）。
+     */
+    @GetMapping("/net-demand")
+    @PreAuthorize("hasAuthority('exe:workorder')")
+    public Result<MrpResult> netDemand(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return Result.ok(mrpPlanService.netDemand(from, to));
+    }
 }

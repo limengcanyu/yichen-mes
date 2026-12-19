@@ -47,4 +47,24 @@ public class MrpResult {
 
     /** 口径提示（无 BOM 按采购处理等） */
     private List<String> notes = new ArrayList<>();
+
+    // ---------------- 净需求（M24-B） ----------------
+
+    /** true = 已抵减供给（净需求口径）；false = 毛需求 */
+    private boolean netMode;
+
+    /** 库存未知（ERP 未启用/调用失败）：全部行 netQty=null，不能当 0 抵减 */
+    private boolean stockUnknown;
+
+    /** 在途未知：仅有采购件受影响（这些行 netQty=null），自制件照常 */
+    private boolean inTransitUnknown;
+
+    /** 有缺口的物料数（netQty > 0） */
+    private Integer shortageCount = 0;
+
+    /** 已满足的物料数（netQty = 0） */
+    private Integer satisfiedCount = 0;
+
+    /** 未知的物料数（netQty = null） */
+    private Integer unknownCount = 0;
 }

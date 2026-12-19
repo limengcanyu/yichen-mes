@@ -11,7 +11,11 @@ import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.dto.MrpLine;
 import com.yichen.mes.execution.dto.MrpResult;
 import com.yichen.mes.execution.dto.MrpSkip;
+import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.MrpPlanService;
+import com.yichen.mes.execution.stock.MaterialInTransitPort;
+import com.yichen.mes.execution.stock.MaterialStockSummaryPort;
 import com.yichen.mes.execution.stock.SalesDemandLine;
 import com.yichen.mes.execution.stock.SalesDemandPort;
 import lombok.RequiredArgsConstructor;
@@ -23,17 +27,23 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
- * MRP 毛需求（M24-A）：销售订单待交行 → 按物料合并 → 逐层 BOM 展开 → 自制件 / 采购件两张清单。
+ * MRP：销售订单待交行 → 按物料合并 → 逐层 BOM 展开 → 自制件 / 采购件两张清单。
  *
- * <p>口径唯一：展开一律走 {@link BomService#explode}，本类不重写用量公式；
- * 毛需求不减任何供给（库存/在途/在制），净需求在 M24-B 补齐。
+ * <p><b>毛需求（M24-A）</b>：不减任何供给。展开一律走 {@link BomService#explode}，本类不重写用量公式。
+ *
+ * <p><b>净需求（M24-B）</b>：毛需求抵减三类供给——
+ * 现库存（ERP 跨仓可用量，MAKE/BUY 都抵）、采购在途（仅 BUY）、在制余量（仅 MAKE）。
+ * 未知（库存/在途查不到）时 {@code netQty=null}，<b>绝不能当 0 抵减</b>（会重复采购），
+ * 也不能用毛需求顶替（会被读成「库存为 0」）。
  */
 @Slf4j
 @Service
@@ -46,12 +56,40 @@ public class MrpPlanServiceImpl implements MrpPlanService {
 
     private static final int MAX_PATHS = 3;
 
+    /** 在制只算已下达工单：CREATED/SCHEDULED 未下达、COMPLETED/CLOSED/CANCELED 不再产出 */
+    private static final List<String> WIP_STATUSES = List.of("RELEASED", "IN_PROGRESS", "ON_HOLD");
+
+    private static final String UNKNOWN_STOCK = "STOCK";
+
+    private static final String UNKNOWN_IN_TRANSIT = "IN_TRANSIT";
+
     private final SalesDemandPort salesDemandPort;
+    private final MaterialStockSummaryPort stockSummaryPort;
+    private final MaterialInTransitPort inTransitPort;
     private final BomService bomService;
     private final BomMapper bomMapper;
+    private final WorkOrderMapper workOrderMapper;
 
     @Override
     public MrpResult salesDemand(LocalDate from, LocalDate to) {
+        return expand(from, to);
+    }
+
+    @Override
+    public MrpResult netDemand(LocalDate from, LocalDate to) {
+        MrpResult result = expand(from, to);
+        result.setNetMode(true);
+        // 需求本身未知时没有可抵减的对象，直接返回（erpMissing 已置）
+        if (result.isErpMissing()) {
+            return result;
+        }
+        applySupply(result);
+        return result;
+    }
+
+    // ---------------- 展开（毛需求，M24-A） ----------------
+
+    private MrpResult expand(LocalDate from, LocalDate to) {
         LocalDate start = from != null ? from : LocalDate.now();
         LocalDate end = to != null ? to : start.plusDays(DEFAULT_WINDOW_DAYS);
         if (end.isBefore(start)) {
@@ -174,6 +212,129 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         return result;
     }
 
+    // ---------------- 抵减（净需求，M24-B） ----------------
+
+    /**
+     * 供给抵减。顺序与口径见 docs/mrp-net-demand-design.md §3：
+     * 自制件 = 库存 + 在制，采购件 = 库存 + 在途；未知置 null 而不是 0。
+     */
+    private void applySupply(MrpResult result) {
+        List<MrpLine> makes = result.getMakeLines();
+        List<MrpLine> buys = result.getBuyLines();
+        if (makes.isEmpty() && buys.isEmpty()) {
+            return;
+        }
+        List<Long> allIds = new ArrayList<>(makes.size() + buys.size());
+        for (MrpLine line : makes) {
+            allIds.add(line.getMaterialId());
+        }
+        for (MrpLine line : buys) {
+            allIds.add(line.getMaterialId());
+        }
+        List<Long> materialIds = allIds.stream().filter(Objects::nonNull).distinct().toList();
+
+        // 1) 现库存（跨仓汇总）：null = 未知
+        Map<Long, BigDecimal> stock = stockSummaryPort.availableByMaterials(materialIds);
+        if (stock == null) {
+            result.setStockUnknown(true);
+        }
+
+        // 2) 采购在途：只有存在采购件才查（自制件与在途无关，避免无谓请求）
+        Map<Long, BigDecimal> inTransit = Map.of();
+        if (!buys.isEmpty()) {
+            List<Long> buyIds = buys.stream().map(MrpLine::getMaterialId)
+                    .filter(Objects::nonNull).distinct().toList();
+            try {
+                Map<Long, BigDecimal> fetched = inTransitPort.inTransit(buyIds);
+                if (fetched != null) {
+                    inTransit = fetched;
+                }
+            } catch (RuntimeException e) {
+                // 在途查不到只影响采购件；自制件照常算，不能整页拖成未知
+                log.warn("MRP 查询采购在途失败，采购件净需求按未知处理：{}", e.getMessage());
+                result.setInTransitUnknown(true);
+            }
+        }
+
+        // 3) 在制余量：只有自制件才查（本地库，失败直接抛，不静默）
+        Map<Long, BigDecimal> wip = queryWip(makes);
+
+        int shortage = 0;
+        int satisfied = 0;
+        int unknown = 0;
+        for (MrpLine line : makes) {
+            BigDecimal stockQty = stock == null ? null : nz(stock.get(line.getMaterialId()));
+            line.setStockQty(stockQty);
+            line.setWipQty(nz(wip.get(line.getMaterialId())));
+            if (stockQty == null) {
+                line.setUnknownReason(UNKNOWN_STOCK);
+                unknown++;
+                continue;
+            }
+            BigDecimal supply = stockQty.add(line.getWipQty());
+            line.setSupplyQty(supply);
+            line.setNetQty(nonNegative(line.getDemandQty().subtract(supply)));
+            if (line.getNetQty().signum() > 0) {
+                shortage++;
+            } else {
+                satisfied++;
+            }
+        }
+        for (MrpLine line : buys) {
+            BigDecimal stockQty = stock == null ? null : nz(stock.get(line.getMaterialId()));
+            line.setStockQty(stockQty);
+            BigDecimal transitQty = result.isInTransitUnknown() ? null
+                    : nz(inTransit.get(line.getMaterialId()));
+            line.setInTransitQty(transitQty);
+            if (stockQty == null) {
+                // 库存未知更基础：即使有在途也说不清净需求
+                line.setUnknownReason(UNKNOWN_STOCK);
+                unknown++;
+                continue;
+            }
+            if (transitQty == null) {
+                line.setUnknownReason(UNKNOWN_IN_TRANSIT);
+                unknown++;
+                continue;
+            }
+            BigDecimal supply = stockQty.add(transitQty);
+            line.setSupplyQty(supply);
+            line.setNetQty(nonNegative(line.getDemandQty().subtract(supply)));
+            if (line.getNetQty().signum() > 0) {
+                shortage++;
+            } else {
+                satisfied++;
+            }
+        }
+        result.setShortageCount(shortage);
+        result.setSatisfiedCount(satisfied);
+        result.setUnknownCount(unknown);
+    }
+
+    /** 在制余量：已下达工单 plan − 完工 − 报废，下限 0；同一物料多张工单相加 */
+    private Map<Long, BigDecimal> queryWip(List<MrpLine> makes) {
+        List<Long> ids = makes.stream().map(MrpLine::getMaterialId)
+                .filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<WorkOrder> orders = workOrderMapper.selectList(Wrappers.<WorkOrder>lambdaQuery()
+                .in(WorkOrder::getProductMaterialId, ids)
+                .in(WorkOrder::getStatus, WIP_STATUSES)
+                .select(WorkOrder::getProductMaterialId, WorkOrder::getPlanQty,
+                        WorkOrder::getProducedQty, WorkOrder::getScrapQty));
+        Map<Long, BigDecimal> map = new HashMap<>();
+        for (WorkOrder order : orders) {
+            BigDecimal remain = nz(order.getPlanQty())
+                    .subtract(nz(order.getProducedQty()))
+                    .subtract(nz(order.getScrapQty()));
+            if (remain.signum() > 0) {
+                map.merge(order.getProductMaterialId(), remain, BigDecimal::add);
+            }
+        }
+        return map;
+    }
+
     // ---------------- 私有方法 ----------------
 
     /** 同一物料在展开树里出现多次要合并：数量相加、层级取最浅、路径去重留 3 条 */
@@ -238,6 +399,14 @@ public class MrpPlanServiceImpl implements MrpPlanService {
 
     private String displayCode(TopDemand top) {
         return top.code != null ? top.code : String.valueOf(top.materialId);
+    }
+
+    private static BigDecimal nz(BigDecimal v) {
+        return v == null ? BigDecimal.ZERO : v;
+    }
+
+    private static BigDecimal nonNegative(BigDecimal v) {
+        return v.signum() < 0 ? BigDecimal.ZERO : v;
     }
 
     /** 顶层需求（按物料合并后的销售需求） */

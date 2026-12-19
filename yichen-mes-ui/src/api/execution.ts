@@ -66,9 +66,11 @@ export const exceptionApi = {
     request.post(`${base}/exceptions/${id}/close`, null, { params: { resolution } })
 }
 
-/** MRP 毛需求（M24-A）：ERP 待交销售订单行 → 逐层 BOM 展开 */
+/** MRP 毛需求（M24-A）/ 净需求（M24-B）：ERP 待交销售订单行 → 逐层 BOM 展开 → 抵减库存/在途/在制 */
 export const mrpApi = {
-  salesDemand: (params: { from?: string; to?: string }) => request.get(`${base}/mrp/sales-demand`, { params })
+  salesDemand: (params: { from?: string; to?: string }) => request.get(`${base}/mrp/sales-demand`, { params }),
+  /** 净需求（M24-B）：毛需求抵减现库存 + 采购在途 / 在制余量；未知行 netQty=null */
+  netDemand: (params: { from?: string; to?: string }) => request.get(`${base}/mrp/net-demand`, { params })
 }
 
 /** 计划接口：跨工单净需求汇总（对标 SAP MD04） */

@@ -45,4 +45,24 @@ public class MrpLine {
 
     /** 代表性展开路径（至多 3 条） */
     private List<String> paths = new ArrayList<>();
+
+    // ---------------- 净需求（M24-B） ----------------
+
+    /** 现库存（ERP 跨仓汇总可用量）；null = 库存未知，不能当 0 */
+    private BigDecimal stockQty;
+
+    /** 采购在途（仅采购件有值；自制件恒为 null，不是 0） */
+    private BigDecimal inTransitQty;
+
+    /** 在制余量（仅自制件有值；只算已下达工单，plan − 完工 − 报废，下限 0） */
+    private BigDecimal wipQty;
+
+    /** 供给合计 = 库存 + 在途/在制；null = 供给未知 */
+    private BigDecimal supplyQty;
+
+    /** 净需求 = max(0, 毛需求 − 供给)；null = 未知（未知不能显示成 0 或毛需求） */
+    private BigDecimal netQty;
+
+    /** 未知原因：STOCK（库存未知）/ IN_TRANSIT（在途未知）；null = 已知 */
+    private String unknownReason;
 }

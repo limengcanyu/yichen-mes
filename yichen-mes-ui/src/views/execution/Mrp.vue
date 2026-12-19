@@ -1,10 +1,17 @@
 <template>
   <el-card>
     <div class="toolbar">
+      <el-radio-group v-model="mode" class="mode" @change="load">
+        <el-radio-button label="gross">毛需求</el-radio-button>
+        <el-radio-button label="net">净需求</el-radio-button>
+      </el-radio-group>
       <el-date-picker v-model="range" type="daterange" unlink-panels value-format="YYYY-MM-DD"
-        start-placeholder="交期起" end-placeholder="交期止" style="width: 260px" @change="load" />
-      <el-button type="primary" style="margin-left: 12px" :loading="loading" @click="load">计算毛需求</el-button>
+        start-placeholder="交期起" end-placeholder="交期止" style="width: 260px; margin-left: 12px" @change="load" />
+      <el-button type="primary" style="margin-left: 12px" :loading="loading" @click="load">
+        {{ mode === 'net' ? '计算净需求' : '计算毛需求' }}
+      </el-button>
       <el-button style="margin-left: 8px" :disabled="!allLines.length" @click="exportCsv">导出 CSV</el-button>
+      <el-checkbox v-if="mode === 'net'" v-model="onlyShortage" style="margin-left: 12px">只看缺口</el-checkbox>
     </div>
 
     <el-alert v-if="result.erpMissing" type="error" :closable="false" show-icon class="tip"
@@ -12,10 +19,34 @@
       <div class="tip-line">{{ result.message }}。这不是「没有需求」，请先确认开放平台连通性与 sales:read 权限。</div>
     </el-alert>
 
-    <el-alert type="warning" :closable="false" show-icon class="tip" title="这里出的是毛需求：不减库存、不减在途、不减在制">
+    <el-alert v-if="mode === 'net' && result.stockUnknown" type="error" :closable="false" show-icon class="tip"
+      title="库存未知：净需求无法计算">
       <div class="tip-line">
-        毛需求 = 待交销售订单行按 BOM 逐层展开的需求量（含各层损耗）。抵减供给后的净需求在 M24-B 提供，
-        当前请勿直接照此下单，否则仓里已有的货会被重复采购。
+        ERP 库存查询失败（超时/签名/权限），所有行的净需求显示为「—」而不是 0。
+        库存未知时当 0 抵减会导致重复采购，请先排查开放平台连通性再刷新。
+      </div>
+    </el-alert>
+
+    <el-alert v-if="mode === 'net' && result.inTransitUnknown && !result.stockUnknown" type="error"
+      :closable="false" show-icon class="tip" title="采购在途未知：采购件净需求无法计算">
+      <div class="tip-line">
+        在途查询失败，采购件的净需求显示为「—」；自制件不受影响，照常抵减库存与在制。
+      </div>
+    </el-alert>
+
+    <el-alert v-if="mode === 'gross'" type="warning" :closable="false" show-icon class="tip"
+      title="这里出的是毛需求：不减库存、不减在途、不减在制">
+      <div class="tip-line">
+        毛需求 = 待交销售订单行按 BOM 逐层展开的需求量（含各层损耗）。请切换到「净需求」再做下单决策，
+        否则仓里已有的货会被重复采购。
+      </div>
+    </el-alert>
+
+    <el-alert v-else type="warning" :closable="false" show-icon class="tip"
+      title="净需求：已抵减现库存 + 采购在途 / 在制余量；未按时间分桶">
+      <div class="tip-line">
+        自制件 = 库存 + 在制余量（只算已下达工单：下达/生产中/暂停），采购件 = 库存 + 采购在途。
+        质检/冻结库存不算可用。<b>供给未按交期分桶</b>：远期货也会抵近期缺口，请结合交期人工复核。
       </div>
     </el-alert>
 
@@ -28,6 +59,11 @@
       <el-statistic title="需求行" :value="result.demandLineCount" />
       <el-statistic title="自制件" :value="result.makeCount" />
       <el-statistic title="采购件" :value="result.buyCount" />
+      <template v-if="mode === 'net'">
+        <el-statistic title="有缺口" :value="result.shortageCount" />
+        <el-statistic title="已满足" :value="result.satisfiedCount" />
+        <el-statistic title="未知" :value="result.unknownCount" />
+      </template>
     </div>
 
     <el-alert v-if="result.notes.length || result.skipped.length" type="warning" :closable="false"
@@ -38,46 +74,82 @@
       <div v-for="(n, i) in result.notes" :key="`n${i}`" class="tip-line">{{ n }}</div>
     </el-alert>
 
-    <el-divider content-position="left">自制件毛需求（需要开工）</el-divider>
-    <el-table :data="result.makeLines" v-loading="loading" border size="small" empty-text="没有自制件需求">
+    <el-divider content-position="left">{{ mode === 'net' ? '自制件净需求（需要开工）' : '自制件毛需求（需要开工）' }}</el-divider>
+    <el-table :data="makeRows" v-loading="loading" border size="small" empty-text="没有自制件需求">
       <el-table-column prop="materialCode" label="物料编码" min-width="130" />
-      <el-table-column prop="materialName" label="物料名称" min-width="150" show-overflow-tooltip />
-      <el-table-column prop="unit" label="单位" width="70" />
-      <el-table-column label="毛需求" width="120" align="right">
+      <el-table-column prop="materialName" label="物料名称" min-width="140" show-overflow-tooltip />
+      <el-table-column prop="unit" label="单位" width="60" />
+      <el-table-column label="毛需求" width="100" align="right">
         <template #default="{ row }"><span class="qty">{{ fmt(row.demandQty) }}</span></template>
       </el-table-column>
-      <el-table-column label="层级" width="70" align="center">
+      <template v-if="mode === 'net'">
+        <el-table-column label="库存" width="95" align="right">
+          <template #default="{ row }"><span class="supply">{{ fmt(row.stockQty) }}</span></template>
+        </el-table-column>
+        <el-table-column label="在制" width="95" align="right">
+          <template #default="{ row }"><span class="supply">{{ fmt(row.wipQty) }}</span></template>
+        </el-table-column>
+        <el-table-column label="净需求" width="105" align="right">
+          <template #default="{ row }"><span class="qty net">{{ fmt(row.netQty) }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="85" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.netQty === null || row.netQty === undefined" type="warning" size="small">未知</el-tag>
+            <el-tag v-else-if="Number(row.netQty) > 0" type="danger" size="small">缺口</el-tag>
+            <el-tag v-else type="success" size="small">满足</el-tag>
+          </template>
+        </el-table-column>
+      </template>
+      <el-table-column v-if="mode === 'gross'" label="层级" width="70" align="center">
         <template #default="{ row }">{{ row.minLevel }}</template>
       </el-table-column>
-      <el-table-column label="需求日" width="120">
+      <el-table-column label="需求日" width="115">
         <template #default="{ row }">{{ row.earliestDate || '—' }}</template>
       </el-table-column>
-      <el-table-column label="来源订单" min-width="200" show-overflow-tooltip>
+      <el-table-column label="来源订单" min-width="180" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.orderNos || []).join('、') || '—' }}</template>
       </el-table-column>
-      <el-table-column label="展开路径" min-width="240" show-overflow-tooltip>
+      <el-table-column v-if="mode === 'gross'" label="展开路径" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.paths || []).join('；') || '—' }}</template>
       </el-table-column>
     </el-table>
 
-    <el-divider content-position="left">采购件毛需求（需要买料）</el-divider>
-    <el-table :data="result.buyLines" v-loading="loading" border size="small" empty-text="没有采购件需求">
+    <el-divider content-position="left">{{ mode === 'net' ? '采购件净需求（需要买料）' : '采购件毛需求（需要买料）' }}</el-divider>
+    <el-table :data="buyRows" v-loading="loading" border size="small" empty-text="没有采购件需求">
       <el-table-column prop="materialCode" label="物料编码" min-width="130" />
-      <el-table-column prop="materialName" label="物料名称" min-width="150" show-overflow-tooltip />
-      <el-table-column prop="unit" label="单位" width="70" />
-      <el-table-column label="毛需求" width="120" align="right">
+      <el-table-column prop="materialName" label="物料名称" min-width="140" show-overflow-tooltip />
+      <el-table-column prop="unit" label="单位" width="60" />
+      <el-table-column label="毛需求" width="100" align="right">
         <template #default="{ row }"><span class="qty">{{ fmt(row.demandQty) }}</span></template>
       </el-table-column>
-      <el-table-column label="层级" width="70" align="center">
+      <template v-if="mode === 'net'">
+        <el-table-column label="库存" width="95" align="right">
+          <template #default="{ row }"><span class="supply">{{ fmt(row.stockQty) }}</span></template>
+        </el-table-column>
+        <el-table-column label="在途" width="95" align="right">
+          <template #default="{ row }"><span class="supply">{{ fmt(row.inTransitQty) }}</span></template>
+        </el-table-column>
+        <el-table-column label="净需求" width="105" align="right">
+          <template #default="{ row }"><span class="qty net">{{ fmt(row.netQty) }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="85" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.netQty === null || row.netQty === undefined" type="warning" size="small">未知</el-tag>
+            <el-tag v-else-if="Number(row.netQty) > 0" type="danger" size="small">缺口</el-tag>
+            <el-tag v-else type="success" size="small">满足</el-tag>
+          </template>
+        </el-table-column>
+      </template>
+      <el-table-column v-if="mode === 'gross'" label="层级" width="70" align="center">
         <template #default="{ row }">{{ row.minLevel }}</template>
       </el-table-column>
-      <el-table-column label="需求日" width="120">
+      <el-table-column label="需求日" width="115">
         <template #default="{ row }">{{ row.earliestDate || '—' }}</template>
       </el-table-column>
-      <el-table-column label="来源订单" min-width="200" show-overflow-tooltip>
+      <el-table-column label="来源订单" min-width="180" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.orderNos || []).join('、') || '—' }}</template>
       </el-table-column>
-      <el-table-column label="展开路径" min-width="240" show-overflow-tooltip>
+      <el-table-column v-if="mode === 'gross'" label="展开路径" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.paths || []).join('；') || '—' }}</template>
       </el-table-column>
     </el-table>
@@ -86,6 +158,9 @@
       口径：需求源 = ERP 已审核销售订单里未交完的行（按交期窗口筛选）；同物料多行合并、交期取最早。
       展开一律走制造 BOM 多级展开（损耗逐层累乘），「有生效 BOM = 自制，无 = 采购」；
       无 BOM 的顶层物料按采购处理，并在上方提示里点名。
+      <template v-if="mode === 'net'">
+        净需求 = max(0, 毛需求 − 供给)；供给未知时净需求留空（「—」），不会按 0 抵减。
+      </template>
     </div>
   </el-card>
 </template>
@@ -96,19 +171,28 @@ import { ElMessage } from 'element-plus'
 import { mrpApi } from '@/api/execution'
 import { downloadCsv } from '@/utils/csv'
 
+// 默认进「净需求」：直接给可下单的数；要看需求构成再切毛需求
+const mode = ref<'gross' | 'net'>('net')
+const onlyShortage = ref(true)
 const range = ref<[string, string] | null>(null)
 const loading = ref(false)
 
-const result = reactive({
+const result = reactive<any>({
   from: '',
   to: '',
   erpMissing: false,
   message: '',
+  netMode: false,
+  stockUnknown: false,
+  inTransitUnknown: false,
   orderCount: 0,
   demandLineCount: 0,
   materialCount: 0,
   makeCount: 0,
   buyCount: 0,
+  shortageCount: 0,
+  satisfiedCount: 0,
+  unknownCount: 0,
   makeLines: [] as any[],
   buyLines: [] as any[],
   skipped: [] as any[],
@@ -122,17 +206,29 @@ const fmt = (value: number | string | null) => {
   return String(Number(num.toFixed(4)))
 }
 
+/** 只看缺口：未知行必须留着（它同样需要人去核实），只有「满足」被隐藏 */
+const filterRows = (rows: any[]) => {
+  if (mode.value !== 'net' || !onlyShortage.value) return rows
+  return rows.filter((r) => r.netQty === null || r.netQty === undefined || Number(r.netQty) > 0)
+}
+
+const makeRows = computed(() => filterRows(result.makeLines || []))
+const buyRows = computed(() => filterRows(result.buyLines || []))
+
 const allLines = computed(() =>
-  [...result.makeLines.map((r) => ({ ...r, kind: '自制' })),
-   ...result.buyLines.map((r) => ({ ...r, kind: '采购' }))])
+  [...(result.makeLines || []).map((r: any) => ({ ...r, kind: '自制' })),
+   ...(result.buyLines || []).map((r: any) => ({ ...r, kind: '采购' }))])
 
 async function load() {
   loading.value = true
   try {
-    const data = await mrpApi.salesDemand({
+    const params = {
       from: range.value?.[0] || undefined,
       to: range.value?.[1] || undefined
-    })
+    }
+    const data = mode.value === 'net'
+      ? await mrpApi.netDemand(params)
+      : await mrpApi.salesDemand(params)
     Object.assign(result, data)
   } catch (e: any) {
     ElMessage.error(e?.message || '计算失败')
@@ -142,13 +238,24 @@ async function load() {
 }
 
 function exportCsv() {
-  const header = ['类型', '物料编码', '物料名称', '单位', '毛需求', '层级', '需求日', '来源订单', '展开路径']
-  const rows = allLines.value.map((row) => [
-    row.kind, row.materialCode, row.materialName, row.unit, row.demandQty, row.minLevel,
-    row.earliestDate || '', (row.orderNos || []).join('、'), (row.paths || []).join('；')
-  ])
+  const net = mode.value === 'net'
+  const header = net
+    ? ['类型', '物料编码', '物料名称', '单位', '毛需求', '库存', '在途/在制', '净需求', '状态', '需求日', '来源订单']
+    : ['类型', '物料编码', '物料名称', '单位', '毛需求', '层级', '需求日', '来源订单', '展开路径']
+  const rows = allLines.value.map((row: any) => {
+    if (!net) {
+      return [row.kind, row.materialCode, row.materialName, row.unit, row.demandQty, row.minLevel,
+        row.earliestDate || '', (row.orderNos || []).join('、'), (row.paths || []).join('；')]
+    }
+    const supply = row.kind === '自制' ? row.wipQty : row.inTransitQty
+    const state = row.netQty === null || row.netQty === undefined ? '未知'
+      : Number(row.netQty) > 0 ? '缺口' : '满足'
+    return [row.kind, row.materialCode, row.materialName, row.unit, row.demandQty,
+      row.stockQty ?? '', supply ?? '', row.netQty ?? '', state,
+      row.earliestDate || '', (row.orderNos || []).join('、')]
+  })
   const stamp = new Date().toISOString().slice(0, 10)
-  downloadCsv(`MRP毛需求-${stamp}.csv`, header, rows)
+  downloadCsv(`MRP${net ? '净需求' : '毛需求'}-${stamp}.csv`, header, rows)
 }
 
 onMounted(() => {
@@ -161,6 +268,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  row-gap: 8px;
 }
 
 .tip {
@@ -193,6 +301,14 @@ onMounted(() => {
 
 .qty {
   font-weight: 600;
+}
+
+.qty.net {
+  color: var(--el-color-danger);
+}
+
+.supply {
+  color: var(--el-text-color-secondary);
 }
 
 .hint {
