@@ -26,6 +26,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -133,9 +134,9 @@ class MrpSalesDemandFlowTest extends PostgresIntegrationTest {
     }
 
     @Test
-    @DisplayName("同物料多行销单合并：数量相加、交期取最早、订单号全留")
+    @DisplayName("同物料同交期的多张销单合并：数量相加、订单号全留（不同交期会拆行，见 MrpDemandSplitTest）")
     void mergesTopDemandByMaterial() {
-        SalesStub.lines.add(demand("SO-101", 1L, FG_A, "MR-FG-A", "10", LocalDate.of(2026, 12, 28)));
+        SalesStub.lines.add(demand("SO-101", 1L, FG_A, "MR-FG-A", "10", LocalDate.of(2026, 12, 22)));
         SalesStub.lines.add(demand("SO-102", 1L, FG_A, "MR-FG-A", "5", LocalDate.of(2026, 12, 22)));
 
         MrpResult result = mrpPlanService.salesDemand(from, to);
@@ -166,7 +167,8 @@ class MrpSalesDemandFlowTest extends PostgresIntegrationTest {
     @Test
     @DisplayName("跨订单共用组件：按物料合并数量，层级取最浅，路径最多 3 条")
     void mergesSharedComponents() {
-        SalesStub.lines.add(demand("SO-301", 1L, FG_A, "MR-FG-A", "10", LocalDate.of(2026, 12, 26)));
+        // 两个成品同交期：共用组件才会合并成一行（不同交期按 M24-E 会拆两行）
+        SalesStub.lines.add(demand("SO-301", 1L, FG_A, "MR-FG-A", "10", LocalDate.of(2026, 12, 24)));
         SalesStub.lines.add(demand("SO-302", 1L, FG_C, "MR-FG-C", "4", LocalDate.of(2026, 12, 24)));
 
         MrpResult result = mrpPlanService.salesDemand(from, to);
@@ -259,8 +261,21 @@ class MrpSalesDemandFlowTest extends PostgresIntegrationTest {
         return line;
     }
 
+    /**
+     * 按物料取行。M24-E 起同一物料会按交期拆成多行，这里遇到重复直接报错并点明原因——
+     * 本类用例一律用「单交期 / 同交期」数据，多行的口径由 {@code MrpDemandSplitTest} 覆盖。
+     */
     private Map<Long, MrpLine> byId(List<MrpLine> lines) {
-        return lines.stream().collect(Collectors.toMap(MrpLine::getMaterialId, Function.identity()));
+        Map<Long, MrpLine> map = new LinkedHashMap<>();
+        for (MrpLine line : lines) {
+            MrpLine exist = map.putIfAbsent(line.getMaterialId(), line);
+            if (exist != null) {
+                throw new IllegalStateException("同一物料出现多行（M24-E 按交期拆行），本用例请改用同交期数据："
+                        + line.getMaterialCode() + " " + exist.getEarliestDate()
+                        + " / " + line.getEarliestDate());
+            }
+        }
+        return map;
     }
 
     private Long createBom(String code, Long productId, Long routingId, BomLineRequest... lines) {

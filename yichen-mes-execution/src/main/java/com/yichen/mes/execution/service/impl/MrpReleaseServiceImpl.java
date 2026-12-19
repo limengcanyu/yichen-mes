@@ -320,6 +320,7 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
             mo.setWorkOrderId(created.getId());
             mo.setWorkOrderNo(created.getDocNo());
             mo.setQuantity(line.getNetQty());
+            mo.setDueDate(line.getEarliestDate());
             result.getMakeOrders().add(mo);
             workOrderNos.add(created.getDocNo());
             makeQty = makeQty.add(line.getNetQty());

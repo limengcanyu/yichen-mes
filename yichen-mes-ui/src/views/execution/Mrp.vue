@@ -58,11 +58,14 @@
     </el-alert>
 
     <el-alert v-else type="warning" :closable="false" show-icon class="tip"
-      title="净需求：已抵减现库存 + 采购在途 / 在制余量；未按时间分桶">
+      title="净需求：已抵减现库存 + 采购在途 / 在制余量，供给按需求日分档">
       <div class="tip-line">
         自制件 = 库存 + 在制余量（只算已下达工单：下达/生产中/暂停）+ 已计划（草稿/已排程工单），
-        采购件 = 库存 + 采购在途。质检/冻结库存不算可用。<b>供给未按交期分桶</b>：远期货也会抵近期缺口，请结合交期人工复核。
-        <b>安全库存</b>来自物料同步（ERP 是唯一权威），净需求 = 毛需求 + 安全库存 − 供给；未同步到的新物料按 0 计。
+        采购件 = 库存 + 采购在途。质检/冻结库存不算可用。
+        <b>供给按需求日分档</b>：逐行从早到晚消耗，完工日/交期晚于本行的工单不会抵本行缺口；
+        采购在途只回数量、没有交期，按「随时可用」处理。
+        同一物料多行时，库存/在制/已计划显示的是<b>轮到这一行还能用多少</b>（会逐行递减），不是该物料的总量。
+        <b>安全库存</b>来自物料同步（ERP 是唯一权威），只加在该物料最早一行；净需求 = 毛需求 + 安全库存 − 供给。
       </div>
     </el-alert>
 
@@ -73,14 +76,14 @@
       </div>
       <el-statistic title="涉及订单" :value="result.orderCount" />
       <el-statistic title="需求行" :value="result.demandLineCount" />
-      <el-statistic title="自制件" :value="result.makeCount" />
-      <el-statistic title="采购件" :value="result.buyCount" />
+      <el-statistic title="自制件（行）" :value="result.makeCount" />
+      <el-statistic title="采购件（行）" :value="result.buyCount" />
       <template v-if="mode === 'net'">
-        <el-statistic title="有缺口" :value="result.shortageCount" />
-        <el-statistic title="已满足" :value="result.satisfiedCount" />
-        <el-statistic title="未知" :value="result.unknownCount" />
-        <el-statistic title="可落单" :value="result.releaseableCount" />
-        <el-statistic v-if="fenceDays > 0" title="围栏外" :value="result.fencedCount" />
+        <el-statistic title="有缺口（行）" :value="result.shortageCount" />
+        <el-statistic title="已满足（行）" :value="result.satisfiedCount" />
+        <el-statistic title="未知（行）" :value="result.unknownCount" />
+        <el-statistic title="可落单（行）" :value="result.releaseableCount" />
+        <el-statistic v-if="fenceDays > 0" title="围栏外（行）" :value="result.fencedCount" />
       </template>
     </div>
 
@@ -93,9 +96,14 @@
     </el-alert>
 
     <el-divider content-position="left">{{ mode === 'net' ? '自制件净需求（需要开工）' : '自制件毛需求（需要开工）' }}</el-divider>
-    <el-table :data="makeRows" v-loading="loading" border size="small" empty-text="没有自制件需求">
+    <el-table :data="makeRows" :row-key="rowKey" v-loading="loading" border size="small" empty-text="没有自制件需求">
       <el-table-column prop="materialCode" label="物料编码" min-width="130" />
       <el-table-column prop="materialName" label="物料名称" min-width="140" show-overflow-tooltip />
+      <el-table-column label="需求日" width="110">
+        <template #default="{ row }">
+          <span :class="row.earliestDate ? '' : 'due-missing'">{{ row.earliestDate || '未指定' }}</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="unit" label="单位" width="60" />
       <el-table-column label="毛需求" width="100" align="right">
         <template #default="{ row }"><span class="qty">{{ fmt(row.demandQty) }}</span></template>
@@ -108,13 +116,13 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="库存" width="95" align="right">
+        <el-table-column label="可用库存" width="100" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.stockQty) }}</span></template>
         </el-table-column>
-        <el-table-column label="在制" width="95" align="right">
+        <el-table-column label="可用在制" width="100" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.wipQty) }}</span></template>
         </el-table-column>
-        <el-table-column label="已计划" width="95" align="right">
+        <el-table-column label="可用已计划" width="110" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.plannedQty) }}</span></template>
         </el-table-column>
         <el-table-column label="净需求" width="105" align="right">
@@ -131,9 +139,6 @@
       <el-table-column v-if="mode === 'gross'" label="层级" width="70" align="center">
         <template #default="{ row }">{{ row.minLevel }}</template>
       </el-table-column>
-      <el-table-column label="需求日" width="115">
-        <template #default="{ row }">{{ row.earliestDate || '—' }}</template>
-      </el-table-column>
       <el-table-column label="来源订单" min-width="180" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.orderNos || []).join('、') || '—' }}</template>
       </el-table-column>
@@ -143,9 +148,14 @@
     </el-table>
 
     <el-divider content-position="left">{{ mode === 'net' ? '采购件净需求（需要买料）' : '采购件毛需求（需要买料）' }}</el-divider>
-    <el-table :data="buyRows" v-loading="loading" border size="small" empty-text="没有采购件需求">
+    <el-table :data="buyRows" :row-key="rowKey" v-loading="loading" border size="small" empty-text="没有采购件需求">
       <el-table-column prop="materialCode" label="物料编码" min-width="130" />
       <el-table-column prop="materialName" label="物料名称" min-width="140" show-overflow-tooltip />
+      <el-table-column label="需求日" width="110">
+        <template #default="{ row }">
+          <span :class="row.earliestDate ? '' : 'due-missing'">{{ row.earliestDate || '未指定' }}</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="unit" label="单位" width="60" />
       <el-table-column label="毛需求" width="100" align="right">
         <template #default="{ row }"><span class="qty">{{ fmt(row.demandQty) }}</span></template>
@@ -158,10 +168,10 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="库存" width="95" align="right">
+        <el-table-column label="可用库存" width="100" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.stockQty) }}</span></template>
         </el-table-column>
-        <el-table-column label="在途" width="95" align="right">
+        <el-table-column label="可用在途" width="100" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.inTransitQty) }}</span></template>
         </el-table-column>
         <el-table-column label="净需求" width="105" align="right">
@@ -178,9 +188,6 @@
       <el-table-column v-if="mode === 'gross'" label="层级" width="70" align="center">
         <template #default="{ row }">{{ row.minLevel }}</template>
       </el-table-column>
-      <el-table-column label="需求日" width="115">
-        <template #default="{ row }">{{ row.earliestDate || '—' }}</template>
-      </el-table-column>
       <el-table-column label="来源订单" min-width="180" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.orderNos || []).join('、') || '—' }}</template>
       </el-table-column>
@@ -190,13 +197,15 @@
     </el-table>
 
     <div class="hint">
-      口径：需求源 = ERP 已审核销售订单里未交完的行（按交期窗口筛选）；同物料多行合并、交期取最早。
+      口径：需求源 = ERP 已审核销售订单里未交完的行（按交期窗口筛选）；同一物料的<b>同一交期</b>合并成一行，
+      不同交期各成一行（这样围栏与供给才能按交期精确判断）。
       展开一律走制造 BOM 多级展开（损耗逐层累乘），「有生效 BOM = 自制，无 = 采购」；
       无 BOM 的顶层物料按采购处理，并在上方提示里点名。
       <template v-if="mode === 'net'">
         净需求 = max(0, 毛需求 + 安全库存 − 供给)；供给未知时净需求留空（「—」），不会按 0 抵减。
         落单围栏只决定「哪些缺口本次动手」，不改变净需求数值（远期缺口照常显示）。
-        「已计划」= 草稿/已排程工单的剩余量：落单后缺口立刻被抵掉，不会重复落单；工单取消或删除后缺口自动恢复。
+        「已计划」= 草稿/已排程工单的剩余量：落单后本行缺口立刻被抵掉，不会重复落单；工单取消或删除后缺口自动恢复。
+        同一物料的两张工单只对冲各自交期及之后的需求，不会把远期缺口也算成已满足。
       </template>
     </div>
 
@@ -214,6 +223,9 @@
           <el-table-column prop="materialCode" label="物料编码" min-width="120" />
           <el-table-column prop="materialName" label="物料名称" min-width="140" show-overflow-tooltip />
           <el-table-column prop="workOrderNo" label="工单号" min-width="170" />
+          <el-table-column label="需求日" width="110">
+            <template #default="{ row }">{{ row.dueDate || '未指定' }}</template>
+          </el-table-column>
           <el-table-column label="数量" width="100" align="right">
             <template #default="{ row }">{{ fmt(row.quantity) }}</template>
           </el-table-column>
@@ -366,6 +378,9 @@ const filterRows = (rows: any[]) => {
   return rows.filter((r) => r.netQty === null || r.netQty === undefined || Number(r.netQty) > 0)
 }
 
+/** 同一物料按交期拆行后 materialId 会重复：复合 key，否则 Element Plus 会复用错行 */
+const rowKey = (row: any) => `${row.materialId}@${row.earliestDate || ''}`
+
 const makeRows = computed(() => filterRows(result.makeLines || []))
 const buyRows = computed(() => filterRows(result.buyLines || []))
 
@@ -398,8 +413,8 @@ async function load() {
 function exportCsv() {
   const net = mode.value === 'net'
   const header = net
-    ? ['类型', '物料编码', '物料名称', '单位', '毛需求', '安全库存', '库存', '已计划', '在途/在制',
-       '净需求', '状态', '需求日', '来源订单']
+    ? ['类型', '物料编码', '物料名称', '需求日', '单位', '毛需求', '安全库存', '可用库存', '可用已计划',
+       '可用在途/在制', '净需求', '状态', '来源订单']
     : ['类型', '物料编码', '物料名称', '单位', '毛需求', '层级', '需求日', '来源订单', '展开路径']
   const rows = allLines.value.map((row: any) => {
     if (!net) {
@@ -545,6 +560,11 @@ onMounted(() => {
 .safety {
   color: var(--el-color-warning);
   font-weight: 600;
+}
+
+/* 需求日缺失：这行仍要落单，但必须让人看见它是「按空交期」处理的 */
+.due-missing {
+  color: var(--el-color-warning);
 }
 
 .fence {

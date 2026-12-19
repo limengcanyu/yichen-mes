@@ -30,11 +30,16 @@ public class MrpResult {
     /** 需求行数（销售订单明细行） */
     private Integer demandLineCount = 0;
 
-    /** 物料数 = makeLines + buyLines */
+    /** 物料数（去重）：M24-E 起按 {@code (物料, 交期)} 拆行，行数不再等于物料数 */
     private Integer materialCount = 0;
 
+    /** 计划行数 = makeCount + buyCount（M24-E） */
+    private Integer lineCount = 0;
+
+    /** 自制件行数 */
     private Integer makeCount = 0;
 
+    /** 采购件行数 */
     private Integer buyCount = 0;
 
     /** 自制件毛需求（需要开工的成品/半成品） */
@@ -59,26 +64,26 @@ public class MrpResult {
     /** 在途未知：仅有采购件受影响（这些行 netQty=null），自制件照常 */
     private boolean inTransitUnknown;
 
-    /** 有缺口的物料数（netQty > 0） */
+    /** 有缺口的行数（netQty > 0，M24-E 起按行统计，与表格对得上） */
     private Integer shortageCount = 0;
 
-    /** 已满足的物料数（netQty = 0） */
+    /** 已满足的行数（netQty = 0） */
     private Integer satisfiedCount = 0;
 
-    /** 未知的物料数（netQty = null） */
+    /** 未知的行数（netQty = null） */
     private Integer unknownCount = 0;
 
     /** 有已计划供给（草稿/已排程工单）的自制件物料数（M24-C） */
     private Integer plannedCount = 0;
 
-    /** 可落单的物料数：netQty > 0 且供给已知（M24-C） */
+    /** 可落单的行数：netQty > 0 且供给已知且（M24-D 起）在围栏内 */
     private Integer releaseableCount = 0;
 
     /** 本次统计使用的落单围栏天数（M24-D，0 = 不限），仅回显，不参与数量计算 */
     private Integer fenceDays = 0;
 
     /**
-     * 围栏外的物料数（M24-D）：有需求日、netQty &gt; 0、且需求日晚于「今天 + fenceDays」。
+     * 围栏外的行数（M24-D）：有需求日、netQty &gt; 0、且需求日晚于「今天 + fenceDays」。
      *
      * <p>只做统计——净需求数值不受围栏影响（远期缺口照常显示），围栏只在落单时生效。
      * 缺需求日的行归 {@code MISSING_DUE_DATE}，不计入这里。
