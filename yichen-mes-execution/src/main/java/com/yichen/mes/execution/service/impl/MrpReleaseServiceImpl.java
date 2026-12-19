@@ -1,0 +1,446 @@
+package com.yichen.mes.execution.service.impl;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yichen.mes.base.entity.Bom;
+import com.yichen.mes.base.service.BomService;
+import com.yichen.mes.common.BusinessException;
+import com.yichen.mes.common.ErrorCode;
+import com.yichen.mes.execution.dto.MrpLine;
+import com.yichen.mes.execution.dto.MrpMakeOrder;
+import com.yichen.mes.execution.dto.MrpReleaseRequest;
+import com.yichen.mes.execution.dto.MrpReleaseResult;
+import com.yichen.mes.execution.dto.MrpReleaseView;
+import com.yichen.mes.execution.dto.MrpResult;
+import com.yichen.mes.execution.dto.MrpSkipLine;
+import com.yichen.mes.execution.entity.MrpRelease;
+import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.mapper.MrpReleaseMapper;
+import com.yichen.mes.execution.procurement.PurchaseRequisitionPort;
+import com.yichen.mes.execution.procurement.RequisitionPushCommand;
+import com.yichen.mes.execution.procurement.RequisitionPushLine;
+import com.yichen.mes.execution.procurement.RequisitionPushResult;
+import com.yichen.mes.execution.service.MrpPlanService;
+import com.yichen.mes.execution.service.MrpReleaseService;
+import com.yichen.mes.execution.service.WorkOrderService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * MRP 落单（M24-C）。口径见 {@code docs/mrp-release-design.md}。
+ *
+ * <p>三道防线，缺一个都会出重复单据：
+ * <ol>
+ *   <li>净需求抵减「已计划量」（{@code CREATED / SCHEDULED} 工单余量）——跨天防重复；</li>
+ *   <li>快照指纹幂等 —— 同一时刻误触防重复；</li>
+ *   <li>请购单幂等键 {@code MES-<MR 单号>} —— 本地回滚后重试防重复。</li>
+ * </ol>
+ *
+ * <p>失败边界：数据不完整（缺工艺路线 / BOM / 需求日）只跳过该行；
+ * 外部系统失败（ERP 推送）整批回滚，批次记 {@code FAILED} 供同号重试。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class MrpReleaseServiceImpl implements MrpReleaseService {
+
+    private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
+
+    /** 交期落在需求日当天结束（对标 SAP 要求完工日期） */
+    private static final LocalTime DUE_TIME = LocalTime.of(23, 59, 59);
+
+    private static final String KIND_MAKE = "MAKE";
+
+    private static final String KIND_BUY = "BUY";
+
+    private static final int MAX_RECENT = 50;
+
+    private final MrpPlanService mrpPlanService;
+    private final WorkOrderService workOrderService;
+    private final PurchaseRequisitionPort purchaseRequisitionPort;
+    private final MrpReleaseMapper mrpReleaseMapper;
+    private final BomService bomService;
+    private final PlatformTransactionManager transactionManager;
+    private final ObjectMapper objectMapper;
+
+    @Override
+    public MrpReleaseResult release(MrpReleaseRequest request) {
+        if (request == null) {
+            throw param("落单参数不能为空");
+        }
+        MrpRelease existing = loadRetryTarget(request.getReleaseNo());
+
+        // 重试沿用批次的窗口：请求没带 from/to 时不能按「今天起 30 天」重算，
+        // 否则重试算出的净需求与首次落单不是同一批需求，幂等键也会指向错误内容
+        LocalDate from = request.getFrom() != null ? request.getFrom()
+                : (existing == null ? null : existing.getFromDate());
+        LocalDate to = request.getTo() != null ? request.getTo()
+                : (existing == null ? null : existing.getToDate());
+        MrpResult plan = mrpPlanService.netDemand(from, to);
+        if (plan.isErpMissing()) {
+            throw new BusinessException(ErrorCode.ERP_UNAVAILABLE,
+                    "ERP 不可用，无法计算净需求，不能落单");
+        }
+
+        Set<Long> filter = request.getMaterialIds() == null || request.getMaterialIds().isEmpty()
+                ? null : new HashSet<>(request.getMaterialIds());
+        List<MrpLine> makeTargets = new ArrayList<>();
+        List<MrpLine> buyTargets = new ArrayList<>();
+        List<MrpSkipLine> skipped = new ArrayList<>();
+        collect(plan.getMakeLines(), true, filter, makeTargets, skipped);
+        collect(plan.getBuyLines(), false, filter, buyTargets, skipped);
+
+        if (makeTargets.isEmpty() && buyTargets.isEmpty()) {
+            throw param("没有可落单的净需求" + skipHint(skipped));
+        }
+
+        List<MrpLine> allTargets = new ArrayList<>(makeTargets);
+        allTargets.addAll(buyTargets);
+        // 快照指纹只做追溯（同指纹多批次 = 出现过重复提交，可排查），不做回放：
+        // 回放会让「工单被删/取消、缺口恢复」后再也落不了单，比并发重复更糟。
+        // 防重复的唯一闸是「已计划量」抵减（plannedQty）。
+        String hash = snapshotHash(allTargets);
+
+        String docNo = existing != null ? existing.getDocNo() : nextDocNo();
+        MrpRelease record = existing != null ? existing : new MrpRelease();
+        record.setDocNo(docNo);
+        record.setFromDate(plan.getFrom());
+        record.setToDate(plan.getTo());
+        record.setSnapshotHash(hash);
+        record.setStatus("PENDING");
+        record.setRemark(request.getRemark());
+
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        MrpReleaseResult result;
+        try {
+            result = tx.execute(status -> doRelease(record, docNo, plan, makeTargets, buyTargets, skipped));
+        } catch (RuntimeException e) {
+            // 整批回滚后单独落一条 FAILED，供「为什么这批没成」可查、可同号重试
+            markFailed(record, e.getMessage());
+            throw e;
+        }
+        if (result == null) {
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "落单未返回结果");
+        }
+        return result;
+    }
+
+    @Override
+    public List<MrpReleaseView> recent(int limit) {
+        int size = limit <= 0 ? 10 : Math.min(limit, MAX_RECENT);
+        List<MrpRelease> list = mrpReleaseMapper.selectList(Wrappers.<MrpRelease>lambdaQuery()
+                .orderByDesc(MrpRelease::getCreatedTime)
+                .orderByDesc(MrpRelease::getDocNo)
+                .last("LIMIT " + size));
+        List<MrpReleaseView> views = new ArrayList<>(list.size());
+        for (MrpRelease r : list) {
+            MrpReleaseView v = new MrpReleaseView();
+            v.setId(r.getId());
+            v.setDocNo(r.getDocNo());
+            v.setStatus(r.getStatus());
+            v.setFromDate(r.getFromDate());
+            v.setToDate(r.getToDate());
+            v.setMakeCount(r.getMakeCount());
+            v.setBuyCount(r.getBuyCount());
+            v.setMakeQty(r.getMakeQty());
+            v.setBuyQty(r.getBuyQty());
+            v.setWorkOrderNos(r.getWorkOrderNos());
+            v.setRequisitionNo(r.getRequisitionNo());
+            v.setErrorMsg(r.getErrorMsg());
+            v.setCreatedTime(r.getCreatedTime());
+            v.setRemark(r.getRemark());
+            views.add(v);
+        }
+        return views;
+    }
+
+    // ---------------- 选行 ----------------
+
+    /**
+     * 分类净需求行：可落单 → targets；不可落单 → skipped（带原因）；已满足静默略过。
+     *
+     * <p>未知行（库存/在途查不到）一律不落单：此时无法判断会不会与既有供给重复。
+     */
+    private void collect(List<MrpLine> lines, boolean make, Set<Long> filter,
+                         List<MrpLine> targets, List<MrpSkipLine> skipped) {
+        for (MrpLine line : lines) {
+            if (filter != null && !filter.contains(line.getMaterialId())) {
+                continue;
+            }
+            if (line.getNetQty() == null) {
+                skipped.add(skip(line, make ? KIND_MAKE : KIND_BUY, unknownReason(line)));
+                continue;
+            }
+            if (line.getNetQty().signum() <= 0) {
+                continue;
+            }
+            if (line.getEarliestDate() == null) {
+                skipped.add(skip(line, make ? KIND_MAKE : KIND_BUY, "缺少需求日，无法确定交期"));
+                continue;
+            }
+            if (make) {
+                if (line.getRoutingId() == null) {
+                    skipped.add(skip(line, KIND_MAKE, "没有可用工艺路线（工单必须引用路线）"));
+                    continue;
+                }
+                if (line.getBomId() == null && line.getMaterialId() != null) {
+                    // 兜一次：展开时没带出 BOM，仍按物料取生效 BOM（工单只存 BOM id）
+                    Bom active = bomService.findActiveByProduct(line.getMaterialId());
+                    if (active != null) {
+                        line.setBomId(active.getId());
+                    }
+                }
+                if (line.getBomId() == null) {
+                    skipped.add(skip(line, KIND_MAKE, "没有已发布 BOM"));
+                    continue;
+                }
+            }
+            targets.add(line);
+        }
+    }
+
+    private MrpSkipLine skip(MrpLine line, String kind, String reason) {
+        MrpSkipLine s = new MrpSkipLine();
+        s.setMaterialId(line.getMaterialId());
+        s.setMaterialCode(line.getMaterialCode());
+        s.setMaterialName(line.getMaterialName());
+        s.setKind(kind);
+        s.setReason(reason);
+        return s;
+    }
+
+    private String unknownReason(MrpLine line) {
+        if ("STOCK".equals(line.getUnknownReason())) {
+            return "库存未知（ERP 库存接口不可用），先修复数据再落单";
+        }
+        if ("IN_TRANSIT".equals(line.getUnknownReason())) {
+            return "采购在途未知（ERP 在途接口不可用），先修复数据再落单";
+        }
+        return "供给未知，先修复数据再落单";
+    }
+
+    private String skipHint(List<MrpSkipLine> skipped) {
+        if (skipped.isEmpty()) {
+            return "";
+        }
+        MrpSkipLine first = skipped.get(0);
+        return "（" + nvl(first.getMaterialCode()) + "：" + first.getReason()
+                + "，共 " + skipped.size() + " 行未落单）";
+    }
+
+    // ---------------- 事务内：建单 + 推送 ----------------
+
+    private MrpReleaseResult doRelease(MrpRelease record, String docNo, MrpResult plan,
+                                       List<MrpLine> makeTargets, List<MrpLine> buyTargets,
+                                       List<MrpSkipLine> skipped) {
+        MrpReleaseResult result = new MrpReleaseResult();
+        result.setDocNo(docNo);
+        result.setFrom(plan.getFrom());
+        result.setTo(plan.getTo());
+        result.setSkipped(skipped);
+
+        BigDecimal makeQty = BigDecimal.ZERO;
+        List<String> workOrderNos = new ArrayList<>();
+        for (MrpLine line : makeTargets) {
+            WorkOrder wo = new WorkOrder();
+            wo.setProductMaterialId(line.getMaterialId());
+            wo.setBomId(line.getBomId());
+            wo.setRoutingId(line.getRoutingId());
+            wo.setPlanQty(line.getNetQty());
+            // 只写交期：plan_start/end 归排程回写，建单写死会让排程自我参照
+            wo.setDueTime(line.getEarliestDate().atTime(DUE_TIME));
+            wo.setSourceType("MRP");
+            wo.setSourceOrderNo(docNo);
+            wo.setRemark("MRP 落单 " + docNo + "，净需求 " + num(line.getNetQty())
+                    + " @ " + line.getEarliestDate());
+            WorkOrder created = workOrderService.create(wo);
+
+            MrpMakeOrder mo = new MrpMakeOrder();
+            mo.setMaterialId(line.getMaterialId());
+            mo.setMaterialCode(line.getMaterialCode());
+            mo.setMaterialName(line.getMaterialName());
+            mo.setWorkOrderId(created.getId());
+            mo.setWorkOrderNo(created.getDocNo());
+            mo.setQuantity(line.getNetQty());
+            result.getMakeOrders().add(mo);
+            workOrderNos.add(created.getDocNo());
+            makeQty = makeQty.add(line.getNetQty());
+        }
+
+        BigDecimal buyQty = BigDecimal.ZERO;
+        if (!buyTargets.isEmpty()) {
+            RequisitionPushCommand command = new RequisitionPushCommand();
+            command.setDocNo(docNo);
+            command.setIdempotencyKey("MES-" + docNo);
+            command.setExternalNo(docNo);
+            command.setRequestDate(LocalDate.now());
+            command.setRemark("MRP 落单 " + docNo);
+            for (MrpLine line : buyTargets) {
+                RequisitionPushLine pushLine = new RequisitionPushLine();
+                pushLine.setMaterialId(line.getMaterialId());
+                pushLine.setQuantity(line.getNetQty());
+                // 单价不传：由 ERP 转单时回退物料采购价，避免两套定价口径
+                pushLine.setRemark("MRP 净需求 " + num(line.getNetQty())
+                        + "，需求日 " + line.getEarliestDate());
+                command.getLines().add(pushLine);
+                buyQty = buyQty.add(line.getNetQty());
+            }
+            RequisitionPushResult pushed = purchaseRequisitionPort.push(command);
+            result.setRequisitionNo(pushed.getBizNo());
+        }
+
+        result.setBuyCount(buyTargets.size());
+        result.setBuyQty(buyQty);
+        result.setStatus(skipped.isEmpty() ? "SUCCESS" : "PARTIAL");
+        result.setMessage(skipped.isEmpty() ? null
+                : "有 " + skipped.size() + " 行因数据不完整未落单，其余已生成");
+
+        record.setStatus(result.getStatus());
+        record.setMakeCount(result.getMakeOrders().size());
+        record.setBuyCount(buyTargets.size());
+        record.setMakeQty(makeQty);
+        record.setBuyQty(buyQty);
+        record.setWorkOrderNos(cut(String.join(",", workOrderNos), 1000));
+        record.setRequisitionNo(cut(result.getRequisitionNo(), 32));
+        record.setPayloadJson(json(result));
+        record.setErrorMsg(null);
+        save(record);
+        return result;
+    }
+
+    // ---------------- 幂等 / 重试 / 落库 ----------------
+
+    private MrpRelease loadRetryTarget(String releaseNo) {
+        if (!StringUtils.hasText(releaseNo)) {
+            return null;
+        }
+        MrpRelease existing = mrpReleaseMapper.selectOne(Wrappers.<MrpRelease>lambdaQuery()
+                .eq(MrpRelease::getDocNo, releaseNo.trim()));
+        if (existing == null) {
+            throw param("落单批次不存在：" + releaseNo);
+        }
+        if ("SUCCESS".equals(existing.getStatus())) {
+            throw param("批次 " + releaseNo + " 已成功，无需重试");
+        }
+        return existing;
+    }
+
+    private void save(MrpRelease record) {
+        if (record.getId() == null) {
+            mrpReleaseMapper.insert(record);
+        } else {
+            mrpReleaseMapper.updateById(record);
+        }
+    }
+
+    /** 失败记录用独立事务写：主事务已回滚，否则「为什么没成」也跟着消失 */
+    private void markFailed(MrpRelease record, String detail) {
+        TransactionTemplate rn = new TransactionTemplate(transactionManager);
+        rn.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        try {
+            rn.executeWithoutResult(status -> {
+                MrpRelease row = mrpReleaseMapper.selectOne(Wrappers.<MrpRelease>lambdaQuery()
+                        .eq(MrpRelease::getDocNo, record.getDocNo()));
+                if (row == null) {
+                    row = new MrpRelease();
+                    row.setDocNo(record.getDocNo());
+                    row.setFromDate(record.getFromDate());
+                    row.setToDate(record.getToDate());
+                    row.setSnapshotHash(record.getSnapshotHash());
+                    row.setRemark(record.getRemark());
+                }
+                row.setStatus("FAILED");
+                row.setErrorMsg(cut(detail, 500));
+                row.setMakeCount(0);
+                row.setBuyCount(0);
+                row.setMakeQty(BigDecimal.ZERO);
+                row.setBuyQty(BigDecimal.ZERO);
+                if (row.getId() == null) {
+                    mrpReleaseMapper.insert(row);
+                } else {
+                    mrpReleaseMapper.updateById(row);
+                }
+            });
+        } catch (RuntimeException e) {
+            log.warn("落单失败记录落库失败（批次 {}）：{}", record.getDocNo(), e.getMessage());
+        }
+    }
+
+    private String nextDocNo() {
+        String head = "MR" + LocalDate.now().format(DATE);
+        long count = mrpReleaseMapper.selectCount(Wrappers.<MrpRelease>lambdaQuery()
+                .likeRight(MrpRelease::getDocNo, head));
+        return head + String.format("%04d", count + 1);
+    }
+
+    /** 快照指纹：按物料排序的 materialId|netQty|earliestDate，SHA256 前 32 位 */
+    private String snapshotHash(List<MrpLine> lines) {
+        List<String> parts = new ArrayList<>(lines.size());
+        for (MrpLine line : lines) {
+            parts.add(line.getMaterialId() + "|" + num(line.getNetQty()) + "|" + line.getEarliestDate());
+        }
+        parts.sort(Comparator.naturalOrder());
+        return sha256(String.join(";", parts)).substring(0, 32);
+    }
+
+    private String sha256(String text) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = digest.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(bytes.length * 2);
+            for (byte b : bytes) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "SHA-256 不可用");
+        }
+    }
+
+    private String json(MrpReleaseResult result) {
+        try {
+            return objectMapper.writeValueAsString(result);
+        } catch (Exception e) {
+            // 批次快照只用于展示与追溯，写不进去不能拖垮落单本身
+            log.warn("落单结果序列化失败：{}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static String num(BigDecimal value) {
+        return value == null ? "0" : value.stripTrailingZeros().toPlainString();
+    }
+
+    private static String cut(String text, int max) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= max ? text : text.substring(0, max);
+    }
+
+    private static String nvl(String text) {
+        return text == null ? "-" : text;
+    }
+
+    private static BusinessException param(String message) {
+        return new BusinessException(ErrorCode.PARAM_ERROR, message);
+    }
+}

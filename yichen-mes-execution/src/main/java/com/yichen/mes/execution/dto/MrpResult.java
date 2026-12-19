@@ -67,4 +67,10 @@ public class MrpResult {
 
     /** 未知的物料数（netQty = null） */
     private Integer unknownCount = 0;
+
+    /** 有已计划供给（草稿/已排程工单）的自制件物料数（M24-C） */
+    private Integer plannedCount = 0;
+
+    /** 可落单的物料数：netQty > 0 且供给已知（M24-C） */
+    private Integer releaseableCount = 0;
 }

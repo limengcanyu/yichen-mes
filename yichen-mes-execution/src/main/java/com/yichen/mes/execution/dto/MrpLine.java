@@ -57,7 +57,16 @@ public class MrpLine {
     /** 在制余量（仅自制件有值；只算已下达工单，plan − 完工 − 报废，下限 0） */
     private BigDecimal wipQty;
 
-    /** 供给合计 = 库存 + 在途/在制；null = 供给未知 */
+    /**
+     * 已计划量（仅自制件有值；M24-C）：{@code CREATED / SCHEDULED} 工单的余量。
+     *
+     * <p>与 {@link #wipQty} 的状态集互斥（那边只算 {@code RELEASED / IN_PROGRESS / ON_HOLD}），
+     * 语义对标 SAP 的「计划订单」与「生产订单」：都是已决定要做的量，成熟度不同。
+     * 不加这一项，落单生成的草稿工单不进任何供给，净需求不会下降，人会反复落单。
+     */
+    private BigDecimal plannedQty;
+
+    /** 供给合计 = 库存 + 在途 / (在制 + 已计划)；null = 供给未知 */
     private BigDecimal supplyQty;
 
     /** 净需求 = max(0, 毛需求 − 供给)；null = 未知（未知不能显示成 0 或毛需求） */

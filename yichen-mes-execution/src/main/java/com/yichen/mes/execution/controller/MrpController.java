@@ -1,17 +1,24 @@
 package com.yichen.mes.execution.controller;
 
 import com.yichen.mes.common.Result;
+import com.yichen.mes.execution.dto.MrpReleaseRequest;
+import com.yichen.mes.execution.dto.MrpReleaseResult;
+import com.yichen.mes.execution.dto.MrpReleaseView;
 import com.yichen.mes.execution.dto.MrpResult;
 import com.yichen.mes.execution.service.MrpPlanService;
+import com.yichen.mes.execution.service.MrpReleaseService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
+import java.util.List;
 
 /**
  * MRP 毛需求（M24-A）：销售订单 → 自制件 / 采购件两张毛需求清单。
@@ -24,6 +31,7 @@ import java.time.LocalDate;
 public class MrpController {
 
     private final MrpPlanService mrpPlanService;
+    private final MrpReleaseService mrpReleaseService;
 
     @GetMapping("/sales-demand")
     @PreAuthorize("hasAuthority('exe:workorder')")
@@ -43,5 +51,23 @@ public class MrpController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         return Result.ok(mrpPlanService.netDemand(from, to));
+    }
+
+    /**
+     * 落单（M24-C）：净需求 → 工单草稿（自制件）+ 请购单（采购件）。
+     *
+     * <p>只到草稿态；未知行（库存/在途查不到）不落单。失败可用 {@code releaseNo} 同号重试。
+     */
+    @PostMapping("/release")
+    @PreAuthorize("hasAuthority('exe:workorder')")
+    public Result<MrpReleaseResult> release(@RequestBody MrpReleaseRequest request) {
+        return Result.ok(mrpReleaseService.release(request));
+    }
+
+    /** 最近落单批次（页面「落单记录」） */
+    @GetMapping("/releases")
+    @PreAuthorize("hasAuthority('exe:workorder')")
+    public Result<List<MrpReleaseView>> releases(@RequestParam(defaultValue = "10") int limit) {
+        return Result.ok(mrpReleaseService.recent(limit));
     }
 }

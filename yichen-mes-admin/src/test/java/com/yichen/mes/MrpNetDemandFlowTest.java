@@ -136,21 +136,22 @@ class MrpNetDemandFlowTest extends PostgresIntegrationTest {
     }
 
     @Test
-    @DisplayName("在制只算已下达工单：SCHEDULED/COMPLETED/CANCELED 都不算供给")
+    @DisplayName("在制只算已下达工单，计划量单独统计：SCHEDULED 进计划量，COMPLETED/CANCELED 都不算")
     void countsOnlyReleasedWorkOrders() {
         DemandStub.lines.add(demand("SO-NET-002", 1L, FG_A, "15", LocalDate.of(2026, 12, 25)));
         workOrder(9_990_111L, FG_A, "RELEASED", "5", "0", "0");
         workOrder(9_990_112L, FG_A, "IN_PROGRESS", "4", "1", "0"); // 余 3
         workOrder(9_990_113L, FG_A, "ON_HOLD", "2", "0", "0");
-        workOrder(9_990_114L, FG_A, "SCHEDULED", "10", "0", "0");  // 未下达，不算
+        workOrder(9_990_114L, FG_A, "SCHEDULED", "10", "0", "0");  // 未下达，只算计划量
         workOrder(9_990_115L, FG_A, "COMPLETED", "3", "3", "0");   // 已完工，不算
         workOrder(9_990_116L, FG_A, "CANCELED", "8", "0", "0");    // 已取消，不算
 
         MrpResult result = mrpPlanService.netDemand(from, to);
         MrpLine fg = byId(result.getMakeLines()).get(FG_A);
 
-        assertEquals(0, new BigDecimal("10").compareTo(fg.getWipQty()), "5 + 3 + 2，未下达/已完工/已取消不算");
-        assertEquals(0, new BigDecimal("5").compareTo(fg.getNetQty()), "15 - 10");
+        assertEquals(0, new BigDecimal("10").compareTo(fg.getWipQty()), "5 + 3 + 2，未下达/已完工/已取消不算在制");
+        assertEquals(0, new BigDecimal("10").compareTo(fg.getPlannedQty()), "SCHEDULED 那条进计划量（M24-C 起算供给）");
+        assertEquals(0, new BigDecimal("0").compareTo(fg.getNetQty()), "15 - (10 + 10) 截断为 0");
     }
 
     @Test

@@ -12,6 +12,11 @@
       </el-button>
       <el-button style="margin-left: 8px" :disabled="!allLines.length" @click="exportCsv">导出 CSV</el-button>
       <el-checkbox v-if="mode === 'net'" v-model="onlyShortage" style="margin-left: 12px">只看缺口</el-checkbox>
+      <el-button v-if="mode === 'net'" type="danger" style="margin-left: 12px"
+        :disabled="!result.releaseableCount" :loading="releasing" @click="confirmRelease">
+        落单{{ result.releaseableCount ? `（${result.releaseableCount}）` : '' }}
+      </el-button>
+      <el-button style="margin-left: 8px" @click="openReleases">落单记录</el-button>
     </div>
 
     <el-alert v-if="result.erpMissing" type="error" :closable="false" show-icon class="tip"
@@ -45,8 +50,8 @@
     <el-alert v-else type="warning" :closable="false" show-icon class="tip"
       title="净需求：已抵减现库存 + 采购在途 / 在制余量；未按时间分桶">
       <div class="tip-line">
-        自制件 = 库存 + 在制余量（只算已下达工单：下达/生产中/暂停），采购件 = 库存 + 采购在途。
-        质检/冻结库存不算可用。<b>供给未按交期分桶</b>：远期货也会抵近期缺口，请结合交期人工复核。
+        自制件 = 库存 + 在制余量（只算已下达工单：下达/生产中/暂停）+ 已计划（草稿/已排程工单），
+        采购件 = 库存 + 采购在途。质检/冻结库存不算可用。<b>供给未按交期分桶</b>：远期货也会抵近期缺口，请结合交期人工复核。
       </div>
     </el-alert>
 
@@ -63,6 +68,7 @@
         <el-statistic title="有缺口" :value="result.shortageCount" />
         <el-statistic title="已满足" :value="result.satisfiedCount" />
         <el-statistic title="未知" :value="result.unknownCount" />
+        <el-statistic title="可落单" :value="result.releaseableCount" />
       </template>
     </div>
 
@@ -88,6 +94,9 @@
         </el-table-column>
         <el-table-column label="在制" width="95" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.wipQty) }}</span></template>
+        </el-table-column>
+        <el-table-column label="已计划" width="95" align="right">
+          <template #default="{ row }"><span class="supply">{{ fmt(row.plannedQty) }}</span></template>
         </el-table-column>
         <el-table-column label="净需求" width="105" align="right">
           <template #default="{ row }"><span class="qty net">{{ fmt(row.netQty) }}</span></template>
@@ -160,14 +169,76 @@
       无 BOM 的顶层物料按采购处理，并在上方提示里点名。
       <template v-if="mode === 'net'">
         净需求 = max(0, 毛需求 − 供给)；供给未知时净需求留空（「—」），不会按 0 抵减。
+        「已计划」= 草稿/已排程工单的剩余量：落单后缺口立刻被抵掉，不会重复落单；工单取消或删除后缺口自动恢复。
       </template>
     </div>
+
+    <el-dialog v-model="resultDialog" title="落单结果" width="720px">
+      <div v-if="releaseResult">
+        <el-alert :type="releaseResult.status === 'SUCCESS' ? 'success' : 'warning'" :closable="false" show-icon
+          :title="`批次 ${releaseResult.docNo}：${statusText(releaseResult.status)}`">
+          <div class="tip-line">{{ releaseResult.message || '全部可落单行已生成单据' }}</div>
+        </el-alert>
+        <el-table :data="releaseResult.makeOrders || []" size="small" border style="margin-top: 12px"
+          empty-text="没有生成工单">
+          <el-table-column prop="materialCode" label="物料编码" min-width="120" />
+          <el-table-column prop="materialName" label="物料名称" min-width="140" show-overflow-tooltip />
+          <el-table-column prop="workOrderNo" label="工单号" min-width="170" />
+          <el-table-column label="数量" width="100" align="right">
+            <template #default="{ row }">{{ fmt(row.quantity) }}</template>
+          </el-table-column>
+        </el-table>
+        <div v-if="releaseResult.requisitionNo" class="tip-line" style="margin-top: 10px">
+          请购单：<b>{{ releaseResult.requisitionNo }}</b>
+          （{{ releaseResult.buyCount }} 行，共 {{ fmt(releaseResult.buyQty) }}）
+        </div>
+        <div v-if="(releaseResult.skipped || []).length" style="margin-top: 12px">
+          <div class="tip-line"><b>未落单的行（{{ releaseResult.skipped.length }}）</b></div>
+          <div v-for="(s, i) in releaseResult.skipped" :key="`rs${i}`" class="tip-line">
+            {{ s.materialCode }}（{{ s.kind === 'MAKE' ? '自制' : '采购' }}）：{{ s.reason }}
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="resultDialog = false">关闭</el-button>
+        <el-button type="primary" @click="goWorkOrders">去工单页</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="releaseDialog" title="落单记录（最近 10 批）" width="880px">
+      <el-table :data="releaseList" v-loading="releasesLoading" size="small" border empty-text="还没有落单记录">
+        <el-table-column prop="docNo" label="批次号" width="150" />
+        <el-table-column label="状态" width="90" align="center">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 'SUCCESS' ? 'success' : row.status === 'PARTIAL' ? 'warning' : 'danger'"
+              size="small">{{ statusText(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="createdTime" label="时间" width="170" />
+        <el-table-column label="工单" width="70" align="right">
+          <template #default="{ row }">{{ row.makeCount || 0 }}</template>
+        </el-table-column>
+        <el-table-column label="请购单" width="140">
+          <template #default="{ row }">{{ row.requisitionNo || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="失败原因" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.errorMsg || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="80" align="center">
+          <template #default="{ row }">
+            <el-button v-if="row.status !== 'SUCCESS'" link type="primary" :loading="releasing"
+              @click="retryRelease(row.docNo)">重试</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
   </el-card>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { mrpApi } from '@/api/execution'
 import { downloadCsv } from '@/utils/csv'
 
@@ -176,6 +247,22 @@ const mode = ref<'gross' | 'net'>('net')
 const onlyShortage = ref(true)
 const range = ref<[string, string] | null>(null)
 const loading = ref(false)
+const router = useRouter()
+
+// ---------------- 落单（M24-C） ----------------
+const releasing = ref(false)
+const resultDialog = ref(false)
+const releaseDialog = ref(false)
+const releasesLoading = ref(false)
+const releaseResult = ref<any>(null)
+const releaseList = ref<any[]>([])
+
+const statusText = (status: string) => ({
+  SUCCESS: '全部成功',
+  PARTIAL: '部分成功（有行被跳过）',
+  FAILED: '失败，可重试',
+  PENDING: '执行中'
+} as Record<string, string>)[status] || status
 
 const result = reactive<any>({
   from: '',
@@ -193,6 +280,8 @@ const result = reactive<any>({
   shortageCount: 0,
   satisfiedCount: 0,
   unknownCount: 0,
+  plannedCount: 0,
+  releaseableCount: 0,
   makeLines: [] as any[],
   buyLines: [] as any[],
   skipped: [] as any[],
@@ -240,7 +329,7 @@ async function load() {
 function exportCsv() {
   const net = mode.value === 'net'
   const header = net
-    ? ['类型', '物料编码', '物料名称', '单位', '毛需求', '库存', '在途/在制', '净需求', '状态', '需求日', '来源订单']
+    ? ['类型', '物料编码', '物料名称', '单位', '毛需求', '库存', '已计划', '在途/在制', '净需求', '状态', '需求日', '来源订单']
     : ['类型', '物料编码', '物料名称', '单位', '毛需求', '层级', '需求日', '来源订单', '展开路径']
   const rows = allLines.value.map((row: any) => {
     if (!net) {
@@ -248,14 +337,80 @@ function exportCsv() {
         row.earliestDate || '', (row.orderNos || []).join('、'), (row.paths || []).join('；')]
     }
     const supply = row.kind === '自制' ? row.wipQty : row.inTransitQty
+    const planned = row.kind === '自制' ? row.plannedQty : ''
     const state = row.netQty === null || row.netQty === undefined ? '未知'
       : Number(row.netQty) > 0 ? '缺口' : '满足'
     return [row.kind, row.materialCode, row.materialName, row.unit, row.demandQty,
-      row.stockQty ?? '', supply ?? '', row.netQty ?? '', state,
+      row.stockQty ?? '', planned ?? '', supply ?? '', row.netQty ?? '', state,
       row.earliestDate || '', (row.orderNos || []).join('、')]
   })
   const stamp = new Date().toISOString().slice(0, 10)
   downloadCsv(`MRP${net ? '净需求' : '毛需求'}-${stamp}.csv`, header, rows)
+}
+
+/** 落单：只按当前净需求生成，未知行/已满足行不会被落 */
+async function confirmRelease() {
+  const makeCount = (result.makeLines || [])
+    .filter((r: any) => r.netQty !== null && r.netQty !== undefined && Number(r.netQty) > 0).length
+  const buyCount = (result.buyLines || [])
+    .filter((r: any) => r.netQty !== null && r.netQty !== undefined && Number(r.netQty) > 0).length
+  try {
+    await ElMessageBox.confirm(
+      `将生成 ${makeCount} 张工单草稿` + (buyCount ? `、1 张请购单（${buyCount} 行）` : '')
+      + '。工单只到草稿态，下达与排程请到工单页处理。',
+      '确认落单', { type: 'warning', confirmButtonText: '落单', cancelButtonText: '取消' })
+  } catch {
+    return
+  }
+  releasing.value = true
+  try {
+    const data = await mrpApi.release({
+      from: range.value?.[0] || undefined,
+      to: range.value?.[1] || undefined
+    }) as any
+    releaseResult.value = data
+    resultDialog.value = true
+    ElMessage.success(`批次 ${data.docNo} 落单完成`)
+    await load()
+  } catch (e: any) {
+    ElMessage.error(e?.message || '落单失败')
+  } finally {
+    releasing.value = false
+  }
+}
+
+async function openReleases() {
+  releaseDialog.value = true
+  releasesLoading.value = true
+  try {
+    releaseList.value = (await mrpApi.releases(10)) as any
+  } catch {
+    releaseList.value = []
+  } finally {
+    releasesLoading.value = false
+  }
+}
+
+/** 失败批次重试：服务端复用批次号与请购单幂等键，不会重复建单 */
+async function retryRelease(docNo: string) {
+  releasing.value = true
+  try {
+    const data = await mrpApi.release({ releaseNo: docNo }) as any
+    releaseResult.value = data
+    resultDialog.value = true
+    ElMessage.success(`批次 ${data.docNo} 重试完成`)
+    await openReleases()
+    await load()
+  } catch (e: any) {
+    ElMessage.error(e?.message || '重试失败')
+  } finally {
+    releasing.value = false
+  }
+}
+
+function goWorkOrders() {
+  resultDialog.value = false
+  router.push('/execution/wo')
 }
 
 onMounted(() => {

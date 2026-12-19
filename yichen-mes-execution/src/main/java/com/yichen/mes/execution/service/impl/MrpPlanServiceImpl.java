@@ -59,6 +59,9 @@ public class MrpPlanServiceImpl implements MrpPlanService {
     /** 在制只算已下达工单：CREATED/SCHEDULED 未下达、COMPLETED/CLOSED/CANCELED 不再产出 */
     private static final List<String> WIP_STATUSES = List.of("RELEASED", "IN_PROGRESS", "ON_HOLD");
 
+    /** 已计划工单状态（M24-C）：与 WIP_STATUSES 互斥，落单生成的草稿落在这一边 */
+    private static final List<String> PLANNED_STATUSES = List.of("CREATED", "SCHEDULED");
+
     private static final String UNKNOWN_STOCK = "STOCK";
 
     private static final String UNKNOWN_IN_TRANSIT = "IN_TRANSIT";
@@ -256,22 +259,30 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             }
         }
 
-        // 3) 在制余量：只有自制件才查（本地库，失败直接抛，不静默）
+        // 3) 在制余量 + 已计划量：只有自制件才查（本地库，失败直接抛，不静默）
+        //    两者状态集互斥：CREATED/SCHEDULED 算已计划，RELEASED/IN_PROGRESS/ON_HOLD 算在制；
+        //    取消/关闭两边都不算 —— 否则取消了工单缺口也不会重新暴露。
         Map<Long, BigDecimal> wip = queryWip(makes);
+        Map<Long, BigDecimal> planned = queryPlanned(makes);
 
         int shortage = 0;
         int satisfied = 0;
         int unknown = 0;
+        int plannedCount = 0;
         for (MrpLine line : makes) {
             BigDecimal stockQty = stock == null ? null : nz(stock.get(line.getMaterialId()));
             line.setStockQty(stockQty);
             line.setWipQty(nz(wip.get(line.getMaterialId())));
+            line.setPlannedQty(nz(planned.get(line.getMaterialId())));
+            if (line.getPlannedQty().signum() > 0) {
+                plannedCount++;
+            }
             if (stockQty == null) {
                 line.setUnknownReason(UNKNOWN_STOCK);
                 unknown++;
                 continue;
             }
-            BigDecimal supply = stockQty.add(line.getWipQty());
+            BigDecimal supply = stockQty.add(line.getWipQty()).add(line.getPlannedQty());
             line.setSupplyQty(supply);
             line.setNetQty(nonNegative(line.getDemandQty().subtract(supply)));
             if (line.getNetQty().signum() > 0) {
@@ -309,10 +320,23 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         result.setShortageCount(shortage);
         result.setSatisfiedCount(satisfied);
         result.setUnknownCount(unknown);
+        result.setPlannedCount(plannedCount);
+        // 可落单 = 有缺口且供给已知：未知行禁止落单（否则可能与既有供给重复）
+        result.setReleaseableCount(shortage);
     }
 
     /** 在制余量：已下达工单 plan − 完工 − 报废，下限 0；同一物料多张工单相加 */
     private Map<Long, BigDecimal> queryWip(List<MrpLine> makes) {
+        return remainByStatus(makes, WIP_STATUSES);
+    }
+
+    /** 已计划量（M24-C）：草稿/已排程工单的剩余量，与在制状态集互斥，避免重复落单 */
+    private Map<Long, BigDecimal> queryPlanned(List<MrpLine> makes) {
+        return remainByStatus(makes, PLANNED_STATUSES);
+    }
+
+    /** 按状态集汇总工单余量 plan − 完工 − 报废（下限 0） */
+    private Map<Long, BigDecimal> remainByStatus(List<MrpLine> makes, List<String> statuses) {
         List<Long> ids = makes.stream().map(MrpLine::getMaterialId)
                 .filter(Objects::nonNull).distinct().toList();
         if (ids.isEmpty()) {
@@ -320,7 +344,7 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         }
         List<WorkOrder> orders = workOrderMapper.selectList(Wrappers.<WorkOrder>lambdaQuery()
                 .in(WorkOrder::getProductMaterialId, ids)
-                .in(WorkOrder::getStatus, WIP_STATUSES)
+                .in(WorkOrder::getStatus, statuses)
                 .select(WorkOrder::getProductMaterialId, WorkOrder::getPlanQty,
                         WorkOrder::getProducedQty, WorkOrder::getScrapQty));
         Map<Long, BigDecimal> map = new HashMap<>();
