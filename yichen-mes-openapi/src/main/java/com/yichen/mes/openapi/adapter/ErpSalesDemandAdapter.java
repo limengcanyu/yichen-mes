@@ -51,6 +51,7 @@ public class ErpSalesDemandAdapter implements SalesDemandPort {
                 line.setOpenQty(row.getOpenQty());
                 line.setDeliveryDate(row.getDeliveryDate());
                 line.setDateFallback(Boolean.TRUE.equals(row.getDateFallback()));
+                line.setPromisedDate(row.getPromisedDate());
                 lines.add(line);
             }
             return lines;

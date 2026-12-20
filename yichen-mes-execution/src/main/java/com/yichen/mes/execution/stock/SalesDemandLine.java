@@ -35,4 +35,10 @@ public class SalesDemandLine {
 
     /** 交期是否由订单日期兜底得来 */
     private Boolean dateFallback;
+
+    /**
+     * 已承诺的交付日（M28，MES 回写的那个值）；为空表示尚未承诺。
+     * 只用于展示与「承诺是否晚于要求」的比对，**不参与 MRP 需求日**。
+     */
+    private LocalDate promisedDate;
 }

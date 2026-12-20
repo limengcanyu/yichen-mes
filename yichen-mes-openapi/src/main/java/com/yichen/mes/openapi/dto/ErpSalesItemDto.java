@@ -32,6 +32,9 @@ public class ErpSalesItemDto {
 
     private Boolean dateFallback;
 
+    /** 已承诺的交付日（M28）；为空表示尚未承诺 */
+    private LocalDate promisedDate;
+
     private String customerCode;
 
     private String customerName;

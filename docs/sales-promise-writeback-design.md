@@ -216,4 +216,47 @@ MRP 的需求日必须稳定。若用承诺日，第一次算 12-30、回写后�
 
 ## 12. 验收记录
 
-（待开发完成后填写）
+### 12.1 交付内容
+
+| 侧 | 文件 | 说明 |
+|----|------|------|
+| ERP | `V39__sales_order_item_promised_date.sql` | `promised_date DATE` + 注释 + `idx_so_item_promised` |
+| ERP | `SalesPromiseWriteService` | 批量写回（≤50、全成功或全失败、乐观锁兜并发、幂等） |
+| ERP | `OpenApiWriteController` | `POST /api/v1/open/v1/sales/promises`（`SCOPE_sales:write`） |
+| ERP | `OpenAppService` / `api/openapi.ts` | `ALLOWED_SCOPES` 补 `sales:write`（顺带补漏登记的 `purchase:write`） |
+| ERP | `OpenSalesItemView` / `OpenApiQueryService` | `open-items` 增 `promisedDate`（手写映射，必须显式 set） |
+| ERP | `SalesOrder` / `SalesOrderService.save` | `latestPromiseDate` / `promiseLateCount` 展示字段，一次 `in` 回填 |
+| ERP | `SalesOrder.vue` / `sales.ts` | 列表「承诺日」列（晚 N）、详情明细列、CSV 列 |
+| MES | `SalesPromiseService(Impl)` | `openItems()` + `promise()`（幂等键、校验、异常不吞） |
+| MES | `AtpController` | `GET /atp/open-items`、`POST /atp/promises`（`exe:workorder`） |
+| MES | `ErpSalesPromiseAdapter` / `ErpOpenApiClient.promiseSales` | 写回端口与 HTTP 客户端 |
+| MES | `AtpCheck.vue` / `api/execution.ts` | 双页签「手工试算 / 销售待交」、算交期、写回、统计卡 |
+
+### 12.2 测试
+
+| 侧 | 用例 | 结果 |
+|----|------|------|
+| ERP | `SalesPromiseWriteTest` 13 例 | 全绿 |
+| ERP 回归 | `OpenApiSalesItemsTest` / `SalesOrderDeliveryDateTest` / `SalesTraceabilityTest` 8 例 | 全绿 |
+| MES | `SalesPromiseFlowTest` 8 例 | 全绿 |
+
+### 12.3 真机验收（2026-12-20）
+
+- ERP 打包重启 18080（新 pid，`/doc.html` 200），真机应用追加 `sales:write` 后立即生效（`sys_open_app` 每次请求读库）。
+- 写回：`SO20261220-003` 明细 `2134486554779934721` 承诺 `2026-12-27` → `accepted=1`、`lateVsRequest=true`，`delivery_date` 仍是 `2026-12-23`（要求日未被改写）。
+- 幂等：同键同内容重放返回同一结果，库中仍是一行。
+- 拒绝：过去日期 → `10001`；不存在明细 → `10004`。
+- 读回：`open-items` 返回 `promised=2026-12-27`；管理端 `/sales/orders?status=APPROVED` 返回 `latestPromiseDate=2026-12-27`、`promiseLateCount=1`。
+- MES 侧 `open-items` 12 行、`mapped` 全 true、按需求日升序；`promises` 写入/幂等/过去日期/重复明细/超 50 行全部符合预期；写后 ERP 库 `promised_date` 落库、要求日不变。
+
+### 12.4 浏览器回归
+
+- MES `AtpCheck.vue` 销售待交页签：23/23（页签、统计卡、表头、逐行算、批量算、写回提示、刷新回读、无错误提示条、无 console/page 错误）。
+- ERP `SalesOrder.vue`：10/10（列表承诺日列、晚标记、详情明细承诺日、CSV 表头含承诺日、无错误提示条）。
+- 截图：`docs/images/m28-sales-promise.png`。
+
+### 12.5 实现期修正（设计文档之外的发现）
+
+**Q11 `SalesOpenItemView.materialId` 到底该填哪个 id？**
+首版填的是 `md_material.id`（MES 本地雪花 id），页面照此喂回 `/atp/check`，真机表现是**明明有 264 件现货，12 行全部「窗口内给不出」**。原因：MES 全域的 `materialId` 就是 ERP 物料 id（`md_material.erp_material_id`，`AtpCheckServiceImpl.loadMaterials` 按 `erp_material_id` 查、库存/在途/BOM/工单全按这个口径），换成本地 id 后 ERP 侧 `stock-summary` 查不到任何台账行 → 可用量 0。
+修正：`materialId` 直接透 ERP 物料 id，`mapped` 只表示「md_material 有没有这条记录」；`SalesPromiseFlowTest` 加断言锁住「不许换成本地 id」。**任何新增 DTO 只要带 `materialId`，先问一句「这个 id 是和 ATP/MRP 同一域吗」，不要顺手取 `Material.getId()`**。

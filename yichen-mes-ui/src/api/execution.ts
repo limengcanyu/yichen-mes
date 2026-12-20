@@ -124,5 +124,10 @@ export const requirementApi = {
 /** 交期承诺（M27）：ATP 逐日投影 + CTP 材料齐套/有限产能正排，结果不落库 */
 export const atpApi = {
   check: (data: { mode?: string; excludeSalesItemId?: number | string; lines: any[] }) =>
-    request.post(`${base}/atp/check`, data)
+    request.post(`${base}/atp/check`, data),
+  /** 待交销售行（M28）：含已承诺日与 MES 物料映射 */
+  openItems: () => request.get(`${base}/atp/open-items`),
+  /** 把承诺日写回 ERP 销售订单行（批量，全成功或全失败） */
+  promises: (data: { items: { itemId: number | string; promisedDate: string }[] }) =>
+    request.post(`${base}/atp/promises`, data)
 }

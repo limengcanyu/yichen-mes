@@ -14,6 +14,8 @@ import com.yichen.mes.openapi.dto.ErpRequisitionProgress;
 import com.yichen.mes.openapi.dto.ErpRequisitionRequest;
 import com.yichen.mes.openapi.dto.ErpRequisitionResponse;
 import com.yichen.mes.openapi.dto.ErpSalesItemDto;
+import com.yichen.mes.openapi.dto.ErpSalesPromiseRequest;
+import com.yichen.mes.openapi.dto.ErpSalesPromiseResponse;
 import com.yichen.mes.openapi.dto.ErpStockDto;
 import com.yichen.mes.openapi.dto.ErpStockSummaryDto;
 import com.yichen.mes.openapi.dto.QualityReleaseRequest;
@@ -89,6 +91,9 @@ public class ErpOpenApiClient {
     private static final int SALES_PAGE_SIZE = 200;
 
     static final String SALES_OPEN_ITEMS_PATH = "/api/v1/open/v1/sales/open-items";
+
+    /** 销售承诺日回写（ERP M28 写接口，scope sales:write） */
+    static final String SALES_PROMISES_PATH = "/api/v1/open/v1/sales/promises";
 
     /** 产成品成本重估（ERP M22-B 写接口，scope inventory:write） */
     static final String COST_ADJUST_PATH = "/api/v1/open/v1/inventory/cost-adjust";
@@ -385,6 +390,24 @@ public class ErpOpenApiClient {
             }
         }
         return all;
+    }
+
+    /**
+     * 销售承诺日回写（M28）：把「这行能哪天交」写到 ERP 销售订单行。
+     *
+     * <p>失败一律抛出（{@link ErpCallException}），**不返回空结果**——页面必须能区分
+     * 「写进去了」和「没写进去」，静默成功会让销售以为已经答复客户。
+     */
+    public ErpSalesPromiseResponse promiseSales(ErpSalesPromiseRequest request) {
+        JsonNode data = post(SALES_PROMISES_PATH, request);
+        if (data == null || data.isNull()) {
+            throw new ErpCallException(-1, "ERP 销售承诺响应为空", false);
+        }
+        try {
+            return objectMapper.convertValue(data, ErpSalesPromiseResponse.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 销售承诺响应解析失败：" + e.getMessage(), false);
+        }
     }
 
     private JsonNode get(String path, Map<String, String> query) {
