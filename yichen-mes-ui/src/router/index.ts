@@ -31,6 +31,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'execution/wo', component: () => import('@/views/execution/WorkOrder.vue'), meta: { title: '工单管理', permission: 'exe:workorder' } },
       { path: 'execution/requirements', component: () => import('@/views/execution/Requirement.vue'), meta: { title: '需求汇总', permission: 'exe:workorder' } },
       { path: 'execution/mrp', component: () => import('@/views/execution/Mrp.vue'), meta: { title: 'MRP 需求', permission: 'exe:workorder' } },
+      { path: 'execution/demands', component: () => import('@/views/execution/Demands.vue'), meta: { title: '需求池', permission: 'exe:workorder' } },
       { path: 'execution/issues', component: () => import('@/views/execution/MaterialIssue.vue'), meta: { title: '领料发料', permission: 'exe:material:issue' } },
       { path: 'execution/aps', component: () => import('@/views/execution/Schedule.vue'), meta: { title: '生产排程', permission: 'exe:aps' } },
       { path: 'trace/batch', component: () => import('@/views/trace/BatchTrace.vue'), meta: { title: '批次追溯', permission: 'tra:batch' } },

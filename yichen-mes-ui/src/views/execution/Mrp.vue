@@ -76,6 +76,8 @@
         晚于本行到货的量记在「后续到货」列，只提示不抵减——否则会漏下单。
         同一物料多行时，库存/在制/已计划显示的是<b>轮到这一行还能用多少</b>（会逐行递减），不是该物料的总量。
         <b>安全库存</b>来自物料同步（ERP 是唯一权威），只加在该物料最早一行；净需求 = 毛需求 + 安全库存 − 供给。
+        <b>需求源</b> = 待交销售订单 + 未被冲销的预测 + 独立需求（需求池维护）：销售订单优先冲销同物料窗口内的预测，
+        冲销后剩余才进入需求；独立需求不参与冲销。
       </div>
     </el-alert>
 
@@ -86,6 +88,8 @@
       </div>
       <el-statistic title="涉及订单" :value="result.orderCount" />
       <el-statistic title="需求行" :value="result.demandLineCount" />
+      <el-statistic title="预测（行）" :value="result.forecastLineCount" />
+      <el-statistic title="独立需求（行）" :value="result.independentLineCount" />
       <el-statistic title="自制件（行）" :value="result.makeCount" />
       <el-statistic title="采购件（行）" :value="result.buyCount" />
       <template v-if="mode === 'net'">
@@ -95,8 +99,18 @@
         <el-statistic title="可落单（行）" :value="result.releaseableCount" />
         <el-statistic v-if="fenceDays > 0" title="围栏外（行）" :value="result.fencedCount" />
         <el-statistic title="已过下单日（行）" :value="result.lateOrderCount" />
+        <el-statistic title="预测已冲销" :value="Number(result.forecastConsumedQty || 0)" />
       </template>
     </div>
+
+    <el-alert v-if="mode === 'net' && Number(result.forecastConsumedQty || 0) > 0" type="info" :closable="false"
+      show-icon class="tip"
+      :title="`预测已被销售订单冲销 ${fmt(result.forecastConsumedQty)}，剩余 ${fmt(result.forecastRemainingQty)} 进入需求`">
+      <div class="tip-line">
+        冲销按「同一物料、需求日 ± 冲销窗口（默认 7 天）」实时计算、不落库，销售退单或改交期后刷新即恢复。
+        逐单核对请到「需求池 → 冲销明细」。
+      </div>
+    </el-alert>
 
     <el-alert v-if="mode === 'net' && result.leadTimeMissingCount > 0" type="warning" :closable="false"
       show-icon class="tip" :title="`${result.leadTimeMissingCount} 行采购件未维护采购提前期`">
@@ -411,6 +425,10 @@ const result = reactive<any>({
   fencedCount: 0,
   lateOrderCount: 0,
   leadTimeMissingCount: 0,
+  forecastLineCount: 0,
+  independentLineCount: 0,
+  forecastConsumedQty: 0,
+  forecastRemainingQty: 0,
   makeLines: [] as any[],
   buyLines: [] as any[],
   skipped: [] as any[],

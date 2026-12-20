@@ -13,8 +13,12 @@ import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.dto.MrpLine;
 import com.yichen.mes.execution.dto.MrpResult;
 import com.yichen.mes.execution.dto.MrpSkip;
+import com.yichen.mes.execution.entity.MrpDemand;
 import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.mapper.MrpDemandMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
+import com.yichen.mes.execution.service.ForecastConsumeCalculator;
+import com.yichen.mes.execution.service.MrpConsumeSettings;
 import com.yichen.mes.execution.service.MrpPlanService;
 import com.yichen.mes.execution.stock.MaterialInTransitDatedPort;
 import com.yichen.mes.execution.stock.MaterialInTransitPort;
@@ -94,6 +98,10 @@ public class MrpPlanServiceImpl implements MrpPlanService {
     private final BomMapper bomMapper;
     private final WorkOrderMapper workOrderMapper;
     private final MaterialMapper materialMapper;
+
+    /** 本地需求池（M25）：预测与独立需求 */
+    private final MrpDemandMapper demandMapper;
+    private final MrpConsumeSettings consumeSettings;
 
     @Override
     public MrpResult salesDemand(LocalDate from, LocalDate to) {
@@ -177,6 +185,54 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             }
         }
         result.setOrderCount(orderNos.size());
+
+        // 1.1) 本地需求池（M25）：预测 + 独立需求。销售订单优先冲销窗口内的预测，
+        //      冲销结果不落库（每次计算实时算，销售退单/改交期自然反映）。
+        List<MrpDemand> localDemands = demandMapper.selectList(Wrappers.<MrpDemand>lambdaQuery()
+                .eq(MrpDemand::getStatus, MrpDemand.STATUS_ACTIVE)
+                .between(MrpDemand::getDemandDate, start, end)
+                .in(MrpDemand::getDemandType,
+                        MrpDemand.TYPE_FORECAST, MrpDemand.TYPE_INDEPENDENT));
+        List<MrpDemand> forecasts = new ArrayList<>();
+        List<MrpDemand> independents = new ArrayList<>();
+        for (MrpDemand d : localDemands) {
+            if (MrpDemand.TYPE_FORECAST.equals(d.getDemandType())) {
+                forecasts.add(d);
+            } else {
+                independents.add(d);
+            }
+        }
+        List<ForecastConsumeCalculator.Forecast> forecastLines = new ArrayList<>(forecasts.size());
+        for (MrpDemand d : forecasts) {
+            forecastLines.add(new ForecastConsumeCalculator.Forecast(
+                    d.getId(), d.getMaterialId(), d.getDemandDate(), d.getQuantity()));
+        }
+        List<ForecastConsumeCalculator.Sale> saleLines = new ArrayList<>(demands.size());
+        for (SalesDemandLine line : demands) {
+            saleLines.add(new ForecastConsumeCalculator.Sale(
+                    line.getOrderNo(), line.getMaterialId(), line.getDeliveryDate(), line.getOpenQty()));
+        }
+        Map<Long, ForecastConsumeCalculator.Consumed> consumed = ForecastConsumeCalculator.consume(
+                forecastLines, saleLines, consumeSettings.getConsumeDays());
+
+        result.setForecastLineCount(forecasts.size());
+        result.setIndependentLineCount(independents.size());
+        result.setForecastConsumedQty(ForecastConsumeCalculator.sumConsumed(consumed));
+        result.setForecastRemainingQty(ForecastConsumeCalculator.sumRemaining(consumed));
+
+        // 预测剩余 + 独立需求按 (物料, 需求日) 与销售行合并；单号落 FC…/IR…，
+        // 「来源订单」列直接可见，不需要新列。
+        Map<Long, Material> localMaterials = loadMaterialInfo(localDemands);
+        for (MrpDemand d : forecasts) {
+            ForecastConsumeCalculator.Consumed own = consumed.get(d.getId());
+            if (own == null || own.remaining().signum() <= 0) {
+                continue;
+            }
+            mergeLocalDemand(tops, d, own.remaining(), localMaterials.get(d.getMaterialId()));
+        }
+        for (MrpDemand d : independents) {
+            mergeLocalDemand(tops, d, d.getQuantity(), localMaterials.get(d.getMaterialId()));
+        }
 
         // 2) 每组 (物料, 交期) 各自展开：BOM 的 MAKE/BUY 判定仍由 explode 决定，本类不重写用量公式。
         //    合并成一行再展开会让「一组展开失败」拖累整个物料，这里按组隔离。
@@ -266,6 +322,51 @@ public class MrpPlanServiceImpl implements MrpPlanService {
                 .sorted(Map.Entry.<LineKey, TopDemand>comparingByKey())
                 .forEach(e -> sorted.put(e.getKey(), e.getValue()));
         return sorted;
+    }
+
+    /** 本地需求行的物料展示字段（一次 in 批量查，不做 N+1；查不到时由页面显示 #id） */
+    private Map<Long, Material> loadMaterialInfo(List<MrpDemand> demands) {
+        List<Long> ids = demands.stream().map(MrpDemand::getMaterialId)
+                .filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<Material> rows = materialMapper.selectList(Wrappers.<Material>lambdaQuery()
+                .in(Material::getErpMaterialId, ids)
+                .select(Material::getErpMaterialId, Material::getCode, Material::getName, Material::getUnit));
+        Map<Long, Material> map = new HashMap<>();
+        for (Material m : rows) {
+            if (m.getErpMaterialId() != null) {
+                map.put(m.getErpMaterialId(), m);
+            }
+        }
+        return map;
+    }
+
+    /**
+     * 把一条本地需求（预测剩余 / 独立需求）并进顶层需求。
+     *
+     * <p>与销售行按 {@code (物料, 需求日)} 合并——同一交期的销售与预测本就该一起展开，
+     * 单号全部保留在 {@code orderNos}（{@code FC…} / {@code IR…} 与 {@code SO…} 并列）。
+     */
+    private static void mergeLocalDemand(Map<LineKey, TopDemand> tops, MrpDemand demand,
+                                         BigDecimal qty, Material material) {
+        LineKey key = new LineKey(demand.getMaterialId(), demand.getDemandDate());
+        TopDemand top = tops.computeIfAbsent(key,
+                k -> TopDemand.of(demand.getMaterialId(), demand.getDemandDate()));
+        top.qty = top.qty.add(qty);
+        if (StringUtils.hasText(demand.getDocNo())) {
+            top.orderNos.add(demand.getDocNo());
+        }
+        if (top.code == null && material != null) {
+            top.code = material.getCode();
+        }
+        if (top.name == null && material != null) {
+            top.name = material.getName();
+        }
+        if (top.unit == null && material != null) {
+            top.unit = material.getUnit();
+        }
     }
 
     private static String dueLabel(LineKey key) {
@@ -881,6 +982,15 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         private TopDemand(SalesDemandLine line) {
             this.materialId = line.getMaterialId();
             this.date = line.getDeliveryDate();
+        }
+
+        private TopDemand(Long materialId, LocalDate date) {
+            this.materialId = materialId;
+            this.date = date;
+        }
+
+        private static TopDemand of(Long materialId, LocalDate date) {
+            return new TopDemand(materialId, date);
         }
     }
 

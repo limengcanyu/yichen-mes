@@ -2,6 +2,7 @@ package com.yichen.mes.execution.dto;
 
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -115,4 +116,21 @@ public class MrpResult {
      * 沉默的缺失比错误的数字更难查。
      */
     private Integer leadTimeMissingCount = 0;
+
+    // ---------------- 需求池（M25） ----------------
+
+    /** 窗口内生效的预测行数（不冲销前） */
+    private Integer forecastLineCount = 0;
+
+    /** 窗口内生效的独立需求行数（不参与冲销） */
+    private Integer independentLineCount = 0;
+
+    /**
+     * 被销售订单冲销掉的预测数量（本窗口）：
+     * {@code forecastConsumedQty + forecastRemainingQty = 窗口内生效预测总量}，页面据此自证。
+     */
+    private BigDecimal forecastConsumedQty = BigDecimal.ZERO;
+
+    /** 冲销后仍进入 MRP 的预测数量 */
+    private BigDecimal forecastRemainingQty = BigDecimal.ZERO;
 }

@@ -87,6 +87,21 @@ export const mrpApi = {
   releases: (limit = 10) => request.get(`${base}/mrp/releases`, { params: { limit } })
 }
 
+/**
+ * 需求池（M25）：预测（途经订单冲销）与独立需求。
+ * 冲销只在计算时实时做，列表不带冲销量——需要看「被谁冲掉多少」走 consumption 预览。
+ */
+export const mrpDemandApi = {
+  list: (params: any) => request.get(`${base}/demands`, { params }),
+  create: (data: any) => request.post(`${base}/demands`, data),
+  update: (id: number | string, data: any) => request.put(`${base}/demands/${id}`, data),
+  activate: (id: number | string) => request.post(`${base}/demands/${id}/activate`),
+  cancel: (id: number | string) => request.post(`${base}/demands/${id}/cancel`),
+  remove: (id: number | string) => request.delete(`${base}/demands/${id}`),
+  /** 冲销预览：被哪些销售单冲掉多少、剩多少（实时算，与 MRP 同口径） */
+  consumption: (id: number | string) => request.get(`${base}/demands/${id}/consumption`)
+}
+
 /** 计划接口：跨工单净需求汇总（对标 SAP MD04） */
 export const requirementApi = {
   /** statuses 用逗号串传，Spring 默认按逗号拆 List<String> */

@@ -27,6 +27,7 @@
           <el-menu-item v-if="hasPermission('exe:material:issue')" index="/execution/issues">领料发料</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/requirements">需求汇总</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/mrp">MRP 需求</el-menu-item>
+          <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/demands">需求池</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:aps')" index="/execution/aps">生产排程</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="hasPermission('tra:manage')" index="trace">
