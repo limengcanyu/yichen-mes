@@ -71,11 +71,13 @@
             <div class="detail">
               <div class="detail-block">
                 <div class="detail-title">ATP 投影（只列变化点，余额已扣本次承诺量）</div>
-                <el-table :data="row.atp?.projection || []" border size="small" max-height="260">
-                  <el-table-column label="日期" prop="date" width="120" />
-                  <el-table-column label="当日供给" prop="supply" width="110" align="right" />
-                  <el-table-column label="当日需求" prop="demand" width="110" align="right" />
-                  <el-table-column label="余额" prop="balance" min-width="110" align="right">
+                <!-- 限宽：表格默认拉满整页会把「余额」推到最右、中间留一大片空白 -->
+                <el-table :data="row.atp?.projection || []" border size="small" max-height="260"
+                  style="width: 560px">
+                  <el-table-column label="日期" prop="date" width="115" />
+                  <el-table-column label="当日供给" prop="supply" width="105" align="right" />
+                  <el-table-column label="当日需求" prop="demand" width="105" align="right" />
+                  <el-table-column label="余额" prop="balance" width="115" align="right">
                     <template #default="s">
                       <span :class="Number(s.row.balance) < 0 ? 'neg' : ''">{{ s.row.balance }}</span>
                     </template>
@@ -93,7 +95,8 @@
                 <div class="detail-title">
                   CTP：材料齐套日 {{ row.ctp.materialReadyDate || '—' }} → 排产完工日 {{ row.ctp.promiseDate || '算不出' }}
                 </div>
-                <el-table v-if="row.ctp.materials?.length" :data="row.ctp.materials" border size="small">
+                <el-table v-if="row.ctp.materials?.length" :data="row.ctp.materials" border size="small"
+                  style="width: 720px">
                   <el-table-column label="子件" min-width="200">
                     <template #default="s">
                       <span v-if="s.row.componentCode">{{ s.row.componentCode }} / {{ s.row.componentName }}</span>
@@ -111,7 +114,8 @@
                   </el-table-column>
                 </el-table>
 
-                <el-table v-if="row.ctp.steps?.length" :data="row.ctp.steps" border size="small" class="step-table">
+                <el-table v-if="row.ctp.steps?.length" :data="row.ctp.steps" border size="small"
+                  class="step-table" style="width: 720px">
                   <el-table-column label="工序" width="200">
                     <template #default="s">{{ s.row.seq }} · {{ s.row.name }}</template>
                   </el-table-column>
