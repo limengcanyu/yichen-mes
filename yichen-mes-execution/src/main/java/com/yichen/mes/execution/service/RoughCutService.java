@@ -1,6 +1,7 @@
 package com.yichen.mes.execution.service;
 
 import com.yichen.mes.execution.dto.RcpView;
+import com.yichen.mes.execution.rcp.CapacityProfile;
 
 import java.time.LocalDate;
 
@@ -19,4 +20,12 @@ public interface RoughCutService {
      * @param includeUnscheduled true/null = 含「已落单未排程」工单；false = 只算 MRP 净需求
      */
     RcpView load(LocalDate from, LocalDate to, Boolean onlyKey, Boolean includeUnscheduled);
+
+    /**
+     * CTP 用的产能视图：同一份资源池 + 同一份「已落单未排程」负荷。
+     *
+     * <p>CTP 若把 MRP 净需求也算进基线，同一批需求会被压两次（净需求压一次 + 新单再压一次），
+     * 承诺日系统偏悲观；而净需求本身会因新单落单而消失。所以这里刻意<b>只含 B 源</b>。
+     */
+    CapacityProfile capacityProfile(LocalDate from, LocalDate to);
 }

@@ -26,6 +26,7 @@ import com.yichen.mes.execution.mapper.OperationTaskMapper;
 import com.yichen.mes.execution.mapper.SchedulePlanItemMapper;
 import com.yichen.mes.execution.mapper.SchedulePlanMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
+import com.yichen.mes.execution.rcp.CapacityProfile;
 import com.yichen.mes.execution.rcp.RcpPlanner;
 import com.yichen.mes.execution.rcp.RcpPlanner.PlaceResult;
 import com.yichen.mes.execution.rcp.RcpPlanner.Slice;
@@ -227,6 +228,44 @@ public class RoughCutServiceImpl implements RoughCutService {
             view.getNotes().add("有 " + summary.getNoRoutingCount() + " 条需求没有工艺路线（或工单没有路由），未折算负荷");
         }
         return view;
+    }
+
+    /**
+     * CTP 的产能视图：同一份资源池 + 只含 B 源（已落单未排程）的负荷。
+     *
+     * <p>刻意不含 A 源（MRP 净需求）：净需求是「还没落单的需求」，新单一旦落单它自己会消失，
+     * 把它算进基线等于同一批需求压两次产能，承诺日系统性偏悲观（见 {@code docs/atp-ctp-design.md} §10 Q4）。
+     */
+    @Override
+    public CapacityProfile capacityProfile(LocalDate from, LocalDate to) {
+        LocalDate today = LocalDate.now();
+        LocalDate start = from == null ? today : from;
+        LocalDate end = to == null ? start.plusDays(DEFAULT_DAYS - 1L) : to;
+        if (end.isBefore(start)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "结束日期不能早于开始日期");
+        }
+        Map<String, List<PoolStation>> groups = resolveStationGroups();
+        Accumulator acc = new Accumulator(start, end, today, groups);
+        planUnscheduledOrders(acc, new RcpSummary(), false, new HashMap<>());
+        Map<String, Map<LocalDate, Long>> capCache = new HashMap<>();
+        return new CapacityProfile() {
+            @Override
+            public boolean hasStation(String stationType) {
+                return groups.containsKey(stationType);
+            }
+
+            @Override
+            public long capacity(String stationType, LocalDate date) {
+                return capCache.computeIfAbsent(stationType, k -> new HashMap<>())
+                        .computeIfAbsent(date, d ->
+                                poolCapacity(groups.getOrDefault(stationType, List.of()), d));
+            }
+
+            @Override
+            public long load(String stationType, LocalDate date) {
+                return acc.loads.getOrDefault(stationType, Map.of()).getOrDefault(date, 0L);
+            }
+        };
     }
 
     /**
@@ -448,6 +487,14 @@ public class RoughCutServiceImpl implements RoughCutService {
         return groups;
     }
 
+    /** 资源组当日名义产能：Σ（工位当日日历分钟 × 并行度）。RCCP 与 CTP 共用这一份公式 */
+    private static long poolCapacity(List<PoolStation> stations, LocalDate date) {
+        return stations.stream()
+                .mapToLong(s -> s.calendar().isWorkingDay(date)
+                        ? (long) s.calendar().dayMinutes() * s.capacity() : 0L)
+                .sum();
+    }
+
     private Map<Long, List<Operation>> loadOperations(List<Long> routingIds) {
         Map<Long, List<Operation>> map = new HashMap<>();
         Set<Long> ids = new LinkedHashSet<>(routingIds);
@@ -523,10 +570,7 @@ public class RoughCutServiceImpl implements RoughCutService {
         /** 该资源组该日的可用分钟 = Σ（工位当日日历分钟 × 并行度） */
         private long capacityMinutes(String type, LocalDate date) {
             return capCache.computeIfAbsent(type, k -> new HashMap<>())
-                    .computeIfAbsent(date, d -> groups.getOrDefault(type, List.of()).stream()
-                            .mapToLong(s -> s.calendar().isWorkingDay(d)
-                                    ? (long) s.calendar().dayMinutes() * s.capacity() : 0L)
-                            .sum());
+                    .computeIfAbsent(date, d -> poolCapacity(groups.getOrDefault(type, List.of()), d));
         }
 
         private void unassigned(String reason, String source, String docNo, String materialCode,

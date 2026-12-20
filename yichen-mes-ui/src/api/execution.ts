@@ -120,3 +120,9 @@ export const requirementApi = {
   pushes: (limit = 10, withErp = true) =>
     request.get(`${base}/requirements/pushes`, { params: { limit, withErp } })
 }
+
+/** 交期承诺（M27）：ATP 逐日投影 + CTP 材料齐套/有限产能正排，结果不落库 */
+export const atpApi = {
+  check: (data: { mode?: string; excludeSalesItemId?: number | string; lines: any[] }) =>
+    request.post(`${base}/atp/check`, data)
+}
