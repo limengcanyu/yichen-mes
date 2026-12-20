@@ -1,0 +1,22 @@
+package com.yichen.mes.execution.service;
+
+import com.yichen.mes.execution.dto.RcpView;
+
+import java.time.LocalDate;
+
+/**
+ * 粗能力计划（RCCP，M26）：净需求 + 已落单未排程工单 → 资源组（工位类型）× 日期的负荷。
+ *
+ * <p>只读，不落库。与 {@link ApsLoadService}（已排程的工位负荷）互补：
+ * 两页取的是「同一工单的不同工序集合」，互不重叠。
+ */
+public interface RoughCutService {
+
+    /**
+     * @param from               起（含），为空取今天
+     * @param to                 止（含），为空取 from + 13 天；跨度上限 62 天
+     * @param onlyKey            true = 只算关键工序（{@code is_key_operation}）
+     * @param includeUnscheduled true/null = 含「已落单未排程」工单；false = 只算 MRP 净需求
+     */
+    RcpView load(LocalDate from, LocalDate to, Boolean onlyKey, Boolean includeUnscheduled);
+}

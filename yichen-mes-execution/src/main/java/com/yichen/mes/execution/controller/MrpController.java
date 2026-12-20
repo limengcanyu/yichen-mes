@@ -5,8 +5,10 @@ import com.yichen.mes.execution.dto.MrpReleaseRequest;
 import com.yichen.mes.execution.dto.MrpReleaseResult;
 import com.yichen.mes.execution.dto.MrpReleaseView;
 import com.yichen.mes.execution.dto.MrpResult;
+import com.yichen.mes.execution.dto.RcpView;
 import com.yichen.mes.execution.service.MrpPlanService;
 import com.yichen.mes.execution.service.MrpReleaseService;
+import com.yichen.mes.execution.service.RoughCutService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -32,6 +34,7 @@ public class MrpController {
 
     private final MrpPlanService mrpPlanService;
     private final MrpReleaseService mrpReleaseService;
+    private final RoughCutService roughCutService;
 
     @GetMapping("/sales-demand")
     @PreAuthorize("hasAuthority('exe:workorder')")
@@ -73,5 +76,21 @@ public class MrpController {
     @PreAuthorize("hasAuthority('exe:workorder')")
     public Result<List<MrpReleaseView>> releases(@RequestParam(defaultValue = "10") int limit) {
         return Result.ok(mrpReleaseService.recent(limit));
+    }
+
+    /**
+     * 粗能力（RCCP，M26）：净需求 + 已落单未排程工单 → 资源组（工位类型）× 日期的负荷。
+     *
+     * <p>只读、不落库；净需求直接复用 {@link MrpPlanService#netDemand}，不重算 BOM。
+     * 与 APS 产能负荷图按「工序」互补（那边是已排程的工位负荷）。
+     */
+    @GetMapping("/rough-cut")
+    @PreAuthorize("hasAuthority('exe:workorder')")
+    public Result<RcpView> roughCut(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) Boolean onlyKey,
+            @RequestParam(required = false) Boolean includeUnscheduled) {
+        return Result.ok(roughCutService.load(from, to, onlyKey, includeUnscheduled));
     }
 }

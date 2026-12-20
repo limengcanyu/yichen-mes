@@ -34,6 +34,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'execution/demands', component: () => import('@/views/execution/Demands.vue'), meta: { title: '需求池', permission: 'exe:workorder' } },
       { path: 'execution/issues', component: () => import('@/views/execution/MaterialIssue.vue'), meta: { title: '领料发料', permission: 'exe:material:issue' } },
       { path: 'execution/aps', component: () => import('@/views/execution/Schedule.vue'), meta: { title: '生产排程', permission: 'exe:aps' } },
+      { path: 'execution/rough-cut', component: () => import('@/views/execution/RoughCut.vue'), meta: { title: '粗能力', permission: 'exe:workorder' } },
       { path: 'trace/batch', component: () => import('@/views/trace/BatchTrace.vue'), meta: { title: '批次追溯', permission: 'tra:batch' } },
       { path: 'quality/inspection', component: () => import('@/views/quality/Inspection.vue'), meta: { title: '检验管理', permission: 'qua:inspection' } },
       { path: 'report/board', component: () => import('@/views/report/Board.vue'), meta: { title: '车间看板', permission: 'rpt:board' } },

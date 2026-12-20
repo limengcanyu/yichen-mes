@@ -164,8 +164,13 @@ for op in steps 按 seq 升序:
 ```
 load[组][日]     = Σ 该日所有片段的工作分钟
 capacity[组][日] = Σ(该组可用工位 当日日历分钟 × 并行度)      // 非工作日无格子
-utilization      = load / capacity（3 位小数），full = load ≥ capacity
+utilization      = load / capacity（3 位小数），overloaded = load > capacity
 ```
+
+> **订正（M26 实现时发现）**：初稿写「`full = load ≥ capacity`，不存在 >100%」，漏了一层——**同一产品多道工序
+> 倒推可能落在同一天**（例：3 道工序各 200 分钟、需求日 D，seq30/seq20 装满 D 的 480，seq10 剩 120 压到 D-1），
+> 单内已靠「本单当日已占用」扣减，所以单内不会超；但**跨需求叠加后会超**：两张工单各 300 分钟同压 D，就是 600/480。
+> 这正是 RCCP 的核心输出，压成 100% 等于把要看的结论抹掉。字段因此叫 `overloaded`、统计叫 `overloadedCells`。
 
 **为什么 `load` 用工作分钟、而 `capacity` 乘并行度**：排程里「占用分钟 = ceil(工作分钟 ÷ 并行度)」，APS 负荷图的 `capacityMinutes` 是**单台**日分钟（不乘并行度），两张表看起来不一样。但在「满 / 不满」这个唯一有业务意义的判断上两者恒等：
 
@@ -176,7 +181,10 @@ utilization      = load / capacity（3 位小数），full = load ≥ capacity
 
 组级只有「工作分钟 vs Σ(d×p)」这一种写法能与逐台判断逐条等价；写成「Σceil(w/p) vs Σd」会在 p 不同的工位之间产生偏差。文档留等式，测试里锁住。
 
-**为什么没有「超载 > 100%」**：与 APS 负荷图同因——片段按当日可用分钟切分，`load ≤ capacity` 是定义上的恒等。真要表达「排不进去」，RCCP 用 `overdueMinutes`（倒推穿过今天）和 `fullCells`（当天满了）两件事说，不编一个 125% 的格子。
+**超载与「排不进去」是两件事，都要说**：
+- `overloaded` / `overloadedCells`：跨需求叠加超过当日产能（可以是 125%、200%），回答「这组会不会爆」；
+- `overdueMinutes`：倒推穿过今天，回答「这活已经该开工了」；
+- `outOfWindowMinutes`：片段落到查询窗口之外，保证「表格负荷之和 + 窗口外 = 真实工作量」，不静默丢。
 
 **窗口外的片段不能悄悄丢**：倒推出来的片段可能早于 `from`（`from = 今天` 时就是逾期，`from` 设成下周时是「窗口外但还没逾期」）。处置：
 
@@ -223,12 +231,12 @@ RcpCell {
     Long loadMinutes;             // 工作分钟
     Long capacityMinutes;         // Σ(日分钟 × 并行度)
     Integer stationCount;         // 该组可用工位数（提示「这个池里有几台」）
-    BigDecimal utilization;       // load / capacity，3 位
-    Boolean full;
+    BigDecimal utilization;       // load / capacity，3 位（可 > 1）
+    Boolean overloaded;           // load > capacity
 }
 
 RcpSummary {
-    Integer groupCount, cellCount, fullCells;
+    Integer groupCount, cellCount, overloadedCells;
     Long totalLoadMinutes, totalCapacityMinutes;
     Long overdueMinutes;          // 倒推落到今天之前的分钟（含在 outOfWindowMinutes 内）
     Long outOfWindowMinutes;      // 落在 [from,to] 之外的分钟合计（逾期是它的子集）
@@ -253,7 +261,7 @@ RcpUnassigned { String source; String docNo; String materialCode; Integer seq; S
 
 | 层 | 文件 | 说明 |
 |----|------|------|
-| 算法 | `execution/rcp/RcpPlanner.java` | **纯静态**：`placeBackward(List<Step>, LocalDate due, RcpCapacity)` / `placeForward(List<Step>, LocalDate today, RcpCapacity)` → `PlaceResult(slices, beyondDue)`；`Step(type, seq, minutes)`、`Slice(type, date, minutes)`、`RcpCapacity` 接口（`minutes(type, date)` / `isWorkingDay(date)`）。不依赖 Spring，可单测 |
+| 算法 | `execution/rcp/RcpPlanner.java` | **纯静态**：`placeBackward(List<Step>, LocalDate due, RcpCapacity)` / `placeForward(List<Step>, LocalDate today, RcpCapacity)` → `PlaceResult(slices, earliest, latest, abandoned)`；`Step(type, seq, minutes)`、`Slice(type, date, minutes)`、`RcpCapacity` 接口（`minutes(type, date)` / `isWorkingDay(date)`）。不依赖 Spring，可单测 |
 | 服务 | `execution/service/RoughCutService.java` + `impl/RoughCutServiceImpl.java` | 取 A（`MrpPlanService.netDemand`）、取 B（工单 + APPLIED 明细反查）、查工艺路线与工位池、调 `RcpPlanner`、汇总 |
 | DTO | `RcpView` / `RcpCell` / `RcpSummary` / `RcpUnassigned` | 只读 |
 | 接口 | `MrpController` 增 `GET /rough-cut` | 与净需求同控制器、同权限 |
@@ -265,7 +273,7 @@ RcpUnassigned { String source; String docNo; String materialCode; Integer seq; S
 
 - 筛选：日期区间（默认今天 ~ +13，进 URL query）、「只看关键工序」开关、「含已落单未排程」开关（默认开）；
 - 统计卡：资源组数 / 超载格数 / 未排负荷（分钟）/ 已过开工日（分钟 + 需求数）/ 正排超交期（工单数）/ 无法定位资源（分钟 + 条数）；
-- 主表：`资源组 | 日期 | 负荷(分钟) | 可用(分钟) | 利用率 | 工位数 | 状态(满/有余量)`，按「资源组 → 日期」排序；利用率 ≥ 80% 黄色、`full` 红色；
+- 主表：`资源组 | 日期 | 负荷(分钟) | 可用(分钟) | 利用率 | 工位数 | 状态(满/有余量)`，按「资源组 → 日期」排序；利用率 ≥ 80% 黄色、`overloaded` 红色（显示原百分比，不截断成 100%）；
 - 提示条：① 「负荷 = 净需求 + 已落单未排程（未开工倒推 / 已下达从今天正排）；已排程部分请看产能负荷图」；② `unassignedMinutes > 0` 时黄色条点名（最多列 5 条）+ 「去补工位类型 / 工艺路线」；③ `overdueMinutes > 0` 时红色条「有 X 分钟工作量已过开工日」；④ `lateOrderCount > 0` 时红色条「有 N 张已下达工单按今天起排赶不上交期」；⑤ `noRoutingCount > 0` 提示补工艺路线；
 - 底部「未定位资源明细」折叠表（物料/工单 + 工序 + 原因 + 分钟）；
 - 口径 hint：资源组 = 工位类型、倒推按工序逆序、并行度计入可用分钟。
@@ -282,7 +290,7 @@ RcpUnassigned { String source; String docNo; String materialCode; Integer seq; S
 6. 日历分钟为 0 / 无工作日的资源组 → 不产生片段、不死循环（有界循环保护）；
 7. 单道工序分钟为 1 → 仍占 1 分钟（`max(1, …)` 与排程同口径）；
 8. 正排：从今天起按 `seq` 升序装，前道先占今天、后道顺延；
-9. 正排跨过交期 → 片段继续向后装（不截断），并给出 `beyondDue = true` 供服务累计 `lateOrderCount`。
+9. 正排跨过交期 → 片段继续向后装（不截断），由服务用 `PlaceResult.latest > 工单交期` 累计 `lateOrderCount`。
 
 **集成 `RoughCutCapacityTest`（10 例，`@Import` 真实库 + stub 净需求）**
 
@@ -358,3 +366,25 @@ RcpUnassigned { String source; String docNo; String materialCode; Integer seq; S
 1. 本文档确认 → 2. `RcpPlanner` 纯函数 + 单测 7 例 → 3. `RoughCutService` + DTO + 接口 → 4. 集成测试 8 例 + `ApsLoadTest` 回归 → 5. 前端页面 + 菜单 + 路由 → 6. 真机验收（净需求 → 落单 → 排程 三态对照）+ 浏览器回归 → 7. 文档同步（本文档 §12 验收记录、`AGENTS.md`、ERP `docs/progress-log.md` 记一条）→ 8. 提交推送。
 
 ERP 侧**无改动、无迁移、无测试**。
+
+---
+
+## 12. 验收记录（2026-12-20）
+
+**单测**：`RcpPlannerTest` 9 例（`yichen-mes-admin/src/test/java/com/yichen/mes/RcpPlannerTest.java`）——一天装完 / 360 分钟跨天 / 三工序同资源逆序装满顺延 / 需求日周末 / 2000 分钟倒推穿窗口 / 无产能 abandoned / 1 分钟最小格 / 正排升序顺延 / 正排不截断。纯 JUnit，不启 Spring。
+
+**集成测试**：`RoughCutCapacityTest` 11 例（真实 PostgreSQL 18 + Testcontainers）——单日装完 100/480、1000 分钟穿窗口（窗口外 + 逾期各 40）、两张工单同压一天 600/480（利用率 125%）、同一单 3 道工序当日不超（480 + 120 顺延）、已下达 500 分钟正排跨天并计 `lateOrderCount`、APPLIED 覆盖 seq10 后只算 seq20、`NO_STATION_TYPE`、`NO_AVAILABLE_STATION`、`onlyKey`、`includeUnscheduled=false`、跨度 72 天 → 10001。夹具用 `'1111111'` 全周日历（否则「今天 + N」撞周末随机失败）。
+
+**真机（18081 + 真实库 yichen_mes）**：
+
+1. `GET /execution/mrp/rough-cut?from=2026-12-20&to=2027-01-02` → 2 个资源组（`ASSEMBLY` / `ASSEMBLE`，主数据里两种写法并存）、20 格（10 个工作日 × 2）、`demandCount=18`（8 张未排程工单 + 10 张已下达）、`releasedTaskCount=12`；
+2. **超载被看见**：`ASSEMBLY` 连续 6 天超载，12-21 为 `3945 / 480 = 822%`（此前版本会把它压成「满」）；
+3. 净需求侧为 0 行——M25 的净需求已全部落单，供给被「已计划」抵掉，负荷整体转入 B 源。这正是「三页互斥」的实证：**同一批活只在粗能力里算一次**；
+4. 窗口外：`outOfWindowMinutes = overdueMinutes = 2127`、`overdueDemandCount = 4`，页面提示「有 2127 分钟工作量已过开工日」；
+5. `noDueDateCount = 5`：真机有 19 张未结工单没填交期（`WO202612150003` 等），无法落桶，按设计提示而非默认今天；
+6. **未定位点名**：把 `base_operation 2132781513668861953`（OP10「总装」）的 `station_type` 临时置空后，接口立刻返回 `unassignedCount = 14 / 6330 分钟`、`load` 从 11815 降到 6950，`reason = NO_STATION_TYPE`，工单号/工序名逐条列出；恢复后回到 0；
+7. `onlyKey=true` → 真机未维护关键工序，负荷 0（被主动筛掉，不计 `unassigned`）；`includeUnscheduled=false` → 0。
+
+**浏览器回归**（`/tmp/pw/browser-m26.cjs`，Edge headless）：21/21 通过——菜单「粗能力」、两个资源组、统计卡「超载格 6」、6 个 `.cell.over` 且显示 `3945 / 480 822%`（不截断）、日期列带星期、提示条「已过开工日」、「含已落单未排程」开关切换后超载格消失、接口与页面负荷之和一致（11815）、跨度 72 天被拒、未登录 10002；`pageerror` / `console.error` 均为空。截图 `docs/images/m26-rough-cut.png`。
+
+**一条主数据观察**：`ASSEMBLE` 与 `ASSEMBLY` 被当成两个资源组，是因为 `base_station.station_type` 大小写/拼写不一致。RCCP 按字符串分组，不做模糊匹配——这也顺带把主数据问题暴露出来了（`ASSEMBLE` 那组 10 格全空）。

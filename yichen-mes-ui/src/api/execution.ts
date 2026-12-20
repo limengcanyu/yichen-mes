@@ -84,7 +84,13 @@ export const mrpApi = {
     fenceDays?: number; remark?: string }) =>
     request.post(`${base}/mrp/release`, data),
   /** 最近落单批次 */
-  releases: (limit = 10) => request.get(`${base}/mrp/releases`, { params: { limit } })
+  releases: (limit = 10) => request.get(`${base}/mrp/releases`, { params: { limit } }),
+  /**
+   * 粗能力（RCCP，M26）：净需求 + 已落单未排程工单 → 资源组（工位类型）× 日期的负荷。
+   * 只读、不落库；与「生产排程 → 产能负荷图」按工序互补（那边只算已排程的工位负荷）。
+   */
+  roughCut: (params: { from?: string; to?: string; onlyKey?: boolean; includeUnscheduled?: boolean }) =>
+    request.get(`${base}/mrp/rough-cut`, { params })
 }
 
 /**
