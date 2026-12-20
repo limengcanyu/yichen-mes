@@ -31,6 +31,9 @@ public class ErpMaterialDto {
     /** 安全库存（ERP base_material.safety_stock，恒非空；未设置时 0） */
     private BigDecimal safetyStock;
 
+    /** 采购提前期天数（ERP base_material.lead_time_days）：0 = 未维护，原样透传 */
+    private Integer leadTimeDays;
+
     private LocalDateTime updatedTime;
 
     /** ERP 侧逻辑删除标记：为 true 时 MES 同步删除本地缓存 */

@@ -97,4 +97,22 @@ public class MrpResult {
      * 缺需求日的行归 {@code MISSING_DUE_DATE}，不计入这里。
      */
     private Integer fencedCount = 0;
+
+    // ---------------- 采购提前期偏移（M24-G） ----------------
+
+    /**
+     * 已过建议下单日的采购行数：{@code orderDateState == OVERDUE}（该状态本身已按「有缺口」过滤）。
+     *
+     * <p>页面统计卡与行内红色高亮都读它，保证「标红的行数 = 卡片上的数字」。
+     */
+    private Integer lateOrderCount = 0;
+
+    /**
+     * 未维护采购提前期、却有缺口的采购行数（只能显示「—」，算不出建议下单日）。
+     *
+     * <p>必须显式提示：{@code lead_time_days} 默认就是 0，功能刚上线时整列都是「—」，
+     * 不说明会被当成「没生效」。与 {@code stockUnknown} / {@code inTransitUnknown} 同一原则——
+     * 沉默的缺失比错误的数字更难查。
+     */
+    private Integer leadTimeMissingCount = 0;
 }

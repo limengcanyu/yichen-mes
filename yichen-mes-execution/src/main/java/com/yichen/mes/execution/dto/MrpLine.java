@@ -118,4 +118,30 @@ public class MrpLine {
 
     /** 未知原因：STOCK（库存未知）/ IN_TRANSIT（在途未知）；null = 已知 */
     private String unknownReason;
+
+    // ---------------- 采购提前期偏移（M24-G） ----------------
+
+    /**
+     * 物料采购提前期天数（来自 ERP 物料主数据的同步镜像，原样回显）：<b>0 = 未维护</b>，不是当天到货。
+     *
+     * <p>仅采购件有值；自制件恒为 null（本段不做制造提前期，开工时机归 APS 倒排）。
+     */
+    private Integer leadTimeDays;
+
+    /**
+     * 建议下单日 = {@code 需求日 − 采购提前期}（仅采购件、且提前期 &gt; 0 且需求日非空时才有值）。
+     *
+     * <p>null = 算不出来（缺需求日 / 提前期未维护），<b>不要显示成需求日当天</b>——
+     * 那会把「主数据没维护」伪装成「今天下单」。
+     */
+    private LocalDate suggestedOrderDate;
+
+    /**
+     * 下单时点三态：{@code OVERDUE} / {@code SOON}（今天起 3 天内）/ {@code NORMAL}。
+     *
+     * <p><b>只在「净需求 &gt; 0」时判定</b>：已满足与供给未知的行没有「今天要不要动手」这个问题，
+     * 标红会出现「红了一片但都不用管」，也让统计卡与红色行数对不上。
+     * 与 ERP 采购订单的 {@code deliveryStatus}（M12-D）同构，同一套阈值与同一个「今天」。
+     */
+    private String orderDateState;
 }

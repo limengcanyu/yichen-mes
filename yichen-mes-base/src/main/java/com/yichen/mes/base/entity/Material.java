@@ -43,6 +43,14 @@ public class Material extends BaseEntity {
      */
     private BigDecimal safetyStock;
 
+    /**
+     * 采购提前期天数（ERP {@code base_material.lead_time_days} 的同步镜像，M24-G）。
+     *
+     * <p><b>0 或 null = 未维护</b>（ERP 侧字段注释即如此），不是「当天到货」——
+     * MRP 只对 {@code > 0} 的值推算建议下单日，0 会被显示成「—」而不是今天。
+     */
+    private Integer leadTimeDays;
+
     /** ERP 侧 updated_time，增量同步水位 */
     private LocalDateTime erpUpdatedTime;
 

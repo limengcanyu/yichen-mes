@@ -141,6 +141,8 @@ public class MaterialSyncService {
         target.setPurchasePrice(dto.getPurchasePrice());
         target.setSalePrice(dto.getSalePrice());
         target.setSafetyStock(dto.getSafetyStock() == null ? BigDecimal.ZERO : dto.getSafetyStock());
+        // 提前期 null 归 0：列 NOT NULL，且 updateById 跳过 null 会让清空操作失效、旧值残留
+        target.setLeadTimeDays(dto.getLeadTimeDays() == null ? 0 : dto.getLeadTimeDays());
         target.setErpUpdatedTime(dto.getUpdatedTime());
         target.setSyncTime(now);
     }

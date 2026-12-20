@@ -297,6 +297,35 @@ class MaterialSyncTest extends PostgresIntegrationTest {
         assertEquals(0, materialService.search("不存在的料", 1, 20).getRecords().size());
     }
 
+    @Test
+    @DisplayName("采购提前期同步（M24-G）：原值落库，ERP 回 null 时归 0 而不是保留旧值")
+    void leadTimeDaysSync() {
+        DEFAULT_BODY.set("{\"code\":0,\"message\":\"success\",\"data\":{\"records\":["
+                + "{\"id\":\"9401\",\"code\":\"M-401\",\"name\":\"有提前期\",\"unit\":\"KG\","
+                + "\"leadTimeDays\":7,\"updatedTime\":\"2026-12-05T09:00:00\",\"deleted\":false},"
+                + "{\"id\":\"9402\",\"code\":\"M-402\",\"name\":\"无提前期\",\"unit\":\"KG\","
+                + "\"updatedTime\":\"2026-12-05T09:00:00\",\"deleted\":false}"
+                + "],\"total\":\"2\",\"pageNum\":\"1\",\"pageSize\":\"200\"}}");
+        syncService.syncOnce();
+
+        assertEquals(7, materialByCode("M-401").getLeadTimeDays());
+        assertEquals(0, materialByCode("M-402").getLeadTimeDays(), "字段缺省 → 0（列 NOT NULL 默认 0）");
+
+        // ERP 把提前期清空：JSON 里给 null，旧值 7 必须被覆盖成 0
+        DEFAULT_BODY.set("{\"code\":0,\"message\":\"success\",\"data\":{\"records\":["
+                + "{\"id\":\"9401\",\"code\":\"M-401\",\"name\":\"有提前期\",\"unit\":\"KG\","
+                + "\"leadTimeDays\":null,\"updatedTime\":\"2026-12-05T10:00:00\",\"deleted\":false}"
+                + "],\"total\":\"1\",\"pageNum\":\"1\",\"pageSize\":\"200\"}}");
+        syncService.syncOnce();
+
+        assertEquals(0, materialByCode("M-401").getLeadTimeDays(),
+                "updateById 跳过 null，清空必须在 copy 里归 0，否则 MRP 会按已下线的旧提前期算建议日");
+    }
+
+    private Material materialByCode(String code) {
+        return selectAll().stream().filter(m -> code.equals(m.getCode())).findFirst().orElseThrow();
+    }
+
     private List<Material> selectAll() {
         InterceptorIgnoreHelper.handle(IgnoreStrategy.builder().tenantLine(true).build());
         try {

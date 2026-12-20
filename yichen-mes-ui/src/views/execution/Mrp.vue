@@ -94,8 +94,17 @@
         <el-statistic title="未知（行）" :value="result.unknownCount" />
         <el-statistic title="可落单（行）" :value="result.releaseableCount" />
         <el-statistic v-if="fenceDays > 0" title="围栏外（行）" :value="result.fencedCount" />
+        <el-statistic title="已过下单日（行）" :value="result.lateOrderCount" />
       </template>
     </div>
+
+    <el-alert v-if="mode === 'net' && result.leadTimeMissingCount > 0" type="warning" :closable="false"
+      show-icon class="tip" :title="`${result.leadTimeMissingCount} 行采购件未维护采购提前期`">
+      <div class="tip-line">
+        这些行算不出建议下单日（显示「—」）。请到 ERP 物料页补「采购提前期（天）」——
+        0 表示未维护，要表达当天到货请填 1。
+      </div>
+    </el-alert>
 
     <el-alert v-if="result.notes.length || result.skipped.length" type="warning" :closable="false"
       show-icon class="tip" :title="`${result.skipped.length} 个物料未计入需求`">
@@ -159,39 +168,60 @@
 
     <el-divider content-position="left">{{ mode === 'net' ? '采购件净需求（需要买料）' : '采购件毛需求（需要买料）' }}</el-divider>
     <el-table :data="buyRows" :row-key="rowKey" v-loading="loading" border size="small" empty-text="没有采购件需求">
-      <el-table-column prop="materialCode" label="物料编码" min-width="130" />
-      <el-table-column prop="materialName" label="物料名称" min-width="140" show-overflow-tooltip />
-      <el-table-column label="需求日" width="110">
+      <el-table-column prop="materialCode" label="物料编码" min-width="120" />
+      <el-table-column prop="materialName" label="物料名称" min-width="125" show-overflow-tooltip />
+      <el-table-column label="需求日" width="105">
         <template #default="{ row }">
           <span :class="row.earliestDate ? '' : 'due-missing'">{{ row.earliestDate || '未指定' }}</span>
         </template>
       </el-table-column>
       <el-table-column prop="unit" label="单位" width="60" />
-      <el-table-column label="毛需求" width="100" align="right">
+      <el-table-column label="毛需求" width="95" align="right">
         <template #default="{ row }"><span class="qty">{{ fmt(row.demandQty) }}</span></template>
       </el-table-column>
       <template v-if="mode === 'net'">
-        <el-table-column label="安全库存" width="100" align="right">
+        <el-table-column label="安全库存" width="90" align="right">
           <template #default="{ row }">
             <span :class="Number(row.safetyStockQty) ? 'safety' : 'supply'">
               {{ Number(row.safetyStockQty) ? fmt(row.safetyStockQty) : '—' }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="可用库存" width="100" align="right">
+        <el-table-column label="可用库存" width="90" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.stockQty) }}</span></template>
         </el-table-column>
-        <el-table-column label="可用在途" width="100" align="right">
+        <el-table-column label="可用在途" width="90" align="right">
           <template #default="{ row }"><span class="supply">{{ fmt(row.inTransitQty) }}</span></template>
         </el-table-column>
-        <el-table-column label="后续到货" width="100" align="right">
+        <el-table-column label="后续到货" width="90" align="right">
           <template #default="{ row }">
             <span :class="Number(row.laterSupplyQty) ? 'later' : 'supply'" :title="'晚于本行需求日才到货、已下单未到'">
               {{ fmt(row.laterSupplyQty) }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="净需求" width="105" align="right">
+        <el-table-column label="提前期" width="75" align="right">
+          <template #default="{ row }">
+            <span :class="row.leadTimeDays ? '' : 'due-missing'"
+              :title="row.leadTimeDays ? '来自 ERP 物料主数据的采购提前期' : 'ERP 物料未维护采购提前期，算不出建议下单日'">
+              {{ row.leadTimeDays ? row.leadTimeDays + ' 天' : '—' }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="建议下单日" width="140">
+          <template #default="{ row }">
+            <template v-if="row.suggestedOrderDate">
+              <span :class="orderDateClass(row.orderDateState)" :title="orderDateTip(row)">
+                {{ row.suggestedOrderDate }}
+              </span>
+              <el-tag v-if="row.orderDateState === 'OVERDUE'" type="danger" size="small" class="order-tag">已过</el-tag>
+              <el-tag v-else-if="row.orderDateState === 'SOON'" type="warning" size="small" class="order-tag">临近</el-tag>
+            </template>
+            <span v-else class="due-missing"
+              :title="row.earliestDate ? '未维护采购提前期' : '缺需求日，算不出建议下单日'">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="净需求" width="92" align="right">
           <template #default="{ row }"><span class="qty net">{{ fmt(row.netQty) }}</span></template>
         </el-table-column>
         <el-table-column label="状态" width="85" align="center">
@@ -205,7 +235,7 @@
       <el-table-column v-if="mode === 'gross'" label="层级" width="70" align="center">
         <template #default="{ row }">{{ row.minLevel }}</template>
       </el-table-column>
-      <el-table-column label="来源订单" min-width="180" show-overflow-tooltip>
+      <el-table-column label="来源订单" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.orderNos || []).join('、') || '—' }}</template>
       </el-table-column>
       <el-table-column v-if="mode === 'gross'" label="展开路径" min-width="220" show-overflow-tooltip>
@@ -223,6 +253,9 @@
         落单围栏只决定「哪些缺口本次动手」，不改变净需求数值（远期缺口照常显示）。
         「已计划」= 草稿/已排程工单的剩余量：落单后本行缺口立刻被抵掉，不会重复落单；工单取消或删除后缺口自动恢复。
         同一物料的两张工单只对冲各自交期及之后的需求，不会把远期缺口也算成已满足。
+        建议下单日 = 需求日 − 采购提前期（来自 ERP 物料主数据），只对<b>有缺口的采购件</b>标「已过 / 临近」；
+        已满足的行仍显示日期，但不标色——不买就没有「该动手」的意义。
+        自制件不给建议开工日：开工时机由排程页倒排计算，MRP 只负责算缺多少。
       </template>
     </div>
 
@@ -376,6 +409,8 @@ const result = reactive<any>({
   releaseableCount: 0,
   fenceDays: 0,
   fencedCount: 0,
+  lateOrderCount: 0,
+  leadTimeMissingCount: 0,
   makeLines: [] as any[],
   buyLines: [] as any[],
   skipped: [] as any[],
@@ -393,6 +428,21 @@ const fmt = (value: number | string | null) => {
 const filterRows = (rows: any[]) => {
   if (mode.value !== 'net' || !onlyShortage.value) return rows
   return rows.filter((r) => r.netQty === null || r.netQty === undefined || Number(r.netQty) > 0)
+}
+
+/** 建议下单日的颜色：只有「有缺口」的行才带状态，后端已判好，前端只管颜色 */
+const orderDateClass = (state: string | null) => {
+  if (state === 'OVERDUE') return 'order-date overdue'
+  if (state === 'SOON') return 'order-date soon'
+  return 'order-date'
+}
+
+const orderDateTip = (row: any) => {
+  const base = `需求日 ${row.earliestDate} − 采购提前期 ${row.leadTimeDays} 天`
+  if (row.orderDateState === 'OVERDUE') return `${base}：已过下单日，现在下单也会晚于需求日`
+  if (row.orderDateState === 'SOON') return `${base}：3 天内该下单了`
+  if (!row.orderDateState) return `${base}（本行已满足，仅作参考）`
+  return base
 }
 
 /** 同一物料按交期拆行后 materialId 会重复：复合 key，否则 Element Plus 会复用错行 */
@@ -588,6 +638,22 @@ onMounted(() => {
 /* 需求日缺失：这行仍要落单，但必须让人看见它是「按空交期」处理的 */
 .due-missing {
   color: var(--el-color-warning);
+}
+
+/* 建议下单日（M24-G）：颜色只由后端三态决定，前端不做第二套判断 */
+.order-date.overdue {
+  color: var(--el-color-danger);
+  font-weight: 600;
+}
+
+.order-date.soon {
+  color: var(--el-color-warning);
+  font-weight: 600;
+}
+
+.order-tag {
+  margin-left: 4px;
+  transform: scale(0.85);
 }
 
 .fence {

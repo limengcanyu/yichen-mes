@@ -65,6 +65,15 @@ public class MrpPlanServiceImpl implements MrpPlanService {
     /** 落单围栏上限（天）：再长就没意义了，越界当参数错误 */
     private static final int MAX_FENCE_DAYS = 365;
 
+    /** 建议下单日的「临近」窗口（天，含今天）：沿用 ERP 采购订单 DUE_SOON 的 3 天，不新引入数字（M24-G） */
+    private static final int ORDER_SOON_DAYS = 3;
+
+    private static final String ORDER_OVERDUE = "OVERDUE";
+
+    private static final String ORDER_SOON = "SOON";
+
+    private static final String ORDER_NORMAL = "NORMAL";
+
     /** 在制只算已下达工单：CREATED/SCHEDULED 未下达、COMPLETED/CLOSED/CANCELED 不再产出 */
     private static final List<String> WIP_STATUSES = List.of("RELEASED", "IN_PROGRESS", "ON_HOLD");
 
@@ -287,6 +296,10 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         // 0) 安全库存（M24-D）：物料同步镜像，恒为数值；物料没同步过来时 BOM 都展不开，不存在「未知」
         Map<Long, BigDecimal> safety = querySafetyStock(materialIds);
 
+        // 0.1) 采购提前期（M24-G）：物料同步镜像，0 = 未维护（不推算建议下单日）
+        Map<Long, Integer> leadTimes = queryLeadTimes(materialIds);
+        LocalDate today = LocalDate.now();
+
         // 1) 现库存（跨仓汇总）：null = 未知。库存是「无日期供给」，抵减所有行
         Map<Long, BigDecimal> stock = stockSummaryPort.availableByMaterials(materialIds);
         if (stock == null) {
@@ -354,6 +367,8 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         int shortage = 0;
         int satisfied = 0;
         int unknown = 0;
+        int lateOrder = 0;
+        int leadTimeMissing = 0;
         Set<Long> plannedMaterials = new HashSet<>();
 
         // 自制件：库存 + 在制 + 已计划
@@ -416,11 +431,33 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             SupplyPool pool = new SupplyPool(totalStock, transit,
                     transitSplit.dated().getOrDefault(materialId, List.of()));
             BigDecimal safe = nz(safety.get(materialId));
+            // 采购提前期（M24-G）：只认 > 0；0 / 空 / 负数 = 未维护，回 null 让页面显示「—」
+            Integer lead = leadTimes.get(materialId);
             for (int i = 0; i < rows.size(); i++) {
                 MrpLine row = rows.get(i);
                 BigDecimal safetyAdd = i == 0 ? safe : BigDecimal.ZERO;
                 row.setSafetyStockQty(safetyAdd);
                 fillRow(row, pool, safetyAdd, true, result.isInTransitDated());
+
+                row.setLeadTimeDays(lead);
+                // 建议下单日照算照显示；三态只在「真的有缺口」时才判定（已满足的行标红没有行动意义）
+                if (lead != null && row.getEarliestDate() != null) {
+                    LocalDate suggested = row.getEarliestDate().minusDays(lead);
+                    row.setSuggestedOrderDate(suggested);
+                    if (row.getNetQty().signum() > 0) {
+                        String state = orderDateState(suggested, today);
+                        row.setOrderDateState(state);
+                        if (ORDER_OVERDUE.equals(state)) {
+                            lateOrder++;
+                        }
+                    }
+                } else if (row.getNetQty().signum() > 0) {
+                    // lead 为 null 时缺的可能是提前期；需求日为空是另一回事（建议日同样算不出）
+                    if (lead == null) {
+                        leadTimeMissing++;
+                    }
+                }
+
                 if (row.getNetQty().signum() > 0) {
                     shortage++;
                 } else {
@@ -433,6 +470,8 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         result.setSatisfiedCount(satisfied);
         result.setUnknownCount(unknown);
         result.setPlannedCount(plannedMaterials.size());
+        result.setLateOrderCount(lateOrder);
+        result.setLeadTimeMissingCount(leadTimeMissing);
         // 围栏只做统计：净需求数值不受影响（远期缺口照常显示），围栏在落单入口生效
         LocalDate fenceEnd = fenceDays > 0 ? LocalDate.now().plusDays(fenceDays) : null;
         int fenced = 0;
@@ -673,6 +712,48 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             }
         }
         return map;
+    }
+
+    /**
+     * 物料采购提前期（M24-G）：只收 {@code > 0} 的值。
+     *
+     * <p>0 / 空 / 负数一律当「未维护」不进 map——ERP 侧该字段注释即「0 = 未维护」，
+     * 当 0 天用会算出一个看着合理的「建议日 = 需求日」，把主数据缺失伪装成「今天就该下单」。
+     * 不在 map 里 → 行上 {@code leadTimeDays=null} → 页面显示「—」并计入 {@code leadTimeMissingCount}。
+     */
+    private Map<Long, Integer> queryLeadTimes(List<Long> materialIds) {
+        if (materialIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Material> rows = materialMapper.selectList(Wrappers.<Material>lambdaQuery()
+                .in(Material::getErpMaterialId, materialIds)
+                .select(Material::getErpMaterialId, Material::getLeadTimeDays));
+        Map<Long, Integer> map = new HashMap<>();
+        for (Material m : rows) {
+            if (m.getErpMaterialId() != null && m.getLeadTimeDays() != null && m.getLeadTimeDays() > 0) {
+                map.put(m.getErpMaterialId(), m.getLeadTimeDays());
+            }
+        }
+        return map;
+    }
+
+    /**
+     * 下单时点三态（M24-G）：与 ERP 采购订单 {@code deliveryStatus}（M12-D）同构，阈值也沿用它的 3 天。
+     *
+     * <ul>
+     *   <li>{@code OVERDUE}：建议下单日 &lt; 今天（已经该下单了）</li>
+     *   <li>{@code SOON}：今天 ~ 今天 + {@value #ORDER_SOON_DAYS}（含端点）</li>
+     *   <li>{@code NORMAL}：更晚</li>
+     * </ul>
+     */
+    private static String orderDateState(LocalDate suggested, LocalDate today) {
+        if (suggested.isBefore(today)) {
+            return ORDER_OVERDUE;
+        }
+        if (!suggested.isAfter(today.plusDays(ORDER_SOON_DAYS))) {
+            return ORDER_SOON;
+        }
+        return ORDER_NORMAL;
     }
 
     private static List<MrpLine> concat(List<MrpLine> a, List<MrpLine> b) {
