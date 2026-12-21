@@ -11,6 +11,11 @@ import java.math.BigDecimal;
  * @param convertedQty 已转采购订单数量合计（部分转单时小于请购量）
  * @param remainingQty 还未下采购的数量（请购 - 已转）
  * @param receivedQty  已入库数量（同物料对齐）
+ * @param approvalStatus 审批链状态 NONE / RUNNING / APPROVED / REJECTED / CANCELLED（M31）；NONE 不等于通过
+ * @param ruleName     命中的审批规则名快照
+ * @param currentStep  当前步号（审批中 = 待审步）
+ * @param totalSteps   这条链共几步
+ * @param rejectReason 驳回意见原文（仅 REJECTED 时有值）
  */
 public record RequisitionProgress(
         String docNo,
@@ -21,5 +26,10 @@ public record RequisitionProgress(
         BigDecimal convertedQty,
         BigDecimal remainingQty,
         BigDecimal receivedQty,
-        Boolean closed) {
+        Boolean closed,
+        String approvalStatus,
+        String ruleName,
+        Integer currentStep,
+        Integer totalSteps,
+        String rejectReason) {
 }

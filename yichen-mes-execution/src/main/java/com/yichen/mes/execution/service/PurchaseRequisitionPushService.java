@@ -41,6 +41,13 @@ import java.util.Map;
 public class PurchaseRequisitionPushService {
 
     private static final DateTimeFormatter DOC_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
+
+    /**
+     * ERP 侧「还在途」的请购单状态：与 ERP 在途统计口径一致（SUBMITTED / APPROVED），
+     * 加上已转单的 CONVERTED（此时需求已经变成采购订单，仍算已被满足）。
+     */
+    private static final java.util.Set<String> ALIVE_ERP_STATUSES =
+            java.util.Set.of("SUBMITTED", "APPROVED", "CONVERTED");
     private static final int REMARK_MAX = 400;
 
     private final RequirementPlanService requirementPlanService;
@@ -78,10 +85,11 @@ public class PurchaseRequisitionPushService {
             return new PushOutcome(toOutcome(record, true), record.getPayloadJson());
         }
         if (record == null) {
-            PurchaseRequisitionPush sameDay = findSameSnapshotToday(payloadJson);
-            if (sameDay != null) {
-                log.info("同一明细快照当天已推送，复用批次 {} → ERP {}", sameDay.getDocNo(), sameDay.getErpBizNo());
-                return new PushOutcome(toOutcome(sameDay, true), sameDay.getPayloadJson());
+            PurchaseRequisitionPush reusable = firstAliveInErp(findSameSnapshotToday(payloadJson));
+            if (reusable != null) {
+                log.info("同一明细快照当天已推送且 ERP 侧仍在途，复用批次 {} → ERP {}",
+                        reusable.getDocNo(), reusable.getErpBizNo());
+                return new PushOutcome(toOutcome(reusable, true), reusable.getPayloadJson());
             }
         }
 
@@ -188,17 +196,61 @@ public class PurchaseRequisitionPushService {
         return records;
     }
 
-    /** 当天已成功的同明细批次：重复点击的直接复用，不再往 ERP 推第二张单 */
-    private PurchaseRequisitionPush findSameSnapshotToday(String payloadJson) {
+    /**
+     * 当天已成功的同明细批次（按新到旧）。
+     *
+     * <p>M31 起不再「查到一条就复用」：批次 SUCCESS 只说明**推送**成功，ERP 侧那张单可能已经被驳回。
+     * 是否还能复用由 {@link #firstAliveInErp} 回查 ERP 决定。</p>
+     */
+    private List<PurchaseRequisitionPush> findSameSnapshotToday(String payloadJson) {
         if (payloadJson == null) {
-            return null;
+            return List.of();
         }
-        return pushMapper.selectOne(Wrappers.<PurchaseRequisitionPush>lambdaQuery()
+        return pushMapper.selectList(Wrappers.<PurchaseRequisitionPush>lambdaQuery()
                 .eq(PurchaseRequisitionPush::getStatus, PurchaseRequisitionPush.SUCCESS)
                 .eq(PurchaseRequisitionPush::getPayloadJson, payloadJson)
                 .ge(PurchaseRequisitionPush::getCreatedTime, LocalDate.now().atStartOfDay())
                 .orderByDesc(PurchaseRequisitionPush::getId)
-                .last("LIMIT 1"));
+                .last("LIMIT 10"));
+    }
+
+    /**
+     * 复用前的存活校验（M31 C9/C10）：只有 ERP 侧仍在途（SUBMITTED / APPROVED / CONVERTED）的批次才能复用。
+     *
+     * <p>ERP 在途统计不认 REJECTED / CLOSED，这类批次复用了等于「提示成功但什么都没买」——
+     * 用户点一次生成请购单，看到「复用批次 X」，实际那张单早已被驳回。
+     * 回查失败也一律不复用：错复用是静默丢采购需求，多建一张单至少还能作废。</p>
+     */
+    private PurchaseRequisitionPush firstAliveInErp(List<PurchaseRequisitionPush> candidates) {
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        List<String> erpDocNos = candidates.stream()
+                .map(PurchaseRequisitionPush::getErpBizNo)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        Map<String, RequisitionProgress> progress;
+        try {
+            progress = erpDocNos.isEmpty() ? Map.of() : progressPort.fetch(erpDocNos);
+        } catch (RuntimeException e) {
+            log.warn("同快照复用被跳过：回查 ERP 请购单状态失败（{}），保守新建批次", e.getMessage());
+            return null;
+        }
+        for (PurchaseRequisitionPush candidate : candidates) {
+            if (!StringUtils.hasText(candidate.getErpBizNo())) {
+                // 没有 ERP 单号（推送未返回单号）：按原逻辑复用，避免无谓地堆单
+                return candidate;
+            }
+            RequisitionProgress value = progress.get(candidate.getErpBizNo());
+            if (value == null || !ALIVE_ERP_STATUSES.contains(value.status())) {
+                log.info("同快照复用被跳过：ERP 请购单 {} 当前状态 {}，将新建批次",
+                        candidate.getErpBizNo(), value == null ? "未知" : value.status());
+                continue;
+            }
+            return candidate;
+        }
+        return null;
     }
 
     private PurchaseRequisitionPush findByDocNo(String docNo) {

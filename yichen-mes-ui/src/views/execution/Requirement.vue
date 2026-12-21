@@ -97,14 +97,31 @@
       <el-table-column prop="erpBizNo" label="ERP 请购单号" width="160">
         <template #default="{ row }">{{ row.erpBizNo || '—' }}</template>
       </el-table-column>
-      <el-table-column label="ERP 状态" width="130">
+      <el-table-column label="ERP 状态" width="150">
         <template #default="{ row }">
           <el-tooltip v-if="row.progressError" :content="row.progressError" placement="top">
             <el-tag type="info" size="small">状态未知</el-tag>
           </el-tooltip>
-          <el-tag v-else-if="row.progress" :type="prStatusType(row.progress.status)" size="small">
-            {{ prStatusLabel(row.progress.status) }}
-          </el-tag>
+          <template v-else-if="row.progress">
+            <el-tag :type="prStatusType(row.progress.status)" size="small">
+              {{ prStatusLabel(row.progress.status) }}
+            </el-tag>
+            <!-- M31 审批回执：驳回要看到原因并知道下一步做什么，审批中要看到走到第几步 -->
+            <el-tooltip v-if="row.progress.approvalStatus === 'REJECTED'"
+              :content="`驳回原因：${row.progress.rejectReason || '（未填写）'}；点上方「生成请购单」可按当前净需求重新推送`"
+              placement="top">
+              <span class="appr-hint danger">驳回原因</span>
+            </el-tooltip>
+            <el-tooltip v-else-if="row.progress.approvalStatus === 'RUNNING'"
+              :content="`按规则「${row.progress.ruleName || '—'}」审批中，第 ${row.progress.currentStep}/${row.progress.totalSteps} 步`"
+              placement="top">
+              <span class="appr-hint">审批中 {{ row.progress.currentStep }}/{{ row.progress.totalSteps }}</span>
+            </el-tooltip>
+            <el-tooltip v-else-if="row.progress.approvalStatus === 'NONE' && row.progress.status === 'SUBMITTED'"
+              content="ERP 没有匹配的审批规则，单据停在待审批，需有审核权限的人在 ERP 里点「通过」" placement="top">
+              <span class="appr-hint">未走审批</span>
+            </el-tooltip>
+          </template>
           <span v-else>—</span>
         </template>
       </el-table-column>
@@ -326,6 +343,18 @@ async function pushRequisition(pushNo?: string) {
 </script>
 
 <style scoped>
+.appr-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--el-text-color-secondary);
+  cursor: help;
+}
+
+.appr-hint.danger {
+  color: var(--el-color-danger);
+}
+
 .toolbar {
   display: flex;
   align-items: center;

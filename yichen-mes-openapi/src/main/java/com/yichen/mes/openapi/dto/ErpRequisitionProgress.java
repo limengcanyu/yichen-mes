@@ -27,4 +27,18 @@ public class ErpRequisitionProgress {
     private BigDecimal receivedQty;
 
     private Boolean closed;
+
+    // ---------- 审批链（M31，ERP 现查回执） ----------
+
+    /** NONE / RUNNING / APPROVED / REJECTED / CANCELLED；NONE 不等于通过 */
+    private String approvalStatus;
+
+    private String ruleName;
+
+    private Integer currentStep;
+
+    private Integer totalSteps;
+
+    /** 驳回意见原文（仅 approvalStatus = REJECTED 时有值） */
+    private String rejectReason;
 }

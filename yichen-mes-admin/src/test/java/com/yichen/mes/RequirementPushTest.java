@@ -241,6 +241,73 @@ class RequirementPushTest extends PostgresIntegrationTest {
     }
 
     @Test
+    @DisplayName("M31 真缺陷：ERP 侧已驳回的批次不再复用，新建批次重新推一张单")
+    void rejectedBatchIsNotReused() {
+        order("10");
+        PortStub.stockValues.put(SHEET, new BigDecimal("10"));
+        PortStub.stockValues.put(BOLT, new BigDecimal("1000"));
+        // 第一次推送成功后 ERP 侧把它驳回了（推送当时还不知道）
+        PortStub.progressValues.put("PR-TEST-001", progress("REJECTED"));
+
+        RequisitionPushResponse first = toResponse(
+                pushService.push(null, null, null, true, null, "第一次"));
+        RequisitionPushResponse second = toResponse(
+                pushService.push(null, null, null, true, null, "驳回后重推"));
+
+        assertNotEquals(first.getDocNo(), second.getDocNo(), "驳回后必须新建批次（新幂等键 = ERP 新单）");
+        assertNotEquals(first.getErpBizNo(), second.getErpBizNo(), "ERP 侧要出现新单");
+        assertFalse(second.getIdempotent(), "不能再标记为命中复用");
+        assertEquals(2, PortStub.commands.size(), "ERP 端口要被打第二次");
+        assertEquals(2, countPushes());
+    }
+
+    @Test
+    @DisplayName("M31：ERP 回查失败时保守不复用，照常推送新批次")
+    void progressFailureFallsBackToNewPush() {
+        order("10");
+        PortStub.stockValues.put(SHEET, new BigDecimal("10"));
+        PortStub.stockValues.put(BOLT, new BigDecimal("1000"));
+
+        RequisitionPushResponse first = toResponse(
+                pushService.push(null, null, null, true, null, "第一次"));
+        PortStub.progressFails = true;
+
+        RequisitionPushResponse second = toResponse(
+                pushService.push(null, null, null, true, null, "回查不可用时重推"));
+
+        assertNotEquals(first.getDocNo(), second.getDocNo(), "不能确认存活就不复用");
+        assertEquals(2, PortStub.commands.size());
+    }
+
+    @Test
+    @DisplayName("M31：审批中是「仍在途」，同快照照常复用（原行为不退化）")
+    void runningApprovalStillReusable() {
+        order("10");
+        PortStub.stockValues.put(SHEET, new BigDecimal("10"));
+        PortStub.stockValues.put(BOLT, new BigDecimal("1000"));
+        PortStub.progressValues.put("PR-TEST-001", progress("SUBMITTED"));
+
+        RequisitionPushResponse first = toResponse(
+                pushService.push(null, null, null, true, null, "第一次"));
+        RequisitionPushResponse second = toResponse(
+                pushService.push(null, null, null, true, null, "再点一次"));
+
+        assertEquals(first.getDocNo(), second.getDocNo());
+        assertTrue(second.getIdempotent());
+        assertEquals(1, PortStub.commands.size());
+    }
+
+    /** ERP 进度桩：只关心状态与审批字段 */
+    private RequisitionProgress progress(String erpStatus) {
+        boolean rejected = "REJECTED".equals(erpStatus);
+        return new RequisitionProgress("PR-TEST-001", erpStatus, null, null,
+                new BigDecimal("22"), BigDecimal.ZERO, new BigDecimal("22"), BigDecimal.ZERO, false,
+                rejected ? "REJECTED" : "NONE", rejected ? "请购审批" : null,
+                rejected ? 1 : null, rejected ? 1 : null,
+                rejected ? "数量口径不对" : null);
+    }
+
+    @Test
     @DisplayName("M12-A 推送记录带 ERP 执行进度：审批/转单/入库一次查回")
     void pushesWithProgress() {
         order("10");
@@ -249,7 +316,8 @@ class RequirementPushTest extends PostgresIntegrationTest {
         pushService.push(null, null, null, true, null, "带进度");
         PortStub.progressValues.put("PR-TEST-001", new RequisitionProgress(
                 "PR-TEST-001", "CONVERTED", "PO-TEST-001", "DRAFT",
-                new BigDecimal("22"), new BigDecimal("22"), BigDecimal.ZERO, new BigDecimal("10"), false));
+                new BigDecimal("22"), new BigDecimal("22"), BigDecimal.ZERO, new BigDecimal("10"), false,
+                "APPROVED", "采购请购审批（1 步）", 1, 1, null));
 
         List<PurchaseRequisitionPush> records = pushService.recent(10, true);
 
@@ -288,6 +356,8 @@ class RequirementPushTest extends PostgresIntegrationTest {
         order("10");
         PortStub.stockValues.put(SHEET, new BigDecimal("10"));
         PortStub.stockValues.put(BOLT, new BigDecimal("1000"));
+        // M31 起复用前要回查 ERP：只有那张 PR 仍在途才复用
+        PortStub.progressValues.put("PR-TEST-001", progress("SUBMITTED"));
 
         RequisitionPushResponse first = toResponse(
                 pushService.push(null, null, null, true, null, "第一次"));

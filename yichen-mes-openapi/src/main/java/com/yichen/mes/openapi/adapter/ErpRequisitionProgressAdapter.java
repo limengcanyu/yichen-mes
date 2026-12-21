@@ -41,7 +41,9 @@ public class ErpRequisitionProgressAdapter implements RequisitionProgressPort {
             result.put(view.getDocNo(), new RequisitionProgress(
                     view.getDocNo(), view.getStatus(), view.getOrderNo(), view.getOrderStatus(),
                     view.getRequestedQty(), view.getConvertedQty(), view.getRemainingQty(),
-                    view.getReceivedQty(), view.getClosed()));
+                    view.getReceivedQty(), view.getClosed(),
+                    view.getApprovalStatus(), view.getRuleName(),
+                    view.getCurrentStep(), view.getTotalSteps(), view.getRejectReason()));
         }
         return result;
     }
