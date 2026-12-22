@@ -29,6 +29,9 @@ yichen:
     # 与用例手动构造的超时场景抢同一批数据（把断言从 1 张报工单变成 2 张）
     collector:
       flush-interval-ms: 3600000
+      # 采集轮询与兜底冲账一样不在测试里自动跑：用例自己调 CollectorPollJob.run() / pollService.poll()
+      poll-initial-delay-ms: 3600000
+      poll-scan-ms: 3600000
     # 安灯超时升级任务在测试里不自动跑：用例自己调 AndonEscalationJob.run()，
     # 否则后台任务会在 #11/#12 造完「超时未处理」的行之后把它改成 ESCALATED，断言随机失败
     andon:

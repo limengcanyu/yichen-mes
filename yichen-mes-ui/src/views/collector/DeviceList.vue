@@ -1,4 +1,6 @@
 <template>
+  <el-tabs v-model="activeTab" class="collector-tabs">
+    <el-tab-pane label="设备推送（HMAC）" name="push">
   <el-card>
     <div class="toolbar">
       <el-button type="primary" @click="openCreate">接入新设备</el-button>
@@ -107,6 +109,11 @@
       </el-table>
     </el-drawer>
   </el-card>
+    </el-tab-pane>
+    <el-tab-pane label="采集通道（PLC 直采）" name="channel">
+      <ChannelPanel />
+    </el-tab-pane>
+  </el-tabs>
 </template>
 
 <script setup lang="ts">
@@ -114,7 +121,9 @@ import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { collectorApi } from '@/api/collector'
 import { equipmentApi, stationApi } from '@/api/base'
+import ChannelPanel from './ChannelPanel.vue'
 
+const activeTab = ref('push')
 const records = ref<any[]>([])
 const equipments = ref<any[]>([])
 const stations = ref<any[]>([])
@@ -250,6 +259,9 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.collector-tabs :deep(.el-tabs__header) {
+  margin-bottom: 12px;
+}
 .toolbar {
   display: flex;
   align-items: center;

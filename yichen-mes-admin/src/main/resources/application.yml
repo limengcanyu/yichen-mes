@@ -51,6 +51,12 @@ yichen:
         other: ${YICHEN_MES_ANDON_SLA_OTHER:30}
       escalate-interval-ms: 60000
       escalate-initial-delay-ms: 30000
+    # M33 采集通道：MES 主动读 PLC。扫描周期是最小有效间隔（单通道间隔不大于它时按它执行），
+    # 要秒级采集就把 poll-scan-ms 调到 1000。
+    collector:
+      poll-scan-ms: ${YICHEN_MES_COLLECTOR_POLL_SCAN_MS:5000}
+      poll-initial-delay-ms: ${YICHEN_MES_COLLECTOR_POLL_INITIAL_DELAY_MS:15000}
+      master-secret: ${YICHEN_MES_COLLECTOR_MASTER_SECRET:yichen-mes-dev-collector-master}
     # M7 ERP 对接：未配置凭据时保持关闭，MES 可独立运行。
     # 仓库/成本价等数值项不写死默认值，按需用环境变量注入：
     #   YICHEN_MES_ERP_DEFAULT_WAREHOUSE_ID / YICHEN_MES_ERP_DEFAULT_INBOUND_PRICE
