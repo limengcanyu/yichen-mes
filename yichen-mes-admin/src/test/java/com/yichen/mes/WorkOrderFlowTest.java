@@ -222,9 +222,8 @@ class WorkOrderFlowTest extends PostgresIntegrationTest {
         // 负例：异常未关闭不可恢复
         assertBiz(() -> orderService.resume(id, exId), ErrorCode.EXCEPTION_NOT_CLOSED);
 
-        // 负例：异常未处理完不可直接关闭（跳过 PROCESSING）
-        assertBiz(() -> exceptionService.close(exId, "结果"), ErrorCode.ILLEGAL_TRANSITION);
-
+        // M32 起 OPEN 允许直接关闭（误报不必先点「处理中」，见 docs/andon-call-design.md D6），
+        // 这里仍走正常的认领 → 关闭链路
         exceptionService.process(exId);
         exceptionService.close(exId, "更换主轴轴承");
         orderService.resume(id, exId);

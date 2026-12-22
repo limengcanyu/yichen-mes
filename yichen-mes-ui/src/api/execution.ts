@@ -59,12 +59,24 @@ export const taskApi = {
 }
 
 /** 异常事件接口 */
+/** 异常事件 / 安灯呼叫（M32）：HTTP 入口一律按人工呼叫（source 由服务端置 MANUAL） */
 export const exceptionApi = {
   create: (data: any) => request.post(`${base}/exceptions`, data),
   process: (id: number) => request.post(`${base}/exceptions/${id}/process`),
   close: (id: number, resolution: string) =>
-    request.post(`${base}/exceptions/${id}/close`, null, { params: { resolution } })
+    request.post(`${base}/exceptions/${id}/close`, null, { params: { resolution } }),
+  /** 安灯看板：未关闭呼叫 + 今日统计（MTTA/MTTR/按类型/按工位），stationId 可选 */
+  andon: (params?: { stationId?: number }) => request.get(`${base}/exceptions/andon`, { params })
 }
+
+/** 人工可报的 5 类：码值与后端 AndonTypes.MANUAL 一一对应，label 只是现场大字按钮文案 */
+export const ANDON_MANUAL_TYPES = [
+  { code: 'MATERIAL_SHORTAGE', label: '缺料', tone: 'material' },
+  { code: 'DOWNTIME', label: '设备故障', tone: 'equipment' },
+  { code: 'QUALITY_ISSUE', label: '质量问题', tone: 'quality' },
+  { code: 'CHANGEOVER', label: '换型', tone: 'changeover' },
+  { code: 'OTHER', label: '其他', tone: 'other' }
+]
 
 /** MRP 毛需求（M24-A）/ 净需求（M24-B）：ERP 待交销售订单行 → 逐层 BOM 展开 → 抵减库存/在途/在制 */
 export const mrpApi = {

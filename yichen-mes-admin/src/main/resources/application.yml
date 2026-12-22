@@ -41,6 +41,16 @@ yichen:
     demo:
       enabled: ${YICHEN_MES_DEMO_ENABLED:false}
       tenant-id: ${YICHEN_MES_DEMO_TENANT_ID:1}
+    # M32 安灯：按类型配响应阈值（分钟），超时由定时任务置 ESCALATED，看板另有实时 overdue
+    andon:
+      sla-minutes:
+        material: ${YICHEN_MES_ANDON_SLA_MATERIAL:10}
+        equipment: ${YICHEN_MES_ANDON_SLA_EQUIPMENT:5}
+        quality: ${YICHEN_MES_ANDON_SLA_QUALITY:15}
+        changeover: ${YICHEN_MES_ANDON_SLA_CHANGEOVER:20}
+        other: ${YICHEN_MES_ANDON_SLA_OTHER:30}
+      escalate-interval-ms: 60000
+      escalate-initial-delay-ms: 30000
     # M7 ERP 对接：未配置凭据时保持关闭，MES 可独立运行。
     # 仓库/成本价等数值项不写死默认值，按需用环境变量注入：
     #   YICHEN_MES_ERP_DEFAULT_WAREHOUSE_ID / YICHEN_MES_ERP_DEFAULT_INBOUND_PRICE

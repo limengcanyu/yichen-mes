@@ -79,11 +79,15 @@ public final class States {
             "SCRAPPED", Set.of("REVERSED"),
             "REVERSED", Set.of());
 
-    /** 异常事件状态迁移白名单 */
+    /**
+     * 异常事件 / 安灯呼叫状态迁移白名单。
+     * M32：OPEN 可直达 CLOSED（误报不必先点「处理中」）；ESCALATED 是超时未响应的持久状态，
+     * 之后仍可被认领（PROCESSING）或直接关闭。
+     */
     public static final Map<String, Set<String>> EXCEPTION_EVENT = Map.of(
-            "OPEN", Set.of("PROCESSING"),
+            "OPEN", Set.of("PROCESSING", "ESCALATED", "CLOSED"),
             "PROCESSING", Set.of("CLOSED"),
-            "ESCALATED", Set.of(),
+            "ESCALATED", Set.of("PROCESSING", "CLOSED"),
             "CLOSED", Set.of());
 
     /**

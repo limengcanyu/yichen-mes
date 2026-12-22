@@ -30,6 +30,7 @@
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/demands">需求池</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/rough-cut">粗能力</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/atp-check">交期承诺</el-menu-item>
+          <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/andon">安灯看板</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:aps')" index="/execution/aps">生产排程</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="hasPermission('tra:manage')" index="trace">
@@ -72,6 +73,10 @@ const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const hasPermission = (code?: string) => userStore.hasPermission(code)
+
+// 登录后立即刷新、或 /me 首次请求失败时，本地权限为空会让整个侧栏只剩「工作台」；
+// 布局挂载时补一次，保证侧栏可自愈。
+if (userStore.token && userStore.permissionCodes.length === 0) userStore.fetchMe()
 
 function handleLogout() {
   userStore.logout()

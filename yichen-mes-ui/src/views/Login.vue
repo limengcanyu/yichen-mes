@@ -41,7 +41,7 @@ async function handleLogin() {
   loading.value = true
   try {
     const data = await login(form.username, form.password) as any
-    userStore.setLogin(data)
+    await userStore.setLogin(data)
     ElMessage.success('登录成功')
     router.push('/dashboard')
   } finally {

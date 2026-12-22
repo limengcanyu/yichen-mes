@@ -14,7 +14,7 @@ export const useUserStore = defineStore('user', () => {
     realName.value = data.realName
     localStorage.setItem('token', data.token)
     localStorage.setItem('realName', data.realName)
-    fetchMe()
+    return fetchMe()
   }
 
   async function fetchMe() {

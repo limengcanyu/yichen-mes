@@ -38,6 +38,25 @@
       </div>
     </div>
 
+    <div class="panel andon-panel">
+      <div class="panel-title">
+        安灯 · 未关闭呼叫
+        <span>{{ andon.open?.length ? `${andon.open.length} 项待处理 · 实时超时 ${andon.overdue || 0}` : '车间正常' }}</span>
+      </div>
+      <div v-if="!andon.open?.length" class="andon-empty">车间正常，无未关闭呼叫</div>
+      <div v-else class="andon-grid">
+        <div v-for="c in andon.open" :key="c.id" :class="['andon-item', { overdue: c.overdue }]">
+          <div class="andon-type">{{ c.typeLabel }}</div>
+          <div class="andon-station">{{ c.stationName || c.workOrderNo || '—' }}</div>
+          <div class="andon-wait">{{ waitText(c.waitedMinutes) }}</div>
+        </div>
+      </div>
+      <div class="andon-foot">
+        今日：未响应 {{ andon.unresponded || 0 }} · 处理中 {{ andon.processing || 0 }} · 已升级 {{ andon.escalated || 0 }} ·
+        已关闭 {{ andon.closedToday || 0 }} · 平均响应 {{ andon.mttaMinutes == null ? '—' : Number(andon.mttaMinutes).toFixed(1) + ' 分' }}
+      </div>
+    </div>
+
     <div class="foot">
       <span>数据口径：产量取末道工序已确认报工；达成率 = 按期完工工单 / 窗口内完工工单；检验合格率取已判定检验单。</span>
       <span>每 30 秒自动刷新 · <el-link type="primary" @click="loadAll">立即刷新</el-link></span>
@@ -49,6 +68,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import echarts, { type ECharts } from '@/utils/echarts'
 import { reportApi } from '@/api/report'
+import { exceptionApi } from '@/api/execution'
 
 const days = ref(7)
 const boardEl = ref<HTMLElement>()
@@ -68,6 +88,9 @@ const overview = reactive<any>({
   workOrderStatus: [] as any[]
 })
 const trend = ref<any[]>([])
+/** 安灯（M32）：未关闭呼叫，超时按类型 SLA 实时算 */
+const andon = reactive<any>({ open: [], overdue: 0, unresponded: 0, processing: 0, escalated: 0, closedToday: 0, mttaMinutes: null })
+const waitText = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m || 0} 分`)
 
 const STATUS_TEXT: Record<string, string> = {
   CREATED: '待排程', SCHEDULED: '已排程', RELEASED: '已下达', IN_PROGRESS: '生产中',
@@ -91,12 +114,14 @@ function num(v: any) {
 
 async function loadAll() {
   try {
-    const [o, t]: any[] = await Promise.all([
+    const [o, t, a]: any[] = await Promise.all([
       reportApi.overview(days.value),
-      reportApi.trend(days.value)
+      reportApi.trend(days.value),
+      exceptionApi.andon().catch(() => null)
     ])
     Object.assign(overview, o || {})
     trend.value = t || []
+    if (a) Object.assign(andon, a)
     updatedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
     renderTrend()
     renderPie()
@@ -237,6 +262,20 @@ onBeforeUnmount(() => {
 .panel-title { font-size: 14px; font-weight: 500; display: flex; justify-content: space-between; align-items: baseline; }
 .panel-title span { font-size: 12px; color: #64748b; font-weight: 400; }
 .chart { flex: 1; min-height: 260px; }
+.andon-panel { padding-bottom: 12px; }
+.andon-empty { flex: 1; display: flex; align-items: center; justify-content: center; color: #22c55e; font-size: 15px; }
+.andon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; margin-top: 10px; max-height: 190px; overflow-y: auto; }
+.andon-item {
+  background: rgba(30,41,59,.7); border: 1px solid rgba(148,163,184,.18); border-radius: 8px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 4px;
+}
+.andon-type { font-size: 14px; font-weight: 600; color: #e2e8f0; }
+.andon-station { font-size: 12px; color: #94a3b8; }
+.andon-wait { font-size: 16px; font-weight: 600; color: #38bdf8; font-variant-numeric: tabular-nums; }
+.andon-item.overdue { border-color: #ef4444; animation: andon-blink 1.2s ease-in-out infinite; }
+.andon-item.overdue .andon-wait { color: #f87171; }
+@keyframes andon-blink { 0%, 100% { box-shadow: 0 0 0 rgba(239,68,68,0); } 50% { box-shadow: 0 0 14px rgba(239,68,68,.55); } }
+.andon-foot { font-size: 12px; color: #64748b; margin-top: 10px; }
 .foot { display: flex; justify-content: space-between; font-size: 12px; color: #475569; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 1400px) {
   .kpis { grid-template-columns: repeat(4, 1fr); }
