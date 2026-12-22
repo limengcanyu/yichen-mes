@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.plugins.InterceptorIgnoreHelper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.yichen.mes.collector.entity.DevChannel;
 import com.yichen.mes.collector.mapper.DevChannelMapper;
+import com.yichen.mes.collector.poll.OpcUaConnectionPool;
 import com.yichen.mes.collector.service.CollectorPollService;
 import com.yichen.mes.framework.config.TenantContext;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,7 @@ public class CollectorPollJob {
 
     private final DevChannelMapper channelMapper;
     private final CollectorPollService pollService;
+    private final OpcUaConnectionPool opcUaPool;
 
     @Value("${yichen.mes.collector.poll-scan-ms:5000}")
     private long scanMs;
@@ -51,6 +53,8 @@ public class CollectorPollJob {
                 TenantContext.clear();
             }
         }
+        // 通道被停用/删除后不会再来 poll，这里把闲置超过 10 分钟的 OPC-UA 会话收掉（Modbus 短连接无此问题）
+        opcUaPool.closeIdleExcept(null);
     }
 
     /** 上次轮询距今不够一个间隔就跳过；从未轮询过则立即执行 */

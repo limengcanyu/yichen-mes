@@ -40,5 +40,10 @@
             <artifactId>lombok</artifactId>
             <optional>true</optional>
         </dependency>
+        <!-- OPC-UA 客户端（M34）；Modbus 仍是自写零依赖 -->
+        <dependency>
+            <groupId>org.eclipse.milo</groupId>
+            <artifactId>sdk-client</artifactId>
+        </dependency>
     </dependencies>
 </project>

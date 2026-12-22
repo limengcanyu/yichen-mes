@@ -91,6 +91,18 @@
             <version>${testcontainers.version}</version>
             <scope>test</scope>
         </dependency>
+        <!-- 只在测试里起嵌入式 OPC-UA Server（M34），本机 Maven 离线构建已提前拉入 -->
+        <dependency>
+            <groupId>org.eclipse.milo</groupId>
+            <artifactId>sdk-server</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- 测试里起 OPC-UA Server 要生成自签证书，Milo 内部用 javax.xml.bind.DatatypeConverter -->
+        <dependency>
+            <groupId>javax.xml.bind</groupId>
+            <artifactId>jaxb-api</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
     <build>
         <plugins>

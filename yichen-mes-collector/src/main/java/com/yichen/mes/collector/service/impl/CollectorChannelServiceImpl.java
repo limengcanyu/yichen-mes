@@ -15,7 +15,10 @@ import com.yichen.mes.collector.entity.DevPoint;
 import com.yichen.mes.collector.mapper.CollectorDeviceMapper;
 import com.yichen.mes.collector.mapper.DevChannelMapper;
 import com.yichen.mes.collector.mapper.DevPointMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.collector.poll.ModbusTcpClient;
+import com.yichen.mes.collector.poll.OpcUaConnectionPool;
 import com.yichen.mes.collector.poll.ProtocolRegistry;
 import com.yichen.mes.collector.service.CollectorChannelService;
 import com.yichen.mes.collector.service.CollectorPollService;
@@ -23,11 +26,13 @@ import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -47,6 +52,13 @@ public class CollectorChannelServiceImpl implements CollectorChannelService {
     private final SecretCipher secretCipher;
     private final ProtocolRegistry protocolRegistry;
     private final CollectorPollService pollService;
+    private final OpcUaConnectionPool opcUaPool;
+    private final ObjectMapper objectMapper;
+
+    private static final String PROTOCOL_MODBUS = "MODBUS_TCP";
+    private static final String PROTOCOL_OPC_UA = "OPC_UA";
+    /** config 传空 JSON 对象 = 清除已存凭据（留空只有「不修改」一个含义，清不掉配错的凭据） */
+    private static final String CLEAR_CONFIG = "{}";
 
     // ------------------------------------------------------------------ 通道
 
@@ -87,6 +99,15 @@ public class CollectorChannelServiceImpl implements CollectorChannelService {
         } catch (DuplicateKeyException e) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "通道名称已存在：" + request.getName());
         }
+        if (CLEAR_CONFIG.equals(request.getConfig() == null ? null : request.getConfig().trim())) {
+            // updateById 跳过 null 字段，清凭据必须显式 set（同时补审计时间，坑 37）
+            channelMapper.update(null, Wrappers.<DevChannel>lambdaUpdate()
+                    .eq(DevChannel::getId, id)
+                    .set(DevChannel::getConfigEnc, null)
+                    .set(DevChannel::getUpdatedTime, LocalDateTime.now()));
+        }
+        // 配置可能改了：旧会话作废，下次 poll 用新参数重建
+        opcUaPool.invalidate(id);
         return toView(requireChannel(id));
     }
 
@@ -99,6 +120,7 @@ public class CollectorChannelServiceImpl implements CollectorChannelService {
                     "通道下还有 " + points + " 个点位，请先删除点位");
         }
         channelMapper.deleteById(id);
+        opcUaPool.invalidate(id);
     }
 
     // ------------------------------------------------------------------ 点位
@@ -174,8 +196,18 @@ public class CollectorChannelServiceImpl implements CollectorChannelService {
         }
         // 借注册表校验协议名，避免落一个跑不起来的配置
         protocolRegistry.require(protocol);
-        if ("MODBUS_TCP".equals(protocol) && !StringUtils.hasText(request.getHost())) {
-            throw new BusinessException(ErrorCode.PARAM_ERROR, "Modbus TCP 通道必须填 host");
+        boolean modbus = PROTOCOL_MODBUS.equals(protocol);
+        boolean opcUa = PROTOCOL_OPC_UA.equals(protocol);
+        if ((modbus || opcUa) && !StringUtils.hasText(request.getHost())) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR,
+                    (modbus ? "Modbus TCP" : "OPC-UA") + " 通道必须填 host");
+        }
+        if (opcUa) {
+            if (request.getHost().contains("://")) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR,
+                        "OPC-UA 的 host 只填 IP 或域名，不要带 opc.tcp:// 前缀");
+            }
+            validateOpcUaConfig(request.getConfig());
         }
         int interval = request.getPollIntervalMs() == null ? 5000 : request.getPollIntervalMs();
         if (interval < 1000) {
@@ -188,13 +220,22 @@ public class CollectorChannelServiceImpl implements CollectorChannelService {
         channel.setName(request.getName().trim());
         channel.setProtocol(protocol);
         channel.setHost(request.getHost());
-        channel.setPort(request.getPort() == null ? ("MODBUS_TCP".equals(protocol) ? 502 : null) : request.getPort());
-        channel.setUnitId(request.getUnitId() == null ? 1 : request.getUnitId());
+        Integer port = request.getPort() == null
+                ? (modbus ? 502 : (opcUa ? 4840 : null)) : request.getPort();
+        if (port != null && (port < 1 || port > 65535)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "端口必须在 1~65535 之间");
+        }
+        channel.setPort(port);
+        // OPC-UA 没有从站号，置空避免界面上出现一个永远用不到的 1
+        channel.setUnitId(opcUa ? null : (request.getUnitId() == null ? 1 : request.getUnitId()));
         channel.setTimeoutMs(request.getTimeoutMs() == null ? 2000 : request.getTimeoutMs());
         channel.setPollIntervalMs(interval);
         channel.setMaxFail(maxFail);
         if (StringUtils.hasText(request.getConfig())) {
-            channel.setConfigEnc(secretCipher.encrypt(request.getConfig()));
+            if (!CLEAR_CONFIG.equals(request.getConfig().trim())) {
+                channel.setConfigEnc(secretCipher.encrypt(request.getConfig()));
+            }
+            // "{}" 表示清除凭据：更新路径由 updateChannel 显式 set null 落地
         } else if (creating) {
             channel.setConfigEnc(null);
         }
@@ -233,9 +274,18 @@ public class CollectorChannelServiceImpl implements CollectorChannelService {
         if (!"DELTA".equals(counterMode) && !"LEVEL".equals(counterMode)) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "计数模式只能是 DELTA/LEVEL");
         }
-        if ("MODBUS_TCP".equalsIgnoreCase(channel.getProtocol())) {
+        boolean opcUaPoint = PROTOCOL_OPC_UA.equalsIgnoreCase(channel.getProtocol());
+        if (PROTOCOL_MODBUS.equalsIgnoreCase(channel.getProtocol())) {
             // 地址格式与数据类型组合在这里就拦住，别等轮询时才报
             ModbusTcpClient.Address.parse(request.getAddress(), dataType);
+        } else if (opcUaPoint) {
+            // OPC-UA：地址就是 NodeId，大小写敏感；类型以读回的 Variant 为准，不校验 dataType
+            try {
+                NodeId.parse(request.getAddress().trim());
+            } catch (Exception e) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR,
+                        "OPC-UA 节点地址无效：" + request.getAddress() + "（示例 ns=2;s=Device1.Tag 或 ns=2;i=1001）");
+            }
         }
         if ("STATE".equals(semantic)) {
             if (!StringUtils.hasText(request.getStateMap())) {
@@ -246,7 +296,7 @@ public class CollectorChannelServiceImpl implements CollectorChannelService {
             if (entries == 0) {
                 throw new BusinessException(ErrorCode.PARAM_ERROR, "状态映射格式应为 0=RUNNING,1=DOWN");
             }
-        } else if ("DELTA".equals(counterMode) && "BOOL".equals(dataType)) {
+        } else if (!opcUaPoint && "DELTA".equals(counterMode) && "BOOL".equals(dataType)) {
             throw new BusinessException(ErrorCode.PARAM_ERROR,
                     "累计值模式（DELTA）不能用 BOOL 类型；脉冲请改计数模式为 LEVEL");
         }
@@ -261,9 +311,12 @@ public class CollectorChannelServiceImpl implements CollectorChannelService {
         point.setChannelId(channelId);
         point.setName(StringUtils.hasText(request.getName()) ? request.getName() : request.getAddress());
         point.setSemantic(semantic);
-        point.setAddress(request.getAddress().trim().toUpperCase().replace(" ", ""));
+        // Modbus 寄存器地址大写化无副作用；OPC-UA 的 NodeId 大小写敏感，大写化会读不到，必须原样保留
+        point.setAddress(opcUaPoint
+                ? request.getAddress().trim()
+                : request.getAddress().trim().toUpperCase().replace(" ", ""));
         point.setDataType(dataType);
-        point.setLittleWord(Boolean.TRUE.equals(request.getLittleWord()));
+        point.setLittleWord(!opcUaPoint && Boolean.TRUE.equals(request.getLittleWord()));
         point.setCounterMode("STATE".equals(semantic) ? "DELTA" : counterMode);
         point.setScaleFactor(scale);
         point.setValueOffset(request.getValueOffset() == null ? BigDecimal.ZERO : request.getValueOffset());
@@ -278,6 +331,25 @@ public class CollectorChannelServiceImpl implements CollectorChannelService {
                 point.setLastValue(null);
                 point.setLastStableState(null);
             }
+        }
+    }
+
+    /** 凭据 JSON 校验：{"user":"..","password":".."}；用户名与口令必须成对，格式错就当场拒 */
+    private void validateOpcUaConfig(String config) {
+        if (!StringUtils.hasText(config) || CLEAR_CONFIG.equals(config.trim())) {
+            return;
+        }
+        JsonNode node;
+        try {
+            node = objectMapper.readTree(config);
+        } catch (Exception e) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR,
+                    "OPC-UA 访问凭据必须是 JSON，如 {\"user\":\"ops\",\"password\":\"******\"}；匿名访问请留空");
+        }
+        String user = node.path("user").asText("");
+        String password = node.path("password").asText("");
+        if (user.isBlank() != password.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "OPC-UA 凭据的用户名与口令必须同时填写");
         }
     }
 

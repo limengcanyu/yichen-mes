@@ -4,8 +4,8 @@
       <el-button type="primary" @click="openChannelCreate">新建通道</el-button>
       <el-button @click="loadChannels">刷新</el-button>
       <span class="hint">
-        一条通道 = 一个物理从站（PLC 的 IP + 端口 + 站号）；MES 按通道间隔主动读点位，读到值转成
-        COUNT/SCRAP/STATE 后走与设备推送同一条链路（聚合冲账、状态区间、停机异常）。
+        一条通道 = 一个数据源（Modbus 是「IP + 端口 + 站号」，OPC-UA 是「opc.tcp://主机:端口」）；
+        MES 按通道间隔主动读点位，读到值转成 COUNT/SCRAP/STATE 后走与设备推送同一条链路（聚合冲账、状态区间、停机异常）。
       </span>
     </div>
 
@@ -13,14 +13,16 @@
       <el-table-column prop="name" label="通道" min-width="160" />
       <el-table-column label="协议" width="130">
         <template #default="{ row }">
-          <el-tag :type="row.protocol === 'SIM' ? 'info' : 'success'" size="small">
-            {{ row.protocol === 'SIM' ? '模拟' : row.protocol }}
-          </el-tag>
+          <el-tag :type="protocolTag(row.protocol)" size="small">{{ protocolName(row.protocol) }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="地址" min-width="190">
         <template #default="{ row }">
           <span v-if="row.protocol === 'SIM'" class="muted">本地模拟，不连硬件</span>
+          <span v-else-if="row.protocol === 'OPC_UA'">
+            opc.tcp://{{ row.host }}:{{ row.port }}
+            <el-tag v-if="row.hasConfig" size="small" type="warning" class="cred-tag">凭据</el-tag>
+          </span>
           <span v-else>{{ row.host }}:{{ row.port }} · 站号 {{ row.unitId }}</span>
         </template>
       </el-table-column>
@@ -66,23 +68,32 @@
           <el-input v-model="channelForm.name" placeholder="如 一号线 PLC-01" />
         </el-form-item>
         <el-form-item label="协议" required>
-          <el-select v-model="channelForm.protocol" style="width: 100%">
+          <el-select v-model="channelForm.protocol" style="width: 100%" @change="onProtocolChange">
             <el-option label="Modbus TCP（真实 PLC）" value="MODBUS_TCP" />
+            <el-option label="OPC-UA（服务端，None/匿名或用户名）" value="OPC_UA" />
             <el-option label="模拟（不连硬件，用于演示/验收）" value="SIM" />
           </el-select>
         </el-form-item>
-        <template v-if="channelForm.protocol === 'MODBUS_TCP'">
+        <template v-if="isNetworkProtocol">
           <el-form-item label="IP / 主机" required>
-            <el-input v-model="channelForm.host" placeholder="192.168.1.10" />
+            <el-input v-model="channelForm.host" :placeholder="hostPlaceholder" />
           </el-form-item>
           <el-form-item label="端口">
             <el-input-number v-model="channelForm.port" :min="1" :max="65535" style="width: 160px" />
-            <span class="unit">Modbus TCP 默认 502</span>
+            <span class="unit">{{ channelForm.protocol === 'OPC_UA' ? 'OPC-UA 默认 4840' : 'Modbus TCP 默认 502' }}</span>
           </el-form-item>
-          <el-form-item label="站号">
+          <el-form-item v-if="channelForm.protocol === 'MODBUS_TCP'" label="站号">
             <el-input-number v-model="channelForm.unitId" :min="0" :max="255" style="width: 160px" />
             <span class="unit">一条通道只对应一个从站</span>
           </el-form-item>
+          <el-alert
+            v-if="channelForm.protocol === 'OPC_UA'"
+            type="info"
+            :closable="false"
+            show-icon
+            class="opcua-tip"
+            title="只支持 SecurityPolicy.None + 匿名/用户名；跨网段请走 VPN 或现场网关，MES 不做证书与加密端点。"
+          />
         </template>
         <el-form-item label="超时毫秒">
           <el-input-number v-model="channelForm.timeoutMs" :min="100" :max="10000" :step="100" style="width: 160px" />
@@ -95,13 +106,21 @@
           <el-input-number v-model="channelForm.maxFail" :min="1" :max="20" style="width: 160px" />
           <span class="unit">连续失败这么多次标故障（仍会继续尝试）</span>
         </el-form-item>
-        <el-form-item label="高级配置">
+        <el-form-item :label="channelForm.protocol === 'OPC_UA' ? '用户凭据' : '高级配置'">
           <el-input
             v-model="channelForm.config"
             type="textarea"
             :rows="3"
-            placeholder='留空表示不修改。JSON，如 {"retries":2}'
+            :placeholder="configPlaceholder"
           />
+          <div v-if="channelForm.protocol === 'OPC_UA'" class="unit-block">
+            匿名访问留空，如 {"user":"op","password":"***"}（加密存储）；
+            <el-tag v-if="channelForm.hasConfig" size="small" type="warning">当前已配置</el-tag>
+            编辑时留空 = 不改凭据；填四个字符 "{}" 或点「清空凭据」= 回到匿名。
+            <el-button v-if="channelForm.hasConfig" link type="danger" size="small" @click="clearCredentials">
+              清空凭据
+            </el-button>
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -114,7 +133,7 @@
     <el-drawer v-model="pointVisible" :title="`点位 · ${currentChannel?.name || ''}`" size="76%">
       <div class="toolbar">
         <el-button type="primary" @click="openPointCreate">新建点位</el-button>
-        <span class="hint">点位地址格式：COIL:5 / DISCRETE:2 / HOLDING:100 / INPUT:0（0 基址）</span>
+        <span class="hint">{{ addressHint }}</span>
       </div>
       <el-table :data="points" v-loading="pointLoading" border size="small" class="point-table">
         <el-table-column prop="name" label="点位" min-width="140" />
@@ -182,14 +201,17 @@
           </el-select>
         </el-form-item>
         <el-form-item label="地址" required>
-          <el-input v-model="pointForm.address" placeholder="HOLDING:100" />
+          <el-input v-model="pointForm.address" :placeholder="pointAddressPlaceholder" />
         </el-form-item>
         <el-form-item label="数据类型">
           <el-select v-model="pointForm.dataType" style="width: 100%">
             <el-option v-for="t in dataTypes" :key="t" :label="t" :value="t" />
           </el-select>
+          <div v-if="isOpcUa" class="unit-block">
+            OPC-UA 以服务端返回的 Variant 类型为准，这里只作登记；Boolean 自动转 1/0 供状态映射使用。
+          </div>
         </el-form-item>
-        <el-form-item v-if="isWordType" label="字序">
+        <el-form-item v-if="isWordType && !isOpcUa" label="字序">
           <el-switch v-model="pointForm.littleWord" active-text="低字在前" inactive-text="高字在前" />
         </el-form-item>
         <template v-if="pointForm.semantic !== 'STATE'">
@@ -307,6 +329,45 @@ const emptyPoint = () => ({
 const pointForm = ref<any>(emptyPoint())
 
 const isWordType = computed(() => ['INT32', 'UINT32', 'FLOAT32'].includes(pointForm.value.dataType))
+const isOpcUa = computed(() => currentChannel.value?.protocol === 'OPC_UA')
+const isNetworkProtocol = computed(
+  () => channelForm.value.protocol === 'MODBUS_TCP' || channelForm.value.protocol === 'OPC_UA'
+)
+const hostPlaceholder = computed(() =>
+  channelForm.value.protocol === 'OPC_UA' ? '192.168.1.20（只填主机/IP，不要带 opc.tcp://）' : '192.168.1.10'
+)
+const configPlaceholder = computed(() =>
+  channelForm.value.protocol === 'OPC_UA'
+    ? '留空 = 匿名且不修改；如 {"user":"op","password":"***"}'
+    : '留空表示不修改。JSON，如 {"retries":2}'
+)
+const addressHint = computed(() =>
+  isOpcUa.value
+    ? '点位地址是 OPC-UA 的 NodeId：ns=2;s=Tag0101 / ns=3;i=1001，大小写敏感，不做大写化'
+    : '点位地址格式：COIL:5 / DISCRETE:2 / HOLDING:100 / INPUT:0（0 基址）'
+)
+const pointAddressPlaceholder = computed(() => (isOpcUa.value ? 'ns=2;s=Tag0101' : 'HOLDING:100'))
+
+function protocolName(protocol: string) {
+  if (protocol === 'SIM') return '模拟'
+  if (protocol === 'OPC_UA') return 'OPC-UA'
+  if (protocol === 'MODBUS_TCP') return 'Modbus TCP'
+  return protocol
+}
+function protocolTag(protocol: string) {
+  if (protocol === 'SIM') return 'info'
+  if (protocol === 'OPC_UA') return 'warning'
+  return 'success'
+}
+function clearCredentials() {
+  channelForm.value.config = '{}'
+  ElMessage.info('保存后该通道将改回匿名访问')
+}
+function onProtocolChange(protocol: string) {
+  // 端口跟着协议回到默认值：Modbus 502、OPC-UA 4840
+  if (protocol === 'MODBUS_TCP') channelForm.value.port = 502
+  if (protocol === 'OPC_UA') channelForm.value.port = 4840
+}
 
 function statusName(status: string) {
   if (status === 'PAUSED') return '已停用'
@@ -364,7 +425,8 @@ function openChannelEdit(row: any) {
     pollIntervalMs: row.pollIntervalMs,
     maxFail: row.maxFail,
     status: row.status === 'FAULT' ? 'ACTIVE' : row.status,
-    config: ''
+    config: '',
+    hasConfig: !!row.hasConfig
   }
   channelVisible.value = true
 }
@@ -379,9 +441,9 @@ async function saveChannel() {
     const payload: any = {
       name: channelForm.value.name,
       protocol: channelForm.value.protocol,
-      host: channelForm.value.protocol === 'MODBUS_TCP' ? channelForm.value.host : null,
-      port: channelForm.value.protocol === 'MODBUS_TCP' ? channelForm.value.port : null,
-      unitId: channelForm.value.unitId,
+      host: isNetworkProtocol.value ? channelForm.value.host : null,
+      port: isNetworkProtocol.value ? channelForm.value.port : null,
+      unitId: channelForm.value.protocol === 'MODBUS_TCP' ? channelForm.value.unitId : null,
       timeoutMs: channelForm.value.timeoutMs,
       pollIntervalMs: channelForm.value.pollIntervalMs,
       maxFail: channelForm.value.maxFail,
@@ -409,7 +471,7 @@ async function toggleChannel(row: any) {
     protocol: row.protocol,
     host: row.host,
     port: row.port,
-    unitId: row.unitId,
+    unitId: row.protocol === 'MODBUS_TCP' ? row.unitId : null,
     timeoutMs: row.timeoutMs,
     pollIntervalMs: row.pollIntervalMs,
     maxFail: row.maxFail,
@@ -575,5 +637,17 @@ onMounted(async () => {
 }
 .probe-table {
   margin-top: 12px;
+}
+.cred-tag {
+  margin-left: 6px;
+}
+.opcua-tip {
+  margin: 0 0 14px 110px;
+}
+.unit-block {
+  width: 100%;
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.6;
 }
 </style>

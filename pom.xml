@@ -35,6 +35,8 @@
         <knife4j.version>4.5.0</knife4j.version>
         <mapstruct.version>1.6.3</mapstruct.version>
         <lombok.version>1.18.38</lombok.version>
+        <!-- OPC-UA：M34 起唯一外部协议栈依赖（Modbus 是自写零依赖） -->
+        <milo.version>0.6.14</milo.version>
         <!-- Testcontainers 1.19.7（Boot 3.2.5 默认）连不上 Docker Desktop 4.39+：docker-java 发的 API 版本
              低于 daemon 的 MinAPIVersion（1.40），/info 直接 400。Boot BOM 是嵌套 import，覆盖属性无效，
              所以下面在 dependencyManagement 里把 testcontainers-bom 排在 Boot BOM 之前导入。 -->
@@ -79,6 +81,22 @@
                 <groupId>org.projectlombok</groupId>
                 <artifactId>lombok</artifactId>
                 <version>${lombok.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.milo</groupId>
+                <artifactId>sdk-client</artifactId>
+                <version>${milo.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.milo</groupId>
+                <artifactId>sdk-server</artifactId>
+                <version>${milo.version}</version>
+            </dependency>
+            <!-- Milo 的自签证书生成还用 JAXB 的 DatatypeConverter，JDK 11+ 已移除，必须显式补 -->
+            <dependency>
+                <groupId>javax.xml.bind</groupId>
+                <artifactId>jaxb-api</artifactId>
+                <version>2.3.1</version>
             </dependency>
 
             <!-- 内部模块版本统一 -->

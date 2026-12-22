@@ -6,6 +6,7 @@ import com.yichen.mes.collector.dto.ChannelProbeResult;
 import com.yichen.mes.collector.dto.SignalBatchRequest;
 import com.yichen.mes.collector.dto.SignalItem;
 import com.yichen.mes.collector.dto.SignalResult;
+import com.yichen.mes.collector.crypto.SecretCipher;
 import com.yichen.mes.collector.entity.CollectorDevice;
 import com.yichen.mes.collector.entity.DevChannel;
 import com.yichen.mes.collector.entity.DevPoint;
@@ -21,6 +22,7 @@ import com.yichen.mes.collector.service.CollectorSignalService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -51,6 +53,7 @@ public class CollectorPollServiceImpl implements CollectorPollService {
     private final CollectorDeviceMapper deviceMapper;
     private final ProtocolRegistry protocolRegistry;
     private final CollectorSignalService signalService;
+    private final SecretCipher secretCipher;
 
     /** 状态去抖：pointId → 本轮候选状态（与 lastStableState 不同、尚未确认） */
     private final Map<Long, String> candidate = new ConcurrentHashMap<>();
@@ -70,8 +73,17 @@ public class CollectorPollServiceImpl implements CollectorPollService {
             return result;
         }
 
-        ChannelConfig config = new ChannelConfig(channel.getProtocol(), channel.getHost(), channel.getPort(),
-                channel.getUnitId(), channel.getTimeoutMs());
+        // OPC-UA 的用户名口令存在 config_enc，解密后交给协议客户端（Modbus/SIM 忽略该字段）
+        String secret = null;
+        if (StringUtils.hasText(channel.getConfigEnc())) {
+            try {
+                secret = secretCipher.decrypt(channel.getConfigEnc());
+            } catch (Exception e) {
+                log.warn("采集通道 {} 连接参数解密失败，按空参数连接：{}", channel.getName(), e.getMessage());
+            }
+        }
+        ChannelConfig config = new ChannelConfig(channel.getProtocol(), channel.getId(), channel.getHost(),
+                channel.getPort(), channel.getUnitId(), channel.getTimeoutMs(), secret);
         CollectorProtocolClient client = protocolRegistry.require(channel.getProtocol());
         List<PointConfig> configs = new ArrayList<>();
         for (DevPoint p : points) {
