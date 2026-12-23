@@ -3,7 +3,8 @@
     <div class="toolbar">
       <span class="tip">
         设备绑定的工作日历决定 OEE / 损失分析的时间分母：空 = 默认日历，默认日历也停用时退到内置单班（周一至五 08:00 起 480 分钟）。
-        改完日历立即影响新查询的报表，历史报表不重算。
+        目标值用于 OEE 趋势页的达标率（空 = 不判达标，也不画目标线）。
+        改完日历或目标立即影响新查询的报表，历史报表不重算。
       </span>
       <div class="actions">
         <el-button type="primary" @click="openCreate">新增设备</el-button>
@@ -14,8 +15,8 @@
     <el-table :data="records" v-loading="loading" border>
       <el-table-column prop="code" label="设备编码" min-width="140" show-overflow-tooltip />
       <el-table-column prop="name" label="设备名称" min-width="180" show-overflow-tooltip />
-      <el-table-column prop="model" label="型号" min-width="130" show-overflow-tooltip />
-      <el-table-column prop="vendor" label="厂商" min-width="140" show-overflow-tooltip />
+      <el-table-column prop="model" label="型号" min-width="120" show-overflow-tooltip />
+      <el-table-column prop="vendor" label="厂商" min-width="130" show-overflow-tooltip />
       <el-table-column label="所属工位" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">{{ stationLabel(row.stationId) }}</template>
       </el-table-column>
@@ -26,6 +27,9 @@
       </el-table-column>
       <el-table-column label="工作日历" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">{{ calendarLabel(row.calendarId) }}</template>
+      </el-table-column>
+      <el-table-column label="目标 OEE / 可用性" width="140" align="center">
+        <template #default="{ row }">{{ targetLabel(row.oeeTarget, row.availabilityTarget) }}</template>
       </el-table-column>
       <el-table-column label="操作" width="100" fixed="right">
         <template #default="{ row }">
@@ -66,6 +70,32 @@
           <el-select v-model="form.status" style="width: 100%">
             <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
           </el-select>
+        </el-form-item>
+        <el-form-item label="OEE 目标">
+          <el-input-number
+            v-model="form.oeeTarget"
+            :min="0"
+            :max="100"
+            :precision="2"
+            :step="1"
+            controls-position="right"
+            placeholder="空 = 未设目标"
+            style="width: 160px"
+          />
+          <span class="unit">%</span>
+        </el-form-item>
+        <el-form-item label="可用性目标">
+          <el-input-number
+            v-model="form.availabilityTarget"
+            :min="0"
+            :max="100"
+            :precision="2"
+            :step="1"
+            controls-position="right"
+            placeholder="空 = 未设目标"
+            style="width: 160px"
+          />
+          <span class="unit">%</span>
         </el-form-item>
         <el-form-item label="工作日历">
           <el-select v-model="form.calendarId" clearable style="width: 100%" placeholder="空 = 默认日历">
@@ -123,6 +153,11 @@ function calendarLabel(id?: number) {
   return hit ? hit.code + ' ' + hit.name : '默认日历'
 }
 
+function targetLabel(oee?: number | string | null, availability?: number | string | null) {
+  const one = (v?: number | string | null) => (v == null || v === '' ? '—' : `${Number(v)}%`)
+  return `${one(oee)} / ${one(availability)}`
+}
+
 function stationLabel(id?: number) {
   if (!id) return '—'
   const hit = stations.value.find((s) => s.id === id)
@@ -157,7 +192,18 @@ async function loadOptions() {
 }
 
 function openCreate() {
-  form.value = { id: null, code: '', name: '', model: '', vendor: '', stationId: null, calendarId: null, status: 'IDLE' }
+  form.value = {
+    id: null,
+    code: '',
+    name: '',
+    model: '',
+    vendor: '',
+    stationId: null,
+    calendarId: null,
+    status: 'IDLE',
+    oeeTarget: null,
+    availabilityTarget: null
+  }
   formVisible.value = true
 }
 
@@ -184,7 +230,10 @@ async function save() {
       vendor: form.value.vendor,
       stationId: form.value.stationId,
       calendarId: form.value.calendarId,
-      status: form.value.status
+      status: form.value.status,
+      // 后端全量更新：这两个字段传 null 就是「清空目标」，页面必须原样带上
+      oeeTarget: form.value.oeeTarget ?? null,
+      availabilityTarget: form.value.availabilityTarget ?? null
     }
     if (form.value.id) {
       await equipmentApi.update(form.value.id, payload)
@@ -220,6 +269,11 @@ onMounted(() => {
   color: var(--el-text-color-secondary);
   font-size: 13px;
   line-height: 1.6;
+}
+.unit {
+  margin-left: 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 .actions {
   display: flex;

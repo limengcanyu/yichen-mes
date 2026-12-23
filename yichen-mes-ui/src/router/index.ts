@@ -44,6 +44,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'report/board', component: () => import('@/views/report/Board.vue'), meta: { title: '车间看板', permission: 'rpt:board' } },
       { path: 'report/oee', component: () => import('@/views/report/Analysis.vue'), meta: { title: 'OEE 分析', permission: 'rpt:oee' } },
       { path: 'report/equipment-loss', component: () => import('@/views/report/EquipmentLoss.vue'), meta: { title: '损失分析', permission: 'rpt:oee' } },
+      { path: 'report/oee-trend', component: () => import('@/views/report/OeeTrend.vue'), meta: { title: 'OEE 趋势', permission: 'rpt:oee' } },
       { path: 'report/spc', component: () => import('@/views/report/Analysis.vue'), meta: { title: 'SPC 控制图', permission: 'rpt:spc' } }
     ]
   }

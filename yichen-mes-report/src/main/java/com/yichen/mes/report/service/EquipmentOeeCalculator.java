@@ -139,8 +139,15 @@ public final class EquipmentOeeCalculator {
             }
         }
 
-        // 设备全集 = 有区间的 + 有产出的（没数据的设备不出行，避免整屏 0）
+        // 设备全集 = 传进来的设备 ∪ 有区间的 ∪ 有产出的。
+        // 传进来的设备必须出行：趋势（M37）要「没数据的那天也出一个空点」，
+        // 否则「这一周有几天没生产」在曲线上直接消失。报表调用方只传有数据的设备，所以对它们无影响。
         List<Long> ids = new ArrayList<>(bucket.keySet());
+        for (Long id : equipmentMap.keySet()) {
+            if (!ids.contains(id)) {
+                ids.add(id);
+            }
+        }
         for (Long id : outputMap.keySet()) {
             if (!ids.contains(id)) {
                 ids.add(id);
@@ -183,16 +190,12 @@ public final class EquipmentOeeCalculator {
             long plannedProduction = calendarMinutes - plannedStop;
             // 只有报工没有状态区间（REPORT_ONLY）时不给可用性：没采集不能显示成 0%，那看起来像完全没开工
             boolean collected = hasSpan.containsKey(id);
-            Double availability = collected && plannedProduction > 0
-                    ? round4((double) run / plannedProduction) : null;
-            Double performanceRaw = run > 0 && ideal.signum() > 0
-                    ? round4(ideal.doubleValue() / run) : null;
-            Double performance = performanceRaw == null ? null : Math.min(1d, performanceRaw);
-            BigDecimal totalQty = good.add(scrap);
-            Double quality = totalQty.signum() > 0
-                    ? round4(good.doubleValue() / totalQty.doubleValue()) : null;
-            Double oee = availability != null && performance != null && quality != null
-                    ? round4(availability * performance * quality) : null;
+            Ratios r = ratios(plannedProduction, run, ideal, good, scrap, collected);
+            Double availability = r.availability();
+            Double performance = r.performance();
+            Double performanceRaw = r.performanceRaw();
+            Double quality = r.quality();
+            Double oee = r.oee();
             Double loading = windowMinutes > 0 ? round4((double) plannedProduction / windowMinutes) : null;
             Double teep = oee != null && loading != null ? round4(oee * loading) : null;
             Double utilization = windowMinutes > 0 ? round4((double) run / windowMinutes) : null;
@@ -202,7 +205,7 @@ public final class EquipmentOeeCalculator {
                     run, down, plannedStop, downLoss, idle, missing, plannedProduction,
                     calendarMinutes, offShiftMinutes, offShiftRun,
                     availability, performance, performanceRaw, quality, oee, loading, teep, utilization,
-                    downCount.getOrDefault(id, 0), good, scrap, dataSource, info.calendarSource()));
+                    downCount.getOrDefault(id, 0), good, scrap, ideal, dataSource, info.calendarSource()));
 
             sumRun += run;
             sumDown += down;
@@ -233,16 +236,13 @@ public final class EquipmentOeeCalculator {
                                              BigDecimal good, BigDecimal scrap, BigDecimal ideal,
                                              long equipmentHours) {
         long plannedProduction = calendar - plannedStop;
-        boolean collected = run + down > 0;
-        Double availability = collected && plannedProduction > 0
-                ? round4((double) run / plannedProduction) : null;
-        Double performanceRaw = run > 0 && ideal.signum() > 0
-                ? round4(ideal.doubleValue() / run) : null;
-        Double performance = performanceRaw == null ? null : Math.min(1d, performanceRaw);
-        BigDecimal total = good.add(scrap);
-        Double quality = total.signum() > 0 ? round4(good.doubleValue() / total.doubleValue()) : null;
-        Double oee = availability != null && performance != null && quality != null
-                ? round4(availability * performance * quality) : null;
+        // 汇总的「有没有采集」按「有运行或有停机」判定：汇总行没有 hasSpan
+        Ratios r = ratios(plannedProduction, run, ideal, good, scrap, run + down > 0);
+        Double availability = r.availability();
+        Double performance = r.performance();
+        Double performanceRaw = r.performanceRaw();
+        Double quality = r.quality();
+        Double oee = r.oee();
         Double loading = equipmentHours > 0 ? round4((double) plannedProduction / equipmentHours) : null;
         Double teep = oee != null && loading != null ? round4(oee * loading) : null;
         Double utilization = equipmentHours > 0 ? round4((double) run / equipmentHours) : null;
@@ -250,7 +250,35 @@ public final class EquipmentOeeCalculator {
                 run, down, plannedStop, down - plannedStop, idle, missing, plannedProduction,
                 calendar, offShift, offShiftRun,
                 availability, performance, performanceRaw, quality, oee, loading, teep, utilization,
-                (int) downCount, good, scrap, "TOTAL", null);
+                (int) downCount, good, scrap, ideal, "TOTAL", null);
+    }
+
+    /** 三率与 OEE 的唯一公式实现（单台 / 汇总 / 趋势三处共用）。 */
+    public record Ratios(Double availability, Double performance, Double performanceRaw,
+                         Double quality, Double oee) {
+    }
+
+    /**
+     * ISO 22400：A = 运行 / 计划生产，P = min(1, 理想工时 / 运行)，Q = 合格 /(合格+报废)，OEE = A×P×Q。
+     *
+     * <p>{@code collected=false} 时不给可用性（没采集不能显示成 0%）；分母为 0 时对应比率为 null。
+     */
+    public static Ratios ratios(long plannedProduction, long run, BigDecimal ideal,
+                                BigDecimal good, BigDecimal scrap, boolean collected) {
+        BigDecimal safeIdeal = ideal == null ? BigDecimal.ZERO : ideal;
+        BigDecimal safeGood = good == null ? BigDecimal.ZERO : good;
+        BigDecimal safeScrap = scrap == null ? BigDecimal.ZERO : scrap;
+        Double availability = collected && plannedProduction > 0
+                ? round4((double) run / plannedProduction) : null;
+        Double performanceRaw = run > 0 && safeIdeal.signum() > 0
+                ? round4(safeIdeal.doubleValue() / run) : null;
+        Double performance = performanceRaw == null ? null : Math.min(1d, performanceRaw);
+        BigDecimal total = safeGood.add(safeScrap);
+        Double quality = total.signum() > 0
+                ? round4(safeGood.doubleValue() / total.doubleValue()) : null;
+        Double oee = availability != null && performance != null && quality != null
+                ? round4(availability * performance * quality) : null;
+        return new Ratios(availability, performance, performanceRaw, quality, oee);
     }
 
     private static boolean isPlanned(String reasonCode, Set<String> plannedCodes) {

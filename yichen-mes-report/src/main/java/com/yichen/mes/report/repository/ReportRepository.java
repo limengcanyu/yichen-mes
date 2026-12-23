@@ -225,6 +225,42 @@ public class ReportRepository {
                         rs.getBigDecimal("ideal_minutes")));
     }
 
+    /**
+     * 窗口内按「设备 + 自然日」汇总的报工产出（M37 趋势用）。
+     *
+     * <p>为什么不复用 {@link #equipmentOutput}：那个按设备整体聚合，趋势要把产出落到某一天，
+     * 只能靠 SQL 分组或查明细行。查明细行会让 92 天 × 多设备的报工全部进内存，不如让数据库分好组。
+     */
+    public List<EquipmentOutputDayRow> equipmentOutputByDay(long tenantId, LocalDateTime from, LocalDateTime to,
+                                                            Long equipmentId) {
+        String sql = """
+                SELECT t.equipment_id,
+                       CAST(w.reported_at AS DATE) AS day,
+                       COALESCE(SUM(w.qualified_qty), 0) AS qualified_qty,
+                       COALESCE(SUM(w.scrap_qty), 0) AS scrap_qty,
+                       COALESCE(SUM(w.qualified_qty * COALESCE(op.std_minutes, 0)), 0) AS ideal_minutes
+                FROM wo_work_report w
+                JOIN wo_operation_task t ON t.id = w.operation_task_id AND t.deleted = FALSE
+                LEFT JOIN base_operation op ON op.id = t.operation_id AND op.deleted = FALSE
+                WHERE w.tenant_id = :tenantId AND w.deleted = FALSE AND w.status = 'CONFIRMED'
+                  AND t.equipment_id IS NOT NULL
+                  AND w.reported_at >= :from AND w.reported_at < :to
+                  AND (:equipmentId IS NULL OR t.equipment_id = :equipmentId)
+                GROUP BY t.equipment_id, CAST(w.reported_at AS DATE)
+                """;
+        return jdbc.query(sql,
+                new MapSqlParameterSource("tenantId", tenantId)
+                        .addValue("from", from)
+                        .addValue("to", to)
+                        .addValue("equipmentId", equipmentId, java.sql.Types.BIGINT),
+                (rs, i) -> new EquipmentOutputDayRow(
+                        rs.getLong("equipment_id"),
+                        rs.getDate("day") == null ? null : rs.getDate("day").toLocalDate(),
+                        rs.getBigDecimal("qualified_qty"),
+                        rs.getBigDecimal("scrap_qty"),
+                        rs.getBigDecimal("ideal_minutes")));
+    }
+
     /** 停机原因主数据（M35）：帕累托的名称与分类都从这里取，区间只存 code */
     public List<StopReasonRow> stopReasons(long tenantId) {
         String sql = """
@@ -249,7 +285,7 @@ public class ReportRepository {
      */
     public List<EquipmentRefRow> equipmentRefs(long tenantId, Long equipmentId) {
         String sql = """
-                SELECT id, code, name, calendar_id FROM base_equipment
+                SELECT id, code, name, calendar_id, oee_target, availability_target FROM base_equipment
                 WHERE tenant_id = :tenantId AND deleted = FALSE
                   AND (:equipmentId IS NULL OR id = :equipmentId)
                 ORDER BY id
@@ -258,7 +294,8 @@ public class ReportRepository {
                 new MapSqlParameterSource("tenantId", tenantId)
                         .addValue("equipmentId", equipmentId, java.sql.Types.BIGINT),
                 (rs, i) -> new EquipmentRefRow(rs.getLong("id"), rs.getString("code"), rs.getString("name"),
-                        (Long) rs.getObject("calendar_id", Long.class)));
+                        (Long) rs.getObject("calendar_id", Long.class),
+                        rs.getBigDecimal("oee_target"), rs.getBigDecimal("availability_target")));
     }
 
     public record EquipmentSpanRow(Long equipmentId, String equipmentCode, String state, String reasonCode,
@@ -269,7 +306,14 @@ public class ReportRepository {
                                      BigDecimal idealMinutes) {
     }
 
-    public record EquipmentRefRow(Long id, String code, String name, Long calendarId) {
+    /** 某设备某自然日的产出汇总（M37） */
+    public record EquipmentOutputDayRow(Long equipmentId, LocalDate day, BigDecimal qualifiedQty,
+                                        BigDecimal scrapQty, BigDecimal idealMinutes) {
+    }
+
+    /** 设备基础信息（M37 起带上目标值，趋势页一次取全，不必再查一次主数据） */
+    public record EquipmentRefRow(Long id, String code, String name, Long calendarId,
+                                  BigDecimal oeeTarget, BigDecimal availabilityTarget) {
     }
 
     /** 可做 SPC 分析的检验项（实测值条数 ≥ 3） */

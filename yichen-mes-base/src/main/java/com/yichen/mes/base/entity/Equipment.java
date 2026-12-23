@@ -21,4 +21,8 @@ public class Equipment extends BaseEntity {
     private String vendor;
     /** IDLE / RUNNING / DOWN / MAINTENANCE */
     private String status;
+    /** OEE 目标（百分比，空=未设目标，M37） */
+    private java.math.BigDecimal oeeTarget;
+    /** 可用性目标（百分比，空=未设目标，M37） */
+    private java.math.BigDecimal availabilityTarget;
 }

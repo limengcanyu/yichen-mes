@@ -40,7 +40,7 @@ public class EquipmentController {
         if (entity.getStatus() == null) {
             entity.setStatus("ENABLED");
         }
-        service.save(entity);
+        service.createEquipment(entity);
         return Result.ok(entity);
     }
 

@@ -13,6 +13,9 @@ export const reportApi = {
   /** 设备口径 OEE（采集的真实运行/停机时间） */
   equipmentOee: (params: { from?: string; to?: string; equipmentId?: number | string }) =>
     request.get(`${base}/equipment-oee`, { params }),
+  /** 单设备 OEE 逐日趋势 + 目标达标率（M37） */
+  equipmentOeeTrend: (params: { from?: string; to?: string; equipmentId: number | string }) =>
+    request.get(`${base}/equipment-oee-trend`, { params }),
   /** 设备状态区间（OEE 明细抽屉） */
   equipmentSpans: (params: { equipmentId: number | string; from?: string; to?: string }) =>
     request.get(`${base}/equipment-spans`, { params }),

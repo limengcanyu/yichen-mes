@@ -4,6 +4,7 @@ import com.yichen.mes.common.Result;
 import com.yichen.mes.report.dto.DashboardOverview;
 import com.yichen.mes.report.dto.EquipmentLossResult;
 import com.yichen.mes.report.dto.EquipmentOeeResult;
+import com.yichen.mes.report.dto.EquipmentOeeTrendResult;
 import com.yichen.mes.report.dto.EquipmentSpanView;
 import com.yichen.mes.report.dto.OeeResult;
 import com.yichen.mes.report.dto.SpcChart;
@@ -52,6 +53,15 @@ public class ReportController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate to,
             @RequestParam(required = false) Long equipmentId) {
         return Result.ok(reportService.equipmentOee(from, to, equipmentId));
+    }
+
+    /** 单台设备 OEE 逐日趋势 + 达标率（M37）；equipmentId 必填，区间上限 92 天 */
+    @GetMapping("/equipment-oee-trend")
+    public Result<EquipmentOeeTrendResult> equipmentOeeTrend(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate to,
+            @RequestParam Long equipmentId) {
+        return Result.ok(reportService.equipmentOeeTrend(from, to, equipmentId));
     }
 
     /** 设备损失瀑布 + 停机原因帕累托（M35） */

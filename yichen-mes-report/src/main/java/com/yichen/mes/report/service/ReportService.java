@@ -1,16 +1,11 @@
 package com.yichen.mes.report.service;
 
-import com.yichen.mes.base.dto.CalendarSpec;
-import com.yichen.mes.base.entity.Calendar;
-import com.yichen.mes.base.service.CalendarService;
-import com.yichen.mes.base.service.CalendarSlotPort;
-import com.yichen.mes.common.BusinessException;
-import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.framework.config.TenantContext;
 import com.yichen.mes.report.dto.DashboardOverview;
 import com.yichen.mes.report.dto.EquipmentLossResult;
 import com.yichen.mes.report.dto.EquipmentOeeRow;
 import com.yichen.mes.report.dto.EquipmentOeeResult;
+import com.yichen.mes.report.dto.EquipmentOeeTrendResult;
 import com.yichen.mes.report.dto.EquipmentSpanView;
 import com.yichen.mes.report.dto.OeeResult;
 import com.yichen.mes.report.dto.SpcChart;
@@ -23,7 +18,6 @@ import com.yichen.mes.report.repository.ReportRepository.StopReasonRow;
 import com.yichen.mes.report.repository.ReportRepository.OeeTaskRow;
 import com.yichen.mes.report.repository.ReportRepository.SpcPointRow;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -34,7 +28,6 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -53,9 +46,9 @@ public class ReportService {
     private static final Set<String> DONE_STATUS = Set.of("COMPLETED", "CLOSED");
 
     private final ReportRepository repository;
-    private final CalendarService calendarService;
-    /** 区间展开实现在 execution（M36-A 的 CalendarSlotAdapter），report 只依赖接口 */
-    private final ObjectProvider<CalendarSlotPort> slotPortProvider;
+    /** 设备 + 班次区间规划（M36-B 抽到独立组件，M37 趋势页共用） */
+    private final EquipmentCalendarPlanner calendarPlanner;
+    private final EquipmentOeeTrendService trendService;
 
     /** 看板总览，days 为统计窗口天数（含今天） */
     public DashboardOverview overview(int days) {
@@ -156,7 +149,7 @@ public class ReportService {
 
         List<EquipmentSpanRow> spans = repository.equipmentSpans(tenantId, from, effectiveTo, equipmentId);
         List<EquipmentOutputRow> outputs = repository.equipmentOutput(tenantId, from, to);
-        CalendarPlan plan = planCalendars(tenantId, equipmentId, from, effectiveTo);
+        EquipmentCalendarPlanner.CalendarPlan plan = calendarPlanner.plan(tenantId, equipmentId, from, effectiveTo);
 
         List<Long> ids = new ArrayList<>();
         spans.forEach(r -> ids.add(r.equipmentId()));
@@ -198,6 +191,12 @@ public class ReportService {
                 result.summary(), result.rows(), result.note());
     }
 
+    /** 单台设备 OEE 逐日趋势（M37），实现见 {@link EquipmentOeeTrendService} */
+    public EquipmentOeeTrendResult equipmentOeeTrend(java.time.LocalDate fromDate, java.time.LocalDate toDate,
+                                                     Long equipmentId) {
+        return trendService.trend(fromDate, toDate, equipmentId);
+    }
+
     /**
      * 设备损失瀑布 + 停机原因帕累托（M35）。
      *
@@ -219,7 +218,7 @@ public class ReportService {
         LocalDateTime to = end.plusDays(1).atStartOfDay();
         LocalDateTime effectiveTo = to.isAfter(LocalDateTime.now()) ? LocalDateTime.now() : to;
 
-        CalendarPlan plan = planCalendars(tenantId, equipmentId, from, effectiveTo);
+        EquipmentCalendarPlanner.CalendarPlan plan = calendarPlanner.plan(tenantId, equipmentId, from, effectiveTo);
         int equipmentCount = plan.refs().size();
 
         Map<String, EquipmentLossCalculator.ReasonInfo> reasons = new HashMap<>();
@@ -335,69 +334,6 @@ public class ReportService {
 
     private BigDecimal nz(BigDecimal v) {
         return v == null ? BigDecimal.ZERO : v;
-    }
-
-    /**
-     * 设备 + 班次区间（M36-B，D13 批量取数）：一次查设备（含 calendar_id）→ 一次查绑定日历（班次+例外）
-     * → 一次查默认日历，然后在内存里展开区间。绝不为每台设备单独调 {@code resolveForEquipment}，
-     * 否则 N 台设备就是 N 次五连查。
-     */
-    private CalendarPlan planCalendars(long tenantId, Long equipmentId, LocalDateTime from, LocalDateTime to) {
-        CalendarSlotPort port = slotPortProvider.getIfAvailable();
-        if (port == null) {
-            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "日历区间计算组件未装配");
-        }
-        List<EquipmentRefRow> refRows = repository.equipmentRefs(tenantId, equipmentId);
-        Set<Long> calendarIds = new LinkedHashSet<>();
-        for (EquipmentRefRow ref : refRows) {
-            if (ref.calendarId() != null) {
-                calendarIds.add(ref.calendarId());
-            }
-        }
-        Map<Long, CalendarSpec> specs = calendarService.specs(calendarIds);
-        Calendar defaultCalendar = calendarService.defaultCalendar();
-        CalendarSpec defaultSpec = defaultCalendar == null
-                ? null : calendarService.spec(defaultCalendar.getId());
-
-        Set<String> plannedCodes = new LinkedHashSet<>();
-        for (StopReasonRow r : repository.stopReasons(tenantId)) {
-            if (Boolean.TRUE.equals(r.planned()) && r.code() != null) {
-                plannedCodes.add(r.code());
-            }
-        }
-
-        Map<Long, EquipmentRefRow> refs = new LinkedHashMap<>();
-        Map<Long, List<ShiftInterval>> intervals = new LinkedHashMap<>();
-        Map<Long, String> sources = new HashMap<>();
-        for (EquipmentRefRow ref : refRows) {
-            refs.put(ref.id(), ref);
-            CalendarSpec spec;
-            String source;
-            if (ref.calendarId() != null && specs.containsKey(ref.calendarId())) {
-                spec = specs.get(ref.calendarId());
-                source = "EQUIPMENT";
-            } else if (defaultSpec != null) {
-                spec = defaultSpec;
-                source = "DEFAULT";
-            } else {
-                // 一个日历都没有：用内置兜底单班（与 ApsCalendar.fallback() 参数一致，见 D12）
-                spec = CalendarService.fallbackSpec();
-                source = "FALLBACK";
-            }
-            List<ShiftInterval> list = new ArrayList<>();
-            for (CalendarSlotPort.Slot slot : port.slots(spec, from, to)) {
-                list.add(new ShiftInterval(slot.start(), slot.end()));
-            }
-            intervals.put(ref.id(), List.copyOf(list));
-            sources.put(ref.id(), source);
-        }
-        return new CalendarPlan(refs, intervals, sources, plannedCodes);
-    }
-
-    private record CalendarPlan(Map<Long, EquipmentRefRow> refs,
-                                Map<Long, List<ShiftInterval>> intervals,
-                                Map<Long, String> sources,
-                                Set<String> plannedReasonCodes) {
     }
 
     private long currentTenant() {

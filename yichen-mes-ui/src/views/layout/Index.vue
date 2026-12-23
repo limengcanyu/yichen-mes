@@ -48,6 +48,7 @@
           <el-menu-item v-if="hasPermission('rpt:board')" index="/report/board">车间看板</el-menu-item>
           <el-menu-item v-if="hasPermission('rpt:oee')" index="/report/oee">OEE 分析</el-menu-item>
           <el-menu-item v-if="hasPermission('rpt:oee')" index="/report/equipment-loss">损失分析</el-menu-item>
+          <el-menu-item v-if="hasPermission('rpt:oee')" index="/report/oee-trend">OEE 趋势</el-menu-item>
           <el-menu-item v-if="hasPermission('rpt:spc')" index="/report/spc">SPC 控制图</el-menu-item>
         </el-sub-menu>
       </el-menu>

@@ -42,6 +42,8 @@ public record EquipmentOeeRow(
         int downCount,
         BigDecimal goodQty,
         BigDecimal scrapQty,
+        /** 标准工时合计（= 产量 × 单件理想工时）；性能 = min(1, 理想工时 / 运行)，趋势聚合要靠它（M37） */
+        BigDecimal idealMinutes,
         /** COLLECTOR=有采集区间 / REPORT_ONLY=只有报工没有状态数据 / TOTAL=汇总行 */
         String dataSource,
         /** EQUIPMENT=设备绑定 / DEFAULT=默认日历 / FALLBACK=内置兜底；汇总行为 null */
