@@ -22,6 +22,8 @@
           <el-menu-item v-if="hasPermission('base:calendar')" index="/base/calendars">工作日历</el-menu-item>
           <el-menu-item v-if="hasPermission('base:maint')" index="/base/maint-plans">设备保养</el-menu-item>
           <el-menu-item v-if="hasPermission('base:maint')" index="/base/maint-tasks">保养任务</el-menu-item>
+          <el-menu-item v-if="hasPermission('base:maint')" index="/base/check-templates">点检模板</el-menu-item>
+          <el-menu-item v-if="hasPermission('base:maint')" index="/base/check-sheets">设备点检</el-menu-item>
           <el-menu-item v-if="hasPermission('collector:device')" index="/collector/devices">设备接入</el-menu-item>
           <el-menu-item v-if="hasPermission('collector:stop-reason')" index="/collector/stop-reasons">停机原因</el-menu-item>
         </el-sub-menu>

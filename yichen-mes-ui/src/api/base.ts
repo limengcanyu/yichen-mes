@@ -50,3 +50,24 @@ export const maintTaskApi = {
   finish: (id: number, result: string) => request.post(`/v1/base/maint-tasks/${id}/finish`, { result }),
   cancel: (id: number) => request.post(`/v1/base/maint-tasks/${id}/cancel`)
 }
+
+/** 设备点检模板（M39）：模板 + 项目整单维护；从模板生成点检单也走这里 */
+export const checkTemplateApi = {
+  ...crud('check-templates'),
+  /** 某设备启用中的模板（生成点检单时选模板用） */
+  enabled: (equipmentId: number) => request.get('/v1/base/check-templates/enabled', { params: { equipmentId } }),
+  /** 按模板生成点检单；body 可空，日期默认今天、班次默认取模板 */
+  generate: (id: number, data?: any) => request.post(`/v1/base/check-templates/${id}/sheets`, data || {})
+}
+
+/** 设备点检单（M39）：录结果 → 提交 → 异常项转 M38 维修任务 */
+export const checkSheetApi = {
+  list: (params: any) => request.get('/v1/base/check-sheets', { params }),
+  get: (id: number) => request.get(`/v1/base/check-sheets/${id}`),
+  /** 只改 result / remark，仅草稿可用 */
+  saveResults: (id: number, rows: any[]) => request.put(`/v1/base/check-sheets/${id}/results`, rows),
+  submit: (id: number) => request.post(`/v1/base/check-sheets/${id}/submit`),
+  delete: (id: number) => request.delete(`/v1/base/check-sheets/${id}`),
+  /** 异常项转维修任务（M38 CORRECTIVE），返回任务 id */
+  convertToTask: (id: number, resultId: number) => request.post(`/v1/base/check-sheets/${id}/results/${resultId}/task`)
+}

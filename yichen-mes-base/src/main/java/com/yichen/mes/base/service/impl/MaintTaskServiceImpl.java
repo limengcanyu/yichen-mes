@@ -275,10 +275,14 @@ public class MaintTaskServiceImpl extends ServiceImpl<MaintTaskMapper, MaintTask
     }
 
     /** 单号：MT + yyyyMMdd + 4 位当日序号（并发重号风险一期可接受，与 WO/MR 同一约定） */
+    /**
+     * 单号 = MT + yyyyMMdd + 4 位；序号取「当天已用最大值 + 1」且<b>含已逻辑删除的行</b>。
+     *
+     * <p>用 count 会让「删掉当天最后一张」后序号回退、撞唯一索引（AGENTS 坑 17），M39 同批改掉。
+     */
     private String nextDocNo() {
         String head = "MT" + LocalDate.now().format(DATE);
-        long count = count(Wrappers.<MaintTask>lambdaQuery().likeRight(MaintTask::getDocNo, head));
-        return head + String.format("%04d", count + 1);
+        return head + String.format("%04d", baseMapper.maxSeqIncludingDeleted(head) + 1);
     }
 
     private String label(String status) {
