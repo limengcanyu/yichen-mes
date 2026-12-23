@@ -119,6 +119,8 @@ public final class EquipmentLossCalculator {
                 String state = span.state() == null ? "" : span.state();
                 switch (state) {
                     case "RUNNING" -> run += seconds;
+                    // M38：保养中的时间算计划停机，从可用时间里扣除（与 OEE 计算器同一口径）
+                    case "MAINTENANCE" -> planned += seconds;
                     case "DOWN" -> {
                         String code = span.reasonCode() == null || span.reasonCode().isBlank()
                                 ? null : span.reasonCode().trim();

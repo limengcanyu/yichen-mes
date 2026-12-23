@@ -124,6 +124,9 @@ public final class EquipmentOeeCalculator {
                             b[2] += inside;
                         }
                     }
+                    // M38：MAINTENANCE 是「保养中」，天然就是计划停机（不靠 reason 编码判定：
+                    // 状态本身已经说明是保养，比让 PM 原因码去承担这个语义更稳）
+                    case "MAINTENANCE" -> b[1] += inside;
                     default -> b[3] += inside;
                 }
                 hasSpan.put(s.equipmentId(), true);

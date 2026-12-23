@@ -20,7 +20,8 @@ public class StateSpanServiceImpl implements StateSpanService {
     private final DevStateSpanMapper spanMapper;
 
     @Override
-    public List<DevStateSpan> apply(Long equipmentId, String state, LocalDateTime at) {
+    public List<DevStateSpan> apply(Long equipmentId, String state, LocalDateTime at,
+                                    String source, String reasonCode) {
         List<DevStateSpan> touched = new ArrayList<>();
         if (equipmentId == null || state == null) {
             return touched;
@@ -45,7 +46,9 @@ public class StateSpanServiceImpl implements StateSpanService {
         span.setEquipmentId(equipmentId);
         span.setState(state);
         span.setStartTime(at);
-        span.setSource("SIGNAL");
+        // 来源/原因由调用方决定：采集=SIGNAL（无原因），保养任务=MAINT + PM（M38）
+        span.setSource(source == null ? "SIGNAL" : source);
+        span.setReasonCode(reasonCode);
         span.setStatus("OPEN");
         spanMapper.insert(span);
         touched.add(span);

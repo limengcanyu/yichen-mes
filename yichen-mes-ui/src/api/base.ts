@@ -31,3 +31,22 @@ export const calendarApi = {
   /** 引擎真实算出的 14 天区间 */
   preview: (id: number, params?: any) => request.get(`/v1/base/calendars/${id}/preview`, { params })
 }
+
+/** 设备保养计划（M38）：到期日是后端算的，列表与看板都带 nextDueDate/remainDays/dueState */
+export const maintPlanApi = {
+  ...crud('maint-plans'),
+  /** only: OVERDUE / DUE_SOON，空=全部启用计划 */
+  due: (params?: any) => request.get('/v1/base/maint-plans/due', { params }),
+  /** 从计划生成任务（幂等：返回 reused=true 表示复用了在途那张） */
+  generate: (id: number) => request.post(`/v1/base/maint-plans/${id}/tasks`)
+}
+
+/** 设备保养任务（M38）：开工置设备保养态并落 PM 计划停机区间 */
+export const maintTaskApi = {
+  list: (params: any) => request.get('/v1/base/maint-tasks', { params }),
+  get: (id: number) => request.get(`/v1/base/maint-tasks/${id}`),
+  create: (data: any) => request.post('/v1/base/maint-tasks', data),
+  start: (id: number) => request.post(`/v1/base/maint-tasks/${id}/start`),
+  finish: (id: number, result: string) => request.post(`/v1/base/maint-tasks/${id}/finish`, { result }),
+  cancel: (id: number) => request.post(`/v1/base/maint-tasks/${id}/cancel`)
+}
