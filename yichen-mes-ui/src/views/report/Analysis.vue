@@ -80,6 +80,14 @@
 
           <el-empty v-if="!eq.rows.length" description="所选区间内没有设备状态采集或报工数据（先在「设备接入」配置采集器并上报 STATE）" />
           <template v-else>
+            <el-alert
+              v-if="fallbackCount > 0"
+              class="cal-tip"
+              type="warning"
+              show-icon
+              :closable="false"
+              :title="`有 ${fallbackCount} 台设备没绑日历且默认日历不可用，按内置单班（周一至五 08:00 起 480 分钟）计算`"
+            />
             <el-row :gutter="16">
               <el-col :span="6" v-for="m in eqMeters" :key="m.key">
                 <div class="meter" :class="m.tone">
@@ -108,15 +116,33 @@
                   <div class="eq-name">{{ row.equipmentName || '—' }}</div>
                 </template>
               </el-table-column>
-              <el-table-column label="运行 / 停机 / 闲置（分钟）" min-width="170">
+              <el-table-column min-width="176">
+                <template #header>
+                  <el-tooltip content="停机含计划停机；计划停机已从可用时间里扣除，不进可用性分母（班次口径）" placement="top">
+                    <span class="th-tip">运行 / 停机 / 闲置（分钟）</span>
+                  </el-tooltip>
+                </template>
                 <template #default="{ row }">
                   {{ row.runMinutes }} / {{ row.downMinutes }} / {{ row.idleMinutes }}
                 </template>
               </el-table-column>
-              <el-table-column label="可用性" width="90" align="right">
+              <el-table-column min-width="162">
+                <template #header>
+                  <el-tooltip content="日历时间 = 该设备班次分钟合计；非班次时间不进任何比率的分母" placement="top">
+                    <span class="th-tip">日历 / 非班次（分钟）</span>
+                  </el-tooltip>
+                </template>
+                <template #default="{ row }">
+                  <div>{{ row.calendarMinutes }} / {{ row.offShiftMinutes }}</div>
+                  <div class="cal-src">
+                    {{ calendarSourceLabel(row.calendarSource) }}<span v-if="row.plannedStopMinutes > 0"> · 计划停 {{ row.plannedStopMinutes }}</span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="可用性" width="84" align="right">
                 <template #default="{ row }">{{ pctText(row.availability) }}</template>
               </el-table-column>
-              <el-table-column label="性能" width="90" align="right">
+              <el-table-column label="性能" width="84" align="right">
                 <template #default="{ row }">
                   <el-tooltip v-if="row.performanceRaw != null && row.performanceRaw > 1" content="理想工时超过运行时间，性能已封顶 100%" placement="top">
                     <span>100.0%</span>
@@ -124,33 +150,40 @@
                   <span v-else>{{ pctText(row.performance) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="质量" width="90" align="right">
+              <el-table-column label="质量" width="84" align="right">
                 <template #default="{ row }">{{ pctText(row.quality) }}</template>
               </el-table-column>
-              <el-table-column label="OEE" width="90" align="right">
+              <el-table-column label="OEE" width="84" align="right">
                 <template #default="{ row }">
                   <span :class="['oee-cell', oeeTone(row.oee)]">{{ pctText(row.oee) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="时间利用率" width="105" align="right">
-                <template #default="{ row }">
-                  <el-tooltip content="运行时长 / 窗口总时长，用来发现设备长期空转（可用性不含闲置）" placement="top">
-                    <span>{{ pctText(row.utilization) }}</span>
+              <el-table-column width="112" align="right">
+                <template #header>
+                  <el-tooltip content="上：时间利用率 = 运行 / 窗口；下：装载率 = 计划生产 / 窗口（ISO 22400）。两者只差计划停机" placement="top">
+                    <span class="th-tip">利用率 / 装载</span>
                   </el-tooltip>
                 </template>
-              </el-table-column>
-              <el-table-column label="停机次数" width="90" align="right" prop="downCount" />
-              <el-table-column label="合格 / 报废" width="110" align="right">
-                <template #default="{ row }">{{ num(row.goodQty) }} / {{ num(row.scrapQty) }}</template>
-              </el-table-column>
-              <el-table-column label="数据源" width="110">
                 <template #default="{ row }">
-                  <el-tag :type="row.dataSource === 'COLLECTOR' ? 'success' : 'info'" size="small">
-                    {{ row.dataSource === 'COLLECTOR' ? '采集' : '仅报工' }}
-                  </el-tag>
+                  <div>{{ pctText(row.utilization) }}</div>
+                  <div class="cal-src">{{ pctText(row.loading) }}</div>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="80" fixed="right">
+              <el-table-column width="84" align="right">
+                <template #header>
+                  <el-tooltip content="TEEP = OEE × 装载率：把非班次时间也算进去的真实产能利用" placement="top">
+                    <span class="th-tip">TEEP</span>
+                  </el-tooltip>
+                </template>
+                <template #default="{ row }">
+                  <span :class="['oee-cell', oeeTone(row.teep)]">{{ pctText(row.teep) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="停机次数" width="76" align="right" prop="downCount" />
+              <el-table-column label="合格 / 报废" width="96" align="right">
+                <template #default="{ row }">{{ num(row.goodQty) }} / {{ num(row.scrapQty) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="72" fixed="right">
                 <template #default="{ row }">
                   <el-button link type="primary" @click="openSpans(row)">明细</el-button>
                 </template>
@@ -286,6 +319,16 @@ const eqMeters = computed(() => {
     { key: 'o', label: 'OEE', value: m.oee, color: '#7c3aed', tone: 'total' }
   ]
 })
+
+const fallbackCount = computed(() => ((eq.rows || []) as any[]).filter((r) => r.calendarSource === 'FALLBACK').length)
+
+function calendarSourceLabel(src?: string) {
+  if (src === 'STATION') return '工位日历'
+  if (src === 'EQUIPMENT') return '设备日历'
+  if (src === 'DEFAULT') return '默认日历'
+  if (src === 'FALLBACK') return '内置兜底'
+  return '—'
+}
 
 function pctText(v: any) { return v == null ? '—' : (Number(v) * 100).toFixed(1) + '%' }
 function oeeTone(v: any) {
@@ -459,6 +502,9 @@ onBeforeUnmount(() => {
 .head-actions { display: flex; gap: 8px; align-items: center; }
 .meter { text-align: center; padding: 4px 0 12px; }
 .meter-label { font-size: 13px; color: #606266; margin-top: 4px; }
+.cal-tip { margin-bottom: 14px; }
+.th-tip { border-bottom: 1px dashed var(--el-border-color); cursor: help; }
+.cal-src { color: var(--el-text-color-secondary); font-size: 11px; line-height: 1.4; }
 .meter-value { font-size: 18px; font-weight: 600; color: #303133; }
 .meter.total .meter-value { color: #7c3aed; }
 .note { margin-top: 16px; padding: 10px 14px; background: #f4f8ff; border-left: 3px solid #409eff; border-radius: 4px; font-size: 13px; color: #4b5563; display: flex; gap: 8px; align-items: flex-start; line-height: 1.6; }

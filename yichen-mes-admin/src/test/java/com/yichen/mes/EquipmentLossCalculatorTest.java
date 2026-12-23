@@ -4,6 +4,7 @@ import com.yichen.mes.report.dto.EquipmentLossResult;
 import com.yichen.mes.report.service.EquipmentLossCalculator;
 import com.yichen.mes.report.service.EquipmentLossCalculator.ReasonInfo;
 import com.yichen.mes.report.service.EquipmentLossCalculator.SpanRow;
+import com.yichen.mes.report.service.ShiftInterval;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -35,8 +36,18 @@ class EquipmentLossCalculatorTest {
             "MATERIAL_WAIT", new ReasonInfo("MATERIAL_WAIT", "缺料等待", "EXTERNAL", false),
             "PM", new ReasonInfo("PM", "计划保养", "EXTERNAL", true));
 
+    /** 「窗口全覆盖」的班次：等价 M36-B 之前的窗口口径，用来把其余变量锁住 */
+    private static Map<Long, List<ShiftInterval>> fullShift() {
+        return Map.of(EQ, List.of(new ShiftInterval(FROM, TO)));
+    }
+
     private static EquipmentLossResult calc(List<SpanRow> spans) {
-        return EquipmentLossCalculator.compute(1, FROM, TO, spans, REASONS,
+        return calc(1, fullShift(), spans);
+    }
+
+    private static EquipmentLossResult calc(int equipmentCount, Map<Long, List<ShiftInterval>> calendars,
+                                            List<SpanRow> spans) {
+        return EquipmentLossCalculator.compute(equipmentCount, FROM, TO, spans, REASONS, calendars,
                 new BigDecimal("10"), new BigDecimal("2"), new BigDecimal("32"), 60, null);
     }
 
@@ -75,7 +86,14 @@ class EquipmentLossCalculatorTest {
         assertEquals(27, s.goodMinutes());        // 32 × 0.8333 = 26.67 → 27
         assertEquals(5, s.netRunMinutes() - s.goodMinutes()); // 降速 8 分钟已在 performance 里
         assertNotNull(s.oee());
-        assertEquals(15, r.waterfall().size()); // CALENDAR…GOOD 共 15 行
+        // M36-B：17 行。第 1 行必须是总数（窗口），否则「非班次时间」这个扣减项无从扣起
+        assertEquals(17, r.waterfall().size());
+        assertEquals("WINDOW", r.waterfall().get(0).key());
+        assertEquals(120, r.waterfall().get(0).minutes());   // 窗口 120 × 1 台
+        assertEquals("OFF_SHIFT", r.waterfall().get(1).key());
+        assertEquals(0, r.waterfall().get(1).minutes());     // 班次覆盖整窗 → 无「非班次」
+        assertEquals("CALENDAR", r.waterfall().get(2).key());
+        assertEquals(120, s.windowMinutes());
     }
 
     @Test
@@ -148,7 +166,8 @@ class EquipmentLossCalculatorTest {
         assertEquals(0, r.summary().availableMinutes());
         assertEquals(0, r.summary().equipmentDownMinutes());
         assertTrue(r.pareto().isEmpty()); // 计划停机不进帕累托
-        assertEquals(0.0, r.summary().availability()); // 0 运行 / 120 停机 = 0，不是"没有数据"
+        // 整个班次都是计划停机 → 可用性分母 0 → 空（M36-B 改分母后的必然结果，0/0 不能给 0）
+        assertNull(r.summary().availability());
     }
 
     @Test

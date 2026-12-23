@@ -72,7 +72,7 @@
 
       <el-row :gutter="16">
         <el-col :span="11">
-          <div class="section-title">时间瀑布（分钟）</div>
+          <div class="section-title">时间瀑布（分钟）· 班次口径，非班次时间不进任何比率分母</div>
           <el-table :data="loss?.waterfall || []" size="small" border :row-class-name="waterfallRowClass">
             <el-table-column label="项目" min-width="170">
               <template #default="{ row }">
@@ -176,10 +176,10 @@ const metricCards = computed(() => {
   if (!s) return []
   return [
     { label: 'OEE', value: ratio(s.oee), hint: '可用×性能×质量' },
-    { label: '可用性', value: ratio(s.availability), hint: '运行/(运行+停机)' },
+    { label: '可用性', value: ratio(s.availability), hint: '运行 / (日历 − 计划停机)' },
     { label: '性能', value: ratio(s.performance), hint: `原始 ${ratio(s.performanceRaw)}` },
     { label: '质量', value: ratio(s.quality), hint: '合格/(合格+报废)' },
-    { label: '日历 / 可用', value: `${s.calendarMinutes} / ${s.availableMinutes}`, hint: '计划停机已扣除' },
+    { label: '日历 / 可用', value: `${s.calendarMinutes} / ${s.availableMinutes}`, hint: `窗口 ${s.windowMinutes}，非班次 ${s.offShiftMinutes}` },
     { label: '停机损失', value: `${s.downLossMinutes} 分`, hint: `全部停机 ${s.downMinutes} 分` }
   ]
 })

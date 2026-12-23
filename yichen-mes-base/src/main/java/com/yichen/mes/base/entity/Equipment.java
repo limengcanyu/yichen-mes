@@ -15,6 +15,8 @@ public class Equipment extends BaseEntity {
     private String code;
     private String name;
     private Long stationId;
+    /** 排程/报表用的工作日历；空=默认日历（M36-B） */
+    private Long calendarId;
     private String model;
     private String vendor;
     /** IDLE / RUNNING / DOWN / MAINTENANCE */

@@ -12,17 +12,25 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
- * 设备损失瀑布 + 停机原因帕累托（M35 纯计算，便于单测）。
+ * 设备损失瀑布 + 停机原因帕累托（M35 起，M36-B 改成班次口径）。
  *
- * <p>口径（ISO 22400 / TEEP 思路，MES 没有班次日历，所以「计划停机」只认主数据 planned=true）：
+ * <p>口径（ISO 22400 / TEEP 思路）：
  * <pre>
- * 日历 = 计划停机 + 停机损失（设备侧/外部/未分类/微停）+ 闲置 + 未采集缺口 + 运行
- * 可用 = 日历 − 计划停机
+ * 窗口 = 窗口墙钟 × 设备数
+ * 日历 = Σ 各设备班次分钟（与窗口的差就是「非班次时间」，单列不进任何比率）
+ * 日历 = 计划停机（主数据 planned=true）+ 停机损失（设备侧/外部/未分类/微停）+ 闲置 + 未采集缺口 + 运行
+ * 可用 = 日历 − 计划停机          ← 可用性的分母
  * 净运行 = 运行 × 性能；合格品时间 = 净运行 × 质量
  * </pre>
- * 每一层都用**秒**累加、只在输出时换算成分钟，避免多次取整把瀑布算得对不上。
+ *
+ * <p>为什么所有桶都先按班次裁剪：不裁的话「下班后设备还在跑」会被算成运行，
+ * 分母（日历）却只有班次那么长，A 直接超过 1。班次外的停机也不计入任何一桶——
+ * 那段时间本来就不该生产，扣进分母会让可用时间变负数。
+ *
+ * <p>每一层都用**秒**累加、只在输出时换算成分钟，避免多次取整把瀑布算得对不上。
  */
 public final class EquipmentLossCalculator {
 
@@ -31,7 +39,8 @@ public final class EquipmentLossCalculator {
     public static final String MICRO_STOP = "MICRO_STOP";
 
     public static final String DEFAULT_NOTE =
-            "瀑布按设备采集的真实状态区间计算：计划停机（主数据勾了「计划停机」的原因）从可用时间里扣除，"
+            "瀑布按设备采集的真实状态区间计算，并裁剪到班次内：窗口时间扣除「非班次时间」才是日历时间，"
+                    + "计划停机（主数据勾了「计划停机」的原因）再从日历里扣除得到可用时间；"
                     + "闲置与未采集缺口单独列出而不是悄悄算成停机；未分类停机不计入设备故障。"
                     + "本页「闲置」只算采集到的 IDLE 时段，没采集到的时间进「未采集缺口」；"
                     + "设备 OEE 页把两者都算闲置，所以那边 idle 更大、down 与本页一致。";
@@ -48,11 +57,15 @@ public final class EquipmentLossCalculator {
     public record ReasonInfo(String code, String name, String lossCategory, boolean planned) {
     }
 
+    /**
+     * @param calendarByEquipment 每台设备的班次区间（报表侧必须为**每台**设备都给一项，缺项等于该设备整段不上班）
+     */
     public static EquipmentLossResult compute(int equipmentCount,
                                               LocalDateTime from,
                                               LocalDateTime to,
                                               List<SpanRow> spans,
                                               Map<String, ReasonInfo> reasons,
+                                              Map<Long, List<ShiftInterval>> calendarByEquipment,
                                               BigDecimal qualifiedQty,
                                               BigDecimal scrapQty,
                                               BigDecimal idealMinutes,
@@ -60,7 +73,19 @@ public final class EquipmentLossCalculator {
                                               String note) {
         long windowSeconds = Math.max(0, Duration.between(from, to).getSeconds());
         long effectiveCount = Math.max(0, equipmentCount);
-        long calendarSeconds = windowSeconds * effectiveCount;
+        long windowTotalSeconds = windowSeconds * effectiveCount;
+
+        Map<Long, List<ShiftInterval>> calendars = calendarByEquipment == null ? Map.of() : calendarByEquipment;
+        long calendarSeconds = 0;
+        for (List<ShiftInterval> intervals : calendars.values()) {
+            if (intervals == null) {
+                continue;
+            }
+            for (ShiftInterval iv : intervals) {
+                calendarSeconds += overlapSeconds(iv.start(), iv.end(), from, to);
+            }
+        }
+        calendarSeconds = Math.min(calendarSeconds, Math.max(windowTotalSeconds, 0));
 
         long planned = 0, downEquip = 0, downExternal = 0, downUnclassified = 0, downMicro = 0;
         long idle = 0, run = 0;
@@ -71,7 +96,23 @@ public final class EquipmentLossCalculator {
 
         if (spans != null) {
             for (SpanRow span : spans) {
-                long seconds = overlapSeconds(span.start(), span.end(), from, to);
+                if (span.start() == null) {
+                    continue;
+                }
+                long covered = overlapSeconds(span.start(), span.end(), from, to);
+                if (covered <= 0) {
+                    continue;
+                }
+                // 只算落在该设备班次内的部分（M36-B）：班次外的状态不进任何桶
+                List<ShiftInterval> calendar = span.equipmentId() == null
+                        ? List.of() : calendars.getOrDefault(span.equipmentId(), List.of());
+                long seconds = 0;
+                for (ShiftInterval iv : calendar) {
+                    seconds += overlapSeconds(span.start(), span.end(), iv.start(), iv.end());
+                }
+                if (seconds > covered) {
+                    seconds = covered;
+                }
                 if (seconds <= 0) {
                     continue;
                 }
@@ -118,6 +159,7 @@ public final class EquipmentLossCalculator {
             overlapDetected = true;
             missingSeconds = 0;
         }
+        long offShiftSeconds = Math.max(0, windowTotalSeconds - calendarSeconds);
 
         BigDecimal good = qualifiedQty == null ? BigDecimal.ZERO : qualifiedQty;
         BigDecimal scrap = scrapQty == null ? BigDecimal.ZERO : scrapQty;
@@ -139,15 +181,20 @@ public final class EquipmentLossCalculator {
         long speedLoss = runMinutes - netRunMinutes;
         long qualityLoss = netRunMinutes - goodMinutes;
 
-        long availabilityDenominator = run + downTotalSeconds;
-        Double availability = availabilityDenominator > 0
+        // M36-B：可用性分母改成「可用时间 = 日历 − 计划停机」，与 OEE 页统一。
+        // 仍保留「一条状态区间都没有 → 可用性为空」：没采集的设备不能显示成 0% 效率（看起来像完全没开工）
+        long availabilityDenominator = availableSeconds;
+        boolean collected = run + downTotalSeconds > 0;
+        Double availability = collected && availabilityDenominator > 0
                 ? round4((double) run / availabilityDenominator) : null;
         Double oee = availability != null && performance != null && quality != null
                 ? round4(availability * performance * quality) : null;
-        Double utilization = windowSeconds > 0 && effectiveCount > 0
-                ? round4((double) run / (double) (windowSeconds * effectiveCount)) : null;
+        Double utilization = windowTotalSeconds > 0
+                ? round4((double) run / windowTotalSeconds) : null;
 
+        long windowMinutes = windowTotalSeconds / 60;
         long calendarMinutes = calendarSeconds / 60;
+        long offShiftMinutes = offShiftSeconds / 60;
         long plannedMinutes = planned / 60;
         long downTotalMinutes = downTotalSeconds / 60;
         long downLossMinutes = downLossSeconds / 60;
@@ -160,13 +207,16 @@ public final class EquipmentLossCalculator {
         long availableMinutes = availableSeconds / 60;
 
         var summary = new EquipmentLossResult.Summary(
-                calendarMinutes, plannedMinutes, availableMinutes,
+                windowMinutes, calendarMinutes, offShiftMinutes, plannedMinutes, availableMinutes,
                 downTotalMinutes, downLossMinutes,
                 equipMinutes, externalMinutes, unclassifiedMinutes, microMinutes,
                 idleMinutes, missingMinutes, runMinutes, netRunMinutes, goodMinutes,
                 availability, performance, performanceRaw, quality, oee, utilization);
 
+        // 瀑布 17 行：第 1 行必须是总数（窗口），否则「非班次时间」这个扣减项会排在第一行、无从扣起
         List<EquipmentLossResult.Step> waterfall = new ArrayList<>();
+        waterfall.add(new EquipmentLossResult.Step("WINDOW", "窗口时间", windowMinutes, 0));
+        waterfall.add(new EquipmentLossResult.Step("OFF_SHIFT", "非班次时间", offShiftMinutes, 1));
         waterfall.add(new EquipmentLossResult.Step("CALENDAR", "日历时间", calendarMinutes, 0));
         waterfall.add(new EquipmentLossResult.Step("PLANNED", "计划停机", plannedMinutes, 1));
         waterfall.add(new EquipmentLossResult.Step("AVAILABLE", "可用时间", availableMinutes, 0));
@@ -275,7 +325,7 @@ public final class EquipmentLossCalculator {
         }
         return (int) spans.stream()
                 .map(SpanRow::equipmentId)
-                .filter(java.util.Objects::nonNull)
+                .filter(Objects::nonNull)
                 .distinct()
                 .count();
     }

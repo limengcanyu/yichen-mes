@@ -19,6 +19,13 @@
             <groupId>com.yichen</groupId>
             <artifactId>yichen-mes-framework</artifactId>
         </dependency>
+        <!-- M36-B：报表要读设备主数据（calendar_id）与工作日历快照。
+             分层 common ← framework ← base ← {execution, quality, openapi, report} 单向不成环，
+             base 不依赖任何业务模块；日历区间算法只有一份（见 docs/oee-shift-design.md D10）。 -->
+        <dependency>
+            <groupId>com.yichen</groupId>
+            <artifactId>yichen-mes-base</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>

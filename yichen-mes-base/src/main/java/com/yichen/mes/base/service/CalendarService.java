@@ -57,6 +57,35 @@ public interface CalendarService extends IService<Calendar> {
      */
     Resolved resolveForStation(Long stationId);
 
+    /**
+     * 设备时间源解析链（M36-B）：设备绑定日历 → 默认日历 → 内置兜底。
+     *
+     * <p>与工位那条链**语义不要混**：工位日历决定「工序排到哪台工位、什么时候能干」，
+     * 设备日历决定「这台设备报表上什么时候该转」。两者各管一段，不合并成一个字段。
+     */
+    Resolved resolveForEquipment(Long equipmentId);
+
+    /**
+     * 从解析结果取可用的 spec：{@link Resolved#spec()} 为空（一个日历都没有）时返回内置兜底 spec。
+     *
+     * <p>兜底单班（周一至周五 08:00 起 480 分钟）必须只有一处定义，否则报表侧再造一份就是两套口径。
+     * 不动 {@code resolveForStation} 的既有语义（那里 spec 为 null 表示「无日历」）。
+     */
+    CalendarSpec specOf(Resolved resolved);
+
+    /**
+     * 批量取日历快照（报表一次查多台设备的日历，避免逐台 N 次五连查）。
+     *
+     * @return calendarId → spec；不存在或已删除的 id 不出现在结果里
+     */
+    java.util.Map<Long, CalendarSpec> specs(java.util.Collection<Long> calendarIds);
+
+    /** 内置兜底日历的 spec（= ApsCalendar.fallback() 的参数，测试里对齐一次） */
+    static CalendarSpec fallbackSpec() {
+        return new CalendarSpec("FALLBACK", "内置兜底（周一至周五 08:00 起 480 分钟）",
+                "1111100", "08:00", 480, java.util.List.of(), java.util.Map.of());
+    }
+
     record Resolved(String source, Long calendarId, String calendarCode, CalendarSpec spec) {
     }
 }

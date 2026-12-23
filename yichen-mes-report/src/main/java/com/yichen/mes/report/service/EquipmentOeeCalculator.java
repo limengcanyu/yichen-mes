@@ -11,30 +11,52 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 设备口径 OEE 纯计算（ISO 22400 / API 881 口径）：
- * 可用性 = 运行 /（运行 + 停机），性能 = 理想产出时间 / 运行，质量 = 合格 /（合格 + 报废）。
+ * 设备口径 OEE 纯计算（ISO 22400，M36-B 起分母是**班次可用时间**而不是窗口墙钟）：
+ * <pre>
+ * 日历时间   = |[from, to) ∩ 该设备班次区间|
+ * 非班次时间 = 窗口 − 日历（单列，不进任何分母）
+ * 计划生产   = 日历 − 计划停机（planned=true 的 DOWN）
+ * 可用性 A   = 运行 / 计划生产
+ * 性能   P   = min(1, 理想产出时间 / 运行)
+ * 质量   Q   = 合格 /（合格 + 报废）
+ * 装载率 = 计划生产 / 窗口           （班次内有多少墙钟是计划要生产）
+ * TEEP   = OEE × 装载率
+ * 时间利用率 = 运行 / 窗口            （绝对空转；汇总时分母是设备小时）
+ * </pre>
  *
- * 与工单口径（{@link OeeCalculator}）的区别：时间来源是设备采集的状态区间，不是工单时间窗。
- * 无框架依赖，便于单测。
+ * <p>为什么不再用「运行 + 停机」当计划时间：那是「设备有状态记录的时间」，一台 24 小时开着的设备
+ * 分母恒等于窗口，等于「永不空闲」。班次口径才回答「计划要生产的时间里真正产出了多少」。
+ *
+ * <p>无框架依赖，便于单测。
  */
 public final class EquipmentOeeCalculator {
 
     public static final String DEFAULT_NOTE =
-            "可用性取设备采集的真实运行/停机时间；"
-                    + "计划时间按 ISO 22400 取「运行 + 停机」，闲置不计入可用性，"
-                    + "因此请同时看「时间利用率」判断设备是否长期空转；未接采集的设备可用性为空而不是 100%。";
+            "分母已从窗口时间改为班次可用时间：可用性 = 运行 /（日历时间 − 计划停机），"
+                    + "非班次时间单列且不进任何比率；装载率 = 计划生产 / 窗口，TEEP = OEE × 装载率。"
+                    + "闲置含未采集时段（页面「闲置」= 采集到的闲置 + 未采集缺口），"
+                    + "未接采集的设备可用性为空而不是 100%；班次外运行单列提示，不计入可用性。";
 
     private EquipmentOeeCalculator() {
     }
 
-    /** 设备基础信息 */
-    public record EquipmentInfo(Long id, String code, String name) {
+    /** 设备基础信息；calendarSource ∈ EQUIPMENT / DEFAULT / FALLBACK */
+    public record EquipmentInfo(Long id, String code, String name, String calendarSource) {
+        public EquipmentInfo(Long id, String code, String name) {
+            this(id, code, name, null);
+        }
     }
 
-    /** 状态区间行（end 为空表示仍在进行） */
-    public record SpanRow(Long equipmentId, String state, LocalDateTime start, LocalDateTime end) {
+    /** 状态区间行（end 为空表示仍在进行；reasonCode 用于区分计划停机与损失停机） */
+    public record SpanRow(Long equipmentId, String state, String reasonCode,
+                          LocalDateTime start, LocalDateTime end) {
+        /** 兼容 M9-B 的 4 参构造：没有原因码时一律算损失停机 */
+        public SpanRow(Long equipmentId, String state, LocalDateTime start, LocalDateTime end) {
+            this(equipmentId, state, null, start, end);
+        }
     }
 
     /** 窗口内该设备的产出，idealMinutes 已按标准工时的逐行乘积汇总 */
@@ -42,12 +64,20 @@ public final class EquipmentOeeCalculator {
                             BigDecimal idealMinutes) {
     }
 
+    /**
+     * @param calendarByEquipment 每台设备的班次区间；缺省（null）等于「这段窗口全不上班」
+     * @param plannedReasonCodes  主数据里勾了「计划停机」的原因码
+     * @param equipmentCount      主数据里的设备台数（汇总分母用设备小时，不是「有数据设备数」）
+     */
     public static EquipmentOeeResult compute(List<EquipmentInfo> equipments,
-                                            List<SpanRow> spans,
-                                            List<OutputRow> outputs,
-                                            LocalDateTime from,
-                                            LocalDateTime to,
-                                            String note) {
+                                             List<SpanRow> spans,
+                                             List<OutputRow> outputs,
+                                             Map<Long, List<ShiftInterval>> calendarByEquipment,
+                                             Set<String> plannedReasonCodes,
+                                             int equipmentCount,
+                                             LocalDateTime from,
+                                             LocalDateTime to,
+                                             String note) {
         long windowMinutes = Math.max(0, Duration.between(from, to).toMinutes());
         Map<Long, EquipmentInfo> equipmentMap = new LinkedHashMap<>();
         if (equipments != null) {
@@ -55,7 +85,11 @@ public final class EquipmentOeeCalculator {
                 equipmentMap.put(e.id(), e);
             }
         }
-        Map<Long, long[]> minutes = new LinkedHashMap<>();
+        Map<Long, List<ShiftInterval>> calendars = calendarByEquipment == null ? Map.of() : calendarByEquipment;
+        Set<String> plannedCodes = plannedReasonCodes == null ? Set.of() : plannedReasonCodes;
+
+        // ---- 先按设备把状态区间拆成「班次内」与「班次外」两桶
+        Map<Long, long[]> bucket = new LinkedHashMap<>();   // [run, plannedStop, downLoss, idle, offShiftRun]
         Map<Long, Integer> downCount = new LinkedHashMap<>();
         Map<Long, Boolean> hasSpan = new LinkedHashMap<>();
         if (spans != null) {
@@ -67,11 +101,30 @@ public final class EquipmentOeeCalculator {
                 if (covered <= 0) {
                     continue;
                 }
-                long[] bucket = minutes.computeIfAbsent(s.equipmentId(), k -> new long[3]);
+                List<ShiftInterval> calendar = calendars.getOrDefault(s.equipmentId(), List.of());
+                long inside = 0;
+                for (ShiftInterval iv : calendar) {
+                    inside += overlapMinutes(s.start(), s.end(), iv.start(), iv.end());
+                }
+                if (inside > covered) {
+                    // 段区间重叠（同一设备两条开区间）会把「班次内」算超，按全部覆盖收口
+                    inside = covered;
+                }
+                long outside = covered - inside;
+                long[] b = bucket.computeIfAbsent(s.equipmentId(), k -> new long[5]);
                 switch (String.valueOf(s.state())) {
-                    case "RUNNING" -> bucket[0] += covered;
-                    case "DOWN" -> bucket[1] += covered;
-                    default -> bucket[2] += covered;
+                    case "RUNNING" -> {
+                        b[0] += inside;
+                        b[4] += outside;
+                    }
+                    case "DOWN" -> {
+                        if (isPlanned(s.reasonCode(), plannedCodes)) {
+                            b[1] += inside;
+                        } else {
+                            b[2] += inside;
+                        }
+                    }
+                    default -> b[3] += inside;
                 }
                 hasSpan.put(s.equipmentId(), true);
                 if ("DOWN".equals(s.state())) {
@@ -87,10 +140,7 @@ public final class EquipmentOeeCalculator {
         }
 
         // 设备全集 = 有区间的 + 有产出的（没数据的设备不出行，避免整屏 0）
-        List<Long> ids = new ArrayList<>();
-        for (Long id : minutes.keySet()) {
-            ids.add(id);
-        }
+        List<Long> ids = new ArrayList<>(bucket.keySet());
         for (Long id : outputMap.keySet()) {
             if (!ids.contains(id)) {
                 ids.add(id);
@@ -99,17 +149,28 @@ public final class EquipmentOeeCalculator {
         ids.sort(Long::compareTo);
 
         List<EquipmentOeeRow> rows = new ArrayList<>();
-        long sumRun = 0, sumDown = 0, sumIdle = 0, sumDownCount = 0;
+        long sumRun = 0, sumDown = 0, sumPlannedStop = 0, sumIdle = 0, sumMissing = 0;
+        long sumCalendar = 0, sumOffShift = 0, sumOffShiftRun = 0, sumDownCount = 0;
         BigDecimal sumGood = BigDecimal.ZERO, sumScrap = BigDecimal.ZERO, sumIdeal = BigDecimal.ZERO;
         for (Long id : ids) {
-            EquipmentInfo info = equipmentMap.getOrDefault(id, new EquipmentInfo(id, String.valueOf(id), null));
-            long[] bucket = minutes.getOrDefault(id, new long[3]);
-            long run = bucket[0];
-            long down = bucket[1];
-            long idle = bucket[2];
-            // 无任何区间覆盖的时长按闲置计入：宁可显性变差，也不把「没采集」当满负荷
-            long uncovered = Math.max(0, windowMinutes - (run + down + idle));
-            idle += uncovered;
+            EquipmentInfo info = equipmentMap.getOrDefault(id, new EquipmentInfo(id, String.valueOf(id), null, null));
+            long[] b = bucket.getOrDefault(id, new long[5]);
+            long run = b[0];
+            long plannedStop = b[1];
+            long downLoss = b[2];
+            long collectedIdle = b[3];
+            long offShiftRun = b[4];
+
+            long calendarMinutes = 0;
+            for (ShiftInterval iv : calendars.getOrDefault(id, List.of())) {
+                calendarMinutes += overlapMinutes(iv.start(), iv.end(), from, to);
+            }
+            long offShiftMinutes = Math.max(0, windowMinutes - calendarMinutes);
+            long down = plannedStop + downLoss;
+            // 未采集缺口：班次内既没状态也没采到的时段。OEE 页沿用 M9-B 语义「并入闲置展示」，
+            // 所以 idleMinutes = 采集闲置 + 缺口，missingMinutes 单列（与损失瀑布页的 idle 差这一块）
+            long missing = Math.max(0, calendarMinutes - (run + down + collectedIdle));
+            long idle = collectedIdle + missing;
 
             OutputRow output = outputMap.get(id);
             BigDecimal good = output == null || output.qualifiedQty() == null
@@ -119,8 +180,11 @@ public final class EquipmentOeeCalculator {
             BigDecimal ideal = output == null || output.idealMinutes() == null
                     ? BigDecimal.ZERO : output.idealMinutes();
 
-            long planned = run + down;
-            Double availability = planned > 0 ? round4((double) run / planned) : null;
+            long plannedProduction = calendarMinutes - plannedStop;
+            // 只有报工没有状态区间（REPORT_ONLY）时不给可用性：没采集不能显示成 0%，那看起来像完全没开工
+            boolean collected = hasSpan.containsKey(id);
+            Double availability = collected && plannedProduction > 0
+                    ? round4((double) run / plannedProduction) : null;
             Double performanceRaw = run > 0 && ideal.signum() > 0
                     ? round4(ideal.doubleValue() / run) : null;
             Double performance = performanceRaw == null ? null : Math.min(1d, performanceRaw);
@@ -129,33 +193,49 @@ public final class EquipmentOeeCalculator {
                     ? round4(good.doubleValue() / totalQty.doubleValue()) : null;
             Double oee = availability != null && performance != null && quality != null
                     ? round4(availability * performance * quality) : null;
-
+            Double loading = windowMinutes > 0 ? round4((double) plannedProduction / windowMinutes) : null;
+            Double teep = oee != null && loading != null ? round4(oee * loading) : null;
             Double utilization = windowMinutes > 0 ? round4((double) run / windowMinutes) : null;
+
             String dataSource = hasSpan.containsKey(id) ? "COLLECTOR" : "REPORT_ONLY";
-            rows.add(new EquipmentOeeRow(id, info.code(), info.name(), run, down, idle, planned,
-                    availability, performance, performanceRaw, quality, oee, utilization,
-                    downCount.getOrDefault(id, 0), good, scrap, dataSource));
+            rows.add(new EquipmentOeeRow(id, info.code(), info.name(),
+                    run, down, plannedStop, downLoss, idle, missing, plannedProduction,
+                    calendarMinutes, offShiftMinutes, offShiftRun,
+                    availability, performance, performanceRaw, quality, oee, loading, teep, utilization,
+                    downCount.getOrDefault(id, 0), good, scrap, dataSource, info.calendarSource()));
 
             sumRun += run;
             sumDown += down;
+            sumPlannedStop += plannedStop;
             sumIdle += idle;
+            sumMissing += missing;
+            sumCalendar += calendarMinutes;
+            sumOffShift += offShiftMinutes;
+            sumOffShiftRun += offShiftRun;
             sumDownCount += downCount.getOrDefault(id, 0);
             sumGood = sumGood.add(good);
             sumScrap = sumScrap.add(scrap);
             sumIdeal = sumIdeal.add(ideal);
         }
 
-        EquipmentOeeRow summary = summarize(rows, sumRun, sumDown, sumIdle, sumDownCount,
-                sumGood, sumScrap, sumIdeal, windowMinutes);
+        // 汇总分母用「设备小时」：10 台各开 480 分钟的装载率是 4800/14400，不是 480/1440
+        long counted = Math.max(equipmentCount, rows.size());
+        long equipmentHours = windowMinutes * Math.max(1, counted);
+        EquipmentOeeRow summary = summarize(sumRun, sumDown, sumPlannedStop, sumIdle, sumMissing,
+                sumCalendar, sumOffShift, sumOffShiftRun, sumDownCount,
+                sumGood, sumScrap, sumIdeal, equipmentHours);
         return new EquipmentOeeResult(from.toLocalDate().toString(), to.toLocalDate().toString(),
                 summary, rows, note == null ? DEFAULT_NOTE : note);
     }
 
-    private static EquipmentOeeRow summarize(List<EquipmentOeeRow> rows, long run, long down, long idle,
-                                             long downCount, BigDecimal good, BigDecimal scrap,
-                                             BigDecimal ideal, long windowMinutes) {
-        long planned = run + down;
-        Double availability = planned > 0 ? round4((double) run / planned) : null;
+    private static EquipmentOeeRow summarize(long run, long down, long plannedStop, long idle, long missing,
+                                             long calendar, long offShift, long offShiftRun, long downCount,
+                                             BigDecimal good, BigDecimal scrap, BigDecimal ideal,
+                                             long equipmentHours) {
+        long plannedProduction = calendar - plannedStop;
+        boolean collected = run + down > 0;
+        Double availability = collected && plannedProduction > 0
+                ? round4((double) run / plannedProduction) : null;
         Double performanceRaw = run > 0 && ideal.signum() > 0
                 ? round4(ideal.doubleValue() / run) : null;
         Double performance = performanceRaw == null ? null : Math.min(1d, performanceRaw);
@@ -163,17 +243,25 @@ public final class EquipmentOeeCalculator {
         Double quality = total.signum() > 0 ? round4(good.doubleValue() / total.doubleValue()) : null;
         Double oee = availability != null && performance != null && quality != null
                 ? round4(availability * performance * quality) : null;
-        String source = rows.stream().anyMatch(r -> "COLLECTOR".equals(r.dataSource()))
-                ? "COLLECTOR" : "REPORT_ONLY";
-        // 汇总的时间利用率按「合计运行 / 窗口」算，不是各行平均（多设备并行时会超过 100%，属正常）
-        Double utilization = windowMinutes > 0 ? round4((double) run / windowMinutes) : null;
-        return new EquipmentOeeRow(null, "TOTAL", "全部设备", run, down, idle, planned,
-                availability, performance, performanceRaw, quality, oee, utilization,
-                (int) downCount, good, scrap, source);
+        Double loading = equipmentHours > 0 ? round4((double) plannedProduction / equipmentHours) : null;
+        Double teep = oee != null && loading != null ? round4(oee * loading) : null;
+        Double utilization = equipmentHours > 0 ? round4((double) run / equipmentHours) : null;
+        return new EquipmentOeeRow(null, "TOTAL", "全部设备",
+                run, down, plannedStop, down - plannedStop, idle, missing, plannedProduction,
+                calendar, offShift, offShiftRun,
+                availability, performance, performanceRaw, quality, oee, loading, teep, utilization,
+                (int) downCount, good, scrap, "TOTAL", null);
+    }
+
+    private static boolean isPlanned(String reasonCode, Set<String> plannedCodes) {
+        return reasonCode != null && !reasonCode.isBlank() && plannedCodes.contains(reasonCode.trim());
     }
 
     /** 区间与窗口的交集分钟数；开区间按 to 收口（调用方传入的 to 已是 min(now, 窗口终点)） */
     static long overlapMinutes(LocalDateTime start, LocalDateTime end, LocalDateTime from, LocalDateTime to) {
+        if (start == null || from == null || to == null) {
+            return 0;
+        }
         LocalDateTime s = start.isBefore(from) ? from : start;
         LocalDateTime e = end == null ? to : (end.isAfter(to) ? to : end);
         if (!e.isAfter(s)) {

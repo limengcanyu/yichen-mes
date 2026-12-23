@@ -48,7 +48,7 @@ public class EquipmentController {
     public Result<Void> update(@PathVariable Long id, @RequestBody Equipment entity) {
         entity.setId(id);
         entity.setCode(null); // 编码创建后不允许修改
-        service.updateById(entity);
+        service.updateEquipment(entity);
         return Result.ok();
     }
 

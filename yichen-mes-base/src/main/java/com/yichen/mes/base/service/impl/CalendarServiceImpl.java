@@ -10,11 +10,13 @@ import com.yichen.mes.base.dto.ShiftRequest;
 import com.yichen.mes.base.dto.ShiftView;
 import com.yichen.mes.base.entity.Calendar;
 import com.yichen.mes.base.entity.CalendarException;
+import com.yichen.mes.base.entity.Equipment;
 import com.yichen.mes.base.entity.CalendarShift;
 import com.yichen.mes.base.entity.Station;
 import com.yichen.mes.base.mapper.CalendarExceptionMapper;
 import com.yichen.mes.base.mapper.CalendarMapper;
 import com.yichen.mes.base.mapper.CalendarShiftMapper;
+import com.yichen.mes.base.mapper.EquipmentMapper;
 import com.yichen.mes.base.mapper.StationMapper;
 import com.yichen.mes.base.service.CalendarService;
 import com.yichen.mes.base.service.CalendarSlotPort;
@@ -56,6 +58,7 @@ public class CalendarServiceImpl extends ServiceImpl<CalendarMapper, Calendar> i
     private final CalendarShiftMapper shiftMapper;
     private final CalendarExceptionMapper exceptionMapper;
     private final StationMapper stationMapper;
+    private final EquipmentMapper equipmentMapper;
     /** 区间展开在 execution；这里只依赖接口，避免 base 反向依赖（见 CalendarSlotPort 注释） */
     private final ObjectProvider<CalendarSlotPort> slotPortProvider;
 
@@ -378,16 +381,87 @@ public class CalendarServiceImpl extends ServiceImpl<CalendarMapper, Calendar> i
                 }
             }
         }
+        return resolveWithDefault(calendar, source);
+    }
+
+    @Override
+    public Resolved resolveForEquipment(Long equipmentId) {
+        Calendar calendar = null;
+        String source = "FALLBACK";
+        if (equipmentId != null) {
+            Equipment equipment = equipmentMapper.selectById(equipmentId);
+            if (equipment != null && equipment.getCalendarId() != null) {
+                calendar = getById(equipment.getCalendarId());
+                if (calendar != null) {
+                    source = "EQUIPMENT";
+                }
+            }
+        }
+        return resolveWithDefault(calendar, source);
+    }
+
+    /** 工位/设备共用：绑定日历没配或查不到时退到默认日历，再没有就是内置兜底 */
+    private Resolved resolveWithDefault(Calendar bound, String source) {
+        Calendar calendar = bound;
+        String actual = source;
         if (calendar == null) {
             calendar = defaultCalendar();
             if (calendar != null) {
-                source = "DEFAULT";
+                actual = "DEFAULT";
             }
         }
         if (calendar == null) {
-            return new Resolved(source, null, null, null);
+            return new Resolved(actual, null, null, null);
         }
-        return new Resolved(source, calendar.getId(), calendar.getCode(), buildSpec(calendar));
+        return new Resolved(actual, calendar.getId(), calendar.getCode(), buildSpec(calendar));
+    }
+
+    @Override
+    public CalendarSpec specOf(Resolved resolved) {
+        if (resolved == null) {
+            return CalendarService.fallbackSpec();
+        }
+        return resolved.spec() == null ? CalendarService.fallbackSpec() : resolved.spec();
+    }
+
+    @Override
+    public Map<Long, CalendarSpec> specs(java.util.Collection<Long> calendarIds) {
+        if (calendarIds == null || calendarIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<Long> wanted = new LinkedHashSet<>();
+        for (Long id : calendarIds) {
+            if (id != null) {
+                wanted.add(id);
+            }
+        }
+        if (wanted.isEmpty()) {
+            return Map.of();
+        }
+        List<Calendar> calendars = listByIds(wanted);
+        if (calendars.isEmpty()) {
+            return Map.of();
+        }
+        // 一次查全部班次 + 一次查全部例外，在内存里按 calendarId 分组（D13：报表侧不能 N+1）
+        Map<Long, List<CalendarShift>> shiftsByCalendar = new HashMap<>();
+        for (CalendarShift row : shiftMapper.selectList(Wrappers.<CalendarShift>lambdaQuery()
+                .in(CalendarShift::getCalendarId, calendars.stream().map(Calendar::getId).toList())
+                .eq(CalendarShift::getEnabled, true)
+                .orderByAsc(CalendarShift::getStartTime))) {
+            shiftsByCalendar.computeIfAbsent(row.getCalendarId(), k -> new ArrayList<>()).add(row);
+        }
+        Map<Long, List<CalendarException>> exceptionsByCalendar = new HashMap<>();
+        for (CalendarException row : exceptionMapper.selectList(Wrappers.<CalendarException>lambdaQuery()
+                .in(CalendarException::getCalendarId, calendars.stream().map(Calendar::getId).toList()))) {
+            exceptionsByCalendar.computeIfAbsent(row.getCalendarId(), k -> new ArrayList<>()).add(row);
+        }
+        Map<Long, CalendarSpec> out = new HashMap<>();
+        for (Calendar calendar : calendars) {
+            out.put(calendar.getId(), assembleSpec(calendar,
+                    shiftsByCalendar.getOrDefault(calendar.getId(), List.of()),
+                    exceptionsByCalendar.getOrDefault(calendar.getId(), List.of())));
+        }
+        return out;
     }
 
     private CalendarSpec buildSpec(Calendar calendar) {
@@ -395,14 +469,19 @@ public class CalendarServiceImpl extends ServiceImpl<CalendarMapper, Calendar> i
                 .eq(CalendarShift::getCalendarId, calendar.getId())
                 .eq(CalendarShift::getEnabled, true)
                 .orderByAsc(CalendarShift::getStartTime));
+        List<CalendarException> exceptionRows = exceptionMapper.selectList(Wrappers.<CalendarException>lambdaQuery()
+                .eq(CalendarException::getCalendarId, calendar.getId()));
+        return assembleSpec(calendar, shiftRows, exceptionRows);
+    }
+
+    private CalendarSpec assembleSpec(Calendar calendar, List<CalendarShift> shiftRows,
+                                      List<CalendarException> exceptionRows) {
         List<CalendarSpec.ShiftSpec> shifts = new ArrayList<>();
         for (CalendarShift row : shiftRows) {
             shifts.add(new CalendarSpec.ShiftSpec(row.getCode(), row.getStartTime(),
                     row.getMinutes() == null ? 0 : row.getMinutes()));
         }
         Map<LocalDate, CalendarSpec.ExceptionSpec> exceptions = new HashMap<>();
-        List<CalendarException> exceptionRows = exceptionMapper.selectList(Wrappers.<CalendarException>lambdaQuery()
-                .eq(CalendarException::getCalendarId, calendar.getId()));
         for (CalendarException row : exceptionRows) {
             exceptions.put(row.getExceptionDate(), new CalendarSpec.ExceptionSpec(
                     row.getType(), row.getOverrideStartTime(), row.getWorkMinutes()));

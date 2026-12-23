@@ -240,35 +240,25 @@ public class ReportRepository {
                         rs.getBoolean("planned")));
     }
 
-    /** 参与统计的设备数（日历时间的乘数）；指定设备时只看它 */
-    public long equipmentCount(long tenantId, Long equipmentId) {
-        String sql = """
-                SELECT COUNT(1) FROM base_equipment
-                WHERE tenant_id = :tenantId AND deleted = FALSE
-                  AND (:equipmentId IS NULL OR id = :equipmentId)
-                """;
-        Long count = jdbc.queryForObject(sql,
-                new MapSqlParameterSource("tenantId", tenantId)
-                        .addValue("equipmentId", equipmentId, java.sql.Types.BIGINT),
-                Long.class);
-        return count == null ? 0 : count;
-    }
-
     public record StopReasonRow(String code, String name, String lossCategory, Boolean planned) {
     }
 
-    /** 设备基础信息（只取参与统计的那些） */
-    public List<EquipmentInfoRow> equipmentInfos(long tenantId, List<Long> ids) {
-        if (ids == null || ids.isEmpty()) {
-            return List.of();
-        }
+    /**
+     * 设备基础信息 + 绑定的工作日历（M36-B）：报表一次拿全，避免逐台调 resolveForEquipment（D13）。
+     * {@code equipmentId} 为空时返回租户下全部设备（损失瀑布的「设备台数」就取它的 size）。
+     */
+    public List<EquipmentRefRow> equipmentRefs(long tenantId, Long equipmentId) {
         String sql = """
-                SELECT id, code, name FROM base_equipment
-                WHERE tenant_id = :tenantId AND deleted = FALSE AND id IN (:ids)
+                SELECT id, code, name, calendar_id FROM base_equipment
+                WHERE tenant_id = :tenantId AND deleted = FALSE
+                  AND (:equipmentId IS NULL OR id = :equipmentId)
+                ORDER BY id
                 """;
         return jdbc.query(sql,
-                new MapSqlParameterSource("tenantId", tenantId).addValue("ids", ids),
-                (rs, i) -> new EquipmentInfoRow(rs.getLong("id"), rs.getString("code"), rs.getString("name")));
+                new MapSqlParameterSource("tenantId", tenantId)
+                        .addValue("equipmentId", equipmentId, java.sql.Types.BIGINT),
+                (rs, i) -> new EquipmentRefRow(rs.getLong("id"), rs.getString("code"), rs.getString("name"),
+                        (Long) rs.getObject("calendar_id", Long.class)));
     }
 
     public record EquipmentSpanRow(Long equipmentId, String equipmentCode, String state, String reasonCode,
@@ -279,7 +269,7 @@ public class ReportRepository {
                                      BigDecimal idealMinutes) {
     }
 
-    public record EquipmentInfoRow(Long id, String code, String name) {
+    public record EquipmentRefRow(Long id, String code, String name, Long calendarId) {
     }
 
     /** 可做 SPC 分析的检验项（实测值条数 ≥ 3） */
