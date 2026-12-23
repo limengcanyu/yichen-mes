@@ -2,14 +2,17 @@ package com.yichen.mes.base.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.yichen.mes.base.dto.MaintDueRow;
+import com.yichen.mes.base.dto.MaintGenerateResult;
 import com.yichen.mes.base.entity.MaintPlan;
 import com.yichen.mes.base.entity.MaintTask;
+import com.yichen.mes.base.service.MaintPlanAutoService;
 import com.yichen.mes.base.service.MaintPlanService;
 import com.yichen.mes.base.service.MaintTaskService;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.common.Result;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -25,8 +28,12 @@ import java.util.List;
 @RequiredArgsConstructor
 public class MaintPlanController {
 
+    /** 显式传 today 时只允许「今天之前 ~ 未来 7 天」：防止误传未来日期把一年的计划一次性开出来 */
+    private static final int TODAY_FUTURE_LIMIT_DAYS = 7;
+
     private final MaintPlanService planService;
     private final MaintTaskService taskService;
+    private final MaintPlanAutoService autoService;
 
     @GetMapping
     public Result<IPage<MaintPlan>> list(@RequestParam(defaultValue = "1") long pageNum,
@@ -70,6 +77,22 @@ public class MaintPlanController {
         }
         planService.removeById(id);
         return Result.ok();
+    }
+
+    /**
+     * M42 到期批量生成：与定时任务同一条代码路径，只处理「已开启自动生成」的启用计划。
+     * 返回统计（生成/复用/未到期/已停用/未开启/失败），页面直接展示。
+     */
+    @PostMapping("/generate-due")
+    public Result<MaintGenerateResult> generateDue(
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate today) {
+        java.time.LocalDate base = today == null ? java.time.LocalDate.now() : today;
+        if (base.isAfter(java.time.LocalDate.now().plusDays(TODAY_FUTURE_LIMIT_DAYS))) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR,
+                    "基准日不能晚于今天 + " + TODAY_FUTURE_LIMIT_DAYS + " 天（防误传未来日期批量开单）");
+        }
+        return Result.ok(autoService.generateDue(base));
     }
 
     /** 从计划生成任务（幂等：已有在途任务时返回那一张并带 reused=true） */

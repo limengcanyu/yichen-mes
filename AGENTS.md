@@ -192,7 +192,7 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 - **验收前先确认后端跑的是新 jar**：M24-E 改了 `MrpResult`/`MrpLine`/供给分档，但 18081 上还是上一段的进程，`net-demand` 安静地返回旧结构（少字段、不拆行），看页面会误判「功能没生效」。`lsof -ti:18081` 拿 pid 对 `target/*.jar` 修改时间与进程启动时间，不一致就重打包重启
 - **失败/跳过行的 `materialCode` 要保持纯值**：M24-E 首版把需求日拼进 `MrpSkip.materialCode`（`MR-FG-A @ 2026-12-27`）方便前端显示，回归测试立刻断言失败——编码是给机器匹配用的（跨系统按编码对齐），上下文只能进原因文案。凡是想「顺手带上上下文」的字段，先问它会不会被当成键
 
-## 7. 当前进度（2026-12-23，M41 完成）
+## 7. 当前进度（2026-12-23，M42 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -399,6 +399,8 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 
 137. **列表页要显示的「N/M」这类计数，不能在列表接口已经分页的情况下让前端去数明细——列表根本不返回明细**：M40 的备件单列表有「已出库 2/3」列，第一版前端写 `issuedCount(row.lines)`，而 `page()` 为了轻量不返回 `lines`，于是这一列**永远显示 0/N**，光看接口和单元测试都发现不了（浏览器回归打印出 `0/1` 才看见）。后端的修法不是「让列表也带明细」（列表带明细会拖垮分页），而是和 `lineCount` 同一次查询算出派生列 `issuedCount`，`page`/`detail` 两个出口都回填。**判据：凡是「列表里要显示、但需要另一张表才能算出来」的数字（行数、已处理数、余额、未结数），一律由后端在列表查询里一次性配上派生字段**；前端 `xxx(row.lines)` 这种写法只在「列表确实带明细」时成立。
 
+- **M42 保养计划到期自动生成（V52）**：计划加两列 `auto_generate` / `generate_ahead_days`（CHECK `0..cycle_days`），`MaintPlanAutoService.generateDue(today)` 把计划分成 `generated / reused / notDue / disabled / noAuto / failures` 六桶并自证恒等式；建单**只**复用 `MaintTaskService.generateFromPlan`（在途去重 + `uk_maint_task_open` + `reused` 标记整条复用），超期只补当期一期；定时任务 `admin/job/MaintGenerateJob`（`@Scheduled` 02:10，开关 `yichen.mes.base.maint-generate-enabled`）跨租户扫 `SELECT DISTINCT tenant_id` 后逐租户切 `TenantContext`、`finally clear`；接口 `POST /api/v1/base/maint-plans/generate-due?today=` 与 job 同一路径，`today` 晚于今天 +7 天直接 10001；前端计划页新增「自动生成」列（`提前 N 天` / `手动`）+ 弹窗开关与「提前生成(天)」+ 顶部「立即按计划生成」（返回统计、失败清单弹窗）+ 看板「标色 / 自动开单是两套口径」说明。15 例 `MaintAutoGenerateTest`（含定时任务跨租户与上下文清理）+ 既有 `MaintPlanTest`/`MaintTaskTest` 全绿；真机 `scanned=3 generated=1 noAuto=2`，二次跑 `reused=1` 落 `MT202612230006`；浏览器回归 16 项全绿。设计见 `docs/maint-auto-generate-design.md`
+
 ## 8. AI 开发工作流约定
 
 1. 改完代码**必须验证**：后端 `mvn -q clean package`（含测试），前端 `npm run build`
@@ -453,3 +455,7 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 138. **改了 A 模块、测试在 B 模块里跑，用 `-pl B`（不带 `-am`）测的是 `~/.m2` 里的旧 jar**：M41 第 17 例（已删设备补行）连续三轮报 `rows` 为空，服务里加的兜底代码「明明在文件里」，临时 `System.out` **一行都不打印**——被测的其实是上一次 `install` 时的 `yichen-mes-report` jar。判据：**症状是「代码改了没生效」或「打印不出现」→ 先 `mvn -o install -DskipTests -pl <改动的模块> -am`，再怀疑逻辑**。同源第二条更隐蔽：`mvn package` 的增量模式会跳过「没重新编译」的模块，spring-boot 的 fat jar 里嵌的仍是旧 jar —— 真机接口行为像两版之前的代码，`unzip` 出 `BOOT-INF/lib/yichen-mes-report-*.jar` 看 class 时间戳才认出来。**验收打包一律 `clean package`**；判据：`ls -l` 看 jar 里 class 的时间戳是不是这次改动的时刻。
 139. **给「算不出来」的设备补行，不能替它编一个数字**：M41 想让已删设备（`base_equipment` 已被逻辑删除）的历史停机别静默丢掉，用 id 兜底补一行。但班次区间来自主数据，没有主数据就没有日历，OEE 计算器给出的 `runMinutes` 恒为 **0**（真机三台全是 `run=0 / availability=null`），补出来的是一屏空行。正解是**按「有没有能算的列」决定补不补**：只有存在 `DOWN` 区间才补（停机次数/成本/点检都不依赖日历），纯运行区间的已删设备直接不列。**判据：凡「数据缺失时用兜底值凑一行」的地方，先问这个兜底值会不会被当成事实**；补行只补「本来就有意义」的列，别用 0 假装算过。
 140. **百分数格式化要写死小数位，否则 0.99% 会显示成 1%，回归就会照着错的期望写**：M41 页面 `pct` 是 `Math.round(v*1000)/10`，`100 ÷ 10080 = 0.992%` 显示 `1%`，回归脚本第一版按直觉写 `0.9%` 假失败。**规则：报表里同一个比率列的小数位必须固定**（`toFixed(1)`），并且回归断言的值从「接口值 × 格式化规则」推，不要凭手感；`0.99% → 1.0%` 这类边界在脚本里写注释说明。
+
+141. **定时任务放不进 `base` 模块，只能放 `admin`**：`base` 不依赖 framework，拿不到 `TenantContext`，而跨租户定时任务必须能切租户。做法与坑 50 的采集任务一致：job 落在 `yichen-mes-admin`，`InterceptorIgnoreHelper` 关租户条件后 `SELECT DISTINCT tenant_id FROM <业务表> WHERE 需要处理的条件`（**不要用 `sys_tenant` 全量循环**，会把没有设备的租户也白跑一遍），逐租户 `TenantContext.setTenantId` → 跑 → `finally TenantContext.clear()`。清上下文这条必须有测试断言（`assertNull(TenantContext.getTenantId())`）：定时任务线程是复用的，漏清就是「下一个租户读到上一个租户的数据」，而且单元测试看不出来。
+142. **批量动作必须复用单条服务，并且用返回对象的标记区分「新开」与「复用」**：M42 批量生成若自己写 insert，就会出现「按钮不重复、定时任务重复」；正确形状是调 `generateFromPlan`，它已经带「在途去重 + 唯一索引兜底 + `reused=true`」。结果对象也不能只给「成功 N / 失败 M」——`generated / reused / notDue / disabled / noAuto / failures` 六桶必须各自可数，否则用户问「为什么这台到期没开单」永远答不出来（典型答案是「它没开自动生成」）。收尾加一条恒等式断言把六桶和 `scanned` 钉住。
+143. **一个字段承载两个口径，就会在「改一个」时悄悄改掉另一个**：`advance_days` 原是「页面提前几天标橙」，M42 要「提前几天自动开单」时不能复用——合成一个字段就等于「运营把预警从 7 天改成 3 天，开单时间跟着变」。拆成 `advance_days` 与 `generate_ahead_days` 后，页面必须在「关掉自动生成」时把提前生成天数归 0（否则留着一个旧值，下次开开关会意外提前开单），后端 `updatePlan` 显式 set 两列、`null = 不修改`（坑 16/61）。

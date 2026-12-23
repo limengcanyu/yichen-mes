@@ -57,6 +57,12 @@ public class MaintPlanServiceImpl extends ServiceImpl<MaintPlanMapper, MaintPlan
         if (plan.getStartDate() == null) {
             plan.setStartDate(LocalDate.now());
         }
+        if (plan.getAutoGenerate() == null) {
+            plan.setAutoGenerate(Boolean.FALSE);
+        }
+        if (plan.getGenerateAheadDays() == null) {
+            plan.setGenerateAheadDays(0);
+        }
         save(plan);
         // 新增返回也回填展示字段：设备编码/名称、下次到期、剩余天数（坑 58 口径，出口一致）
         fillDisplay(List.of(plan));
@@ -75,6 +81,11 @@ public class MaintPlanServiceImpl extends ServiceImpl<MaintPlanMapper, MaintPlan
                 .set(MaintPlan::getName, plan.getName().trim())
                 .set(MaintPlan::getCycleDays, plan.getCycleDays())
                 .set(MaintPlan::getAdvanceDays, plan.getAdvanceDays() == null ? DEFAULT_ADVANCE_DAYS : plan.getAdvanceDays())
+                // M42 两列：null = 不修改（页面开关只带一个字段时不要把另一列清掉，坑 16/61）
+                .set(MaintPlan::getAutoGenerate, plan.getAutoGenerate() == null ? Boolean.FALSE.equals(exist.getAutoGenerate()) : plan.getAutoGenerate())
+                .set(MaintPlan::getGenerateAheadDays, plan.getGenerateAheadDays() == null
+                        ? (exist.getGenerateAheadDays() == null ? 0 : exist.getGenerateAheadDays())
+                        : plan.getGenerateAheadDays())
                 .set(MaintPlan::getStatus, plan.getStatus() == null ? exist.getStatus() : plan.getStatus())
                 .set(plan.getStartDate() != null, MaintPlan::getStartDate, plan.getStartDate())
                 .set(MaintPlan::getRemark, plan.getRemark())
@@ -166,6 +177,10 @@ public class MaintPlanServiceImpl extends ServiceImpl<MaintPlanMapper, MaintPlan
         int advance = plan.getAdvanceDays() == null ? DEFAULT_ADVANCE_DAYS : plan.getAdvanceDays();
         if (advance < 0 || advance > plan.getCycleDays()) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "提前天数不能小于 0 或大于周期天数");
+        }
+        int ahead = plan.getGenerateAheadDays() == null ? 0 : plan.getGenerateAheadDays();
+        if (ahead < 0 || ahead > plan.getCycleDays()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "提前生成天数不能小于 0 或大于周期天数");
         }
         if (plan.getStatus() != null && !ENABLED.equals(plan.getStatus()) && !DISABLED.equals(plan.getStatus())) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "计划状态只能为 ENABLED 或 DISABLED");

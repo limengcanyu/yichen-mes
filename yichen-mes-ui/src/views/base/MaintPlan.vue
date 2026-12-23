@@ -7,8 +7,12 @@
           <span class="tip">
             计划只登记「哪台设备、多少天做一次、提前几天提醒」；<b>下次到期日是实时算的</b>
             （最近完成日 + 周期天数，没完成过就用生效日），改周期立即生效，不用重算任何东西。
+            <br />
+            <b>「提前(天)」只影响页面标色</b>（什么时候显示成橙色）；真正<b>什么时候自动开单</b>看「自动生成 + 提前生成天数」——
+            系统每天凌晨扫一遍，进入窗口的自动开一张任务，重复跑不会多开。
           </span>
           <div class="actions">
+            <el-button @click="generateDue" :loading="generating">立即按计划生成</el-button>
             <el-button type="primary" @click="openCreate">新增计划</el-button>
             <el-button @click="loadPlans(1)">刷新</el-button>
           </div>
@@ -41,6 +45,12 @@
           <el-table-column label="剩余" width="110" align="center">
             <template #default="{ row }">
               <span :class="remainClass(row)">{{ remainText(row) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="自动生成" width="130" align="center">
+            <template #default="{ row }">
+              <el-tag v-if="row.autoGenerate" type="success" size="small">提前 {{ row.generateAheadDays || 0 }} 天</el-tag>
+              <span v-else class="manual">手动</span>
             </template>
           </el-table-column>
           <el-table-column label="到期状态" width="110" align="center">
@@ -80,6 +90,7 @@
           <span class="tip">
             只列<b>启用中</b>的计划，按剩余天数升序：<b>红色=已超期</b>、<b>橙色=进入提前预警窗</b>。
             设备已删除的计划不进这里（计划本身仍可在上一个页签查到）。
+            <b>看板标色与自动开单是两套口径</b>：橙色只是提醒，开了「自动生成」的才会自动出任务。
           </span>
           <div class="actions">
             <el-radio-group v-model="only" size="small" @change="loadDue">
@@ -136,7 +147,15 @@
         </el-form-item>
         <el-form-item label="提前(天)">
           <el-input-number v-model="form.advanceDays" :min="0" :max="3650" :step="1" controls-position="right" style="width: 160px" />
-          <span class="unit">进入「即将到期」的天数，不能大于周期</span>
+          <span class="unit">只控制页面标色：进入「即将到期」的天数，不能大于周期</span>
+        </el-form-item>
+        <el-form-item label="自动生成">
+          <el-switch v-model="form.autoGenerate" />
+          <span class="unit">开启后系统每天自动开任务（不用人点）</span>
+        </el-form-item>
+        <el-form-item label="提前生成(天)" v-if="form.autoGenerate">
+          <el-input-number v-model="form.generateAheadDays" :min="0" :max="form.cycleDays || 1" :step="1" controls-position="right" style="width: 160px" />
+          <span class="unit">0 = 到期当天开单；不能大于周期</span>
         </el-form-item>
         <el-form-item label="生效日">
           <el-date-picker v-model="form.startDate" type="date" value-format="YYYY-MM-DD" style="width: 180px" placeholder="空=今天" />
@@ -178,6 +197,8 @@ const planQuery = ref<Record<string, any>>({ equipmentId: null, status: null, ke
 const dueRows = ref<any[]>([])
 const dueLoading = ref(false)
 const only = ref('')
+
+const generating = ref(false)
 
 const formVisible = ref(false)
 const saving = ref(false)
@@ -258,6 +279,8 @@ function openCreate() {
     name: '',
     cycleDays: 30,
     advanceDays: 7,
+    autoGenerate: false,
+    generateAheadDays: 0,
     startDate: null,
     status: 'ENABLED',
     remark: ''
@@ -272,6 +295,8 @@ function openEdit(row: any) {
     name: row.name,
     cycleDays: row.cycleDays,
     advanceDays: row.advanceDays,
+    autoGenerate: !!row.autoGenerate,
+    generateAheadDays: row.generateAheadDays ?? 0,
     startDate: row.startDate,
     status: row.status,
     remark: row.remark
@@ -296,6 +321,10 @@ async function save() {
     ElMessage.warning('提前天数不能大于周期')
     return
   }
+  if (form.value.autoGenerate && (form.value.generateAheadDays ?? 0) > form.value.cycleDays) {
+    ElMessage.warning('提前生成天数不能大于周期')
+    return
+  }
   saving.value = true
   try {
     const payload = {
@@ -303,6 +332,9 @@ async function save() {
       name: form.value.name,
       cycleDays: form.value.cycleDays,
       advanceDays: form.value.advanceDays ?? 0,
+      autoGenerate: !!form.value.autoGenerate,
+      // 没开自动生成时归 0：避免「关掉开关但留着一个旧天数，下次打开就意外提前」
+      generateAheadDays: form.value.autoGenerate ? (form.value.generateAheadDays ?? 0) : 0,
       startDate: form.value.startDate || null,
       status: form.value.status,
       // 后端全量更新：备注传 null 即清空，页面必须原样带上
@@ -321,6 +353,28 @@ async function save() {
     /* 拦截器已提示 */
   } finally {
     saving.value = false
+  }
+}
+
+async function generateDue() {
+  generating.value = true
+  try {
+    const r = (await maintPlanApi.generateDue()) as any
+    const parts = [`新开 ${r.generated} 张`, `复用 ${r.reused} 张`]
+    if (r.notDue) parts.push(`未到期 ${r.notDue}`)
+    if (r.disabled) parts.push(`已停用 ${r.disabled}`)
+    if (r.noAuto) parts.push(`未开启自动 ${r.noAuto}`)
+    if (r.failures?.length) parts.push(`失败 ${r.failures.length}`)
+    ElMessage.success(`按计划生成完成：${parts.join('，')}（共扫 ${r.scanned} 条）`)
+    if (r.failures?.length) {
+      const text = r.failures.map((f: any) => `· ${f.planName}（${f.planId}）：${f.reason}`).join('\n')
+      ElMessageBox.alert(text, `有 ${r.failures.length} 条计划没能生成`, { type: 'warning' })
+    }
+    await Promise.all([loadPlans(planPage.value), loadDue()])
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    generating.value = false
   }
 }
 
@@ -404,5 +458,9 @@ onMounted(async () => {
 }
 .remain.ok {
   color: #606266;
+}
+.manual {
+  color: #909399;
+  font-size: 12px;
 }
 </style>

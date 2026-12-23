@@ -36,6 +36,12 @@ public class MaintPlan extends BaseEntity {
     /** 最近一次完成日（任务完成时回写） */
     private LocalDate lastDoneDate;
 
+    /** 是否参与到期自动生成任务（M42，默认关；与 advanceDays 的「标色」语义分开） */
+    private Boolean autoGenerate;
+
+    /** 提前多少天自动生成任务，0 = 到期当天（M42，上限 = cycleDays） */
+    private Integer generateAheadDays;
+
     // ---- 以下为展示字段（派生/回填，不落库），列表与详情都必须回填（ERP 坑 58）----
 
     @TableField(exist = false)

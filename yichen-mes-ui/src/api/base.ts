@@ -38,7 +38,10 @@ export const maintPlanApi = {
   /** only: OVERDUE / DUE_SOON，空=全部启用计划 */
   due: (params?: any) => request.get('/v1/base/maint-plans/due', { params }),
   /** 从计划生成任务（幂等：返回 reused=true 表示复用了在途那张） */
-  generate: (id: number) => request.post(`/v1/base/maint-plans/${id}/tasks`)
+  generate: (id: number) => request.post(`/v1/base/maint-plans/${id}/tasks`),
+  /** M42 到期批量生成：与定时任务同一条路径，返回统计（生成/复用/未到期/停用/未开启/失败） */
+  generateDue: (today?: string) =>
+    request.post('/v1/base/maint-plans/generate-due', null, { params: today ? { today } : {} })
 }
 
 /** 设备保养任务（M38）：开工置设备保养态并落 PM 计划停机区间 */
