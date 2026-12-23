@@ -301,7 +301,7 @@ WHERE p.code = 'base:maint' AND p.deleted = FALSE
 
 - `MaintPlanTest` **7 例**：周期/提前天数校验、同名计划拒绝、下次到期实时算（从未完成 / 已完成两种起点）、改周期立即生效、到期看板排序与 `only` 过滤、设备已删不进看板。
 - `MaintTaskTest` **10 例**：生成任务快照 `due_date`/`plan_name`、同到期重复生成返回 `reused`、开工写 `MAINTENANCE` + `MAINT/PM` 区间、开工时 `prev_state` 快照、完成必填 `result`、完成还原状态并回写 `last_done_date`、进行中不允许取消、`OPEN` 取消后可重新生成、`maintenanceCountsAsPlannedStop`（保养进 OEE `plannedStop`，用**昨天**完整窗口，见 AGENTS 坑 130）。
-- 合计 **17 例全绿**；受影响既有类 `EquipmentOeeTest` / `EquipmentOeeShiftTest` / `EquipmentOeeTrendTest` / `EquipmentLossCalculatorTest` / `EquipmentLossShiftTest` / `CollectorPollTest` / `CollectorSignalTest` / `StopReasonTest` 全部通过。
+- 合计 **17 例全绿**；**全量回归 74 类 571 例 0 失败**（13 批 × 6 类，批 2/5/11 因同机其他仓库清容器各重试一次后通过）；受影响既有类 `EquipmentOeeTest` / `EquipmentOeeShiftTest` / `EquipmentOeeTrendTest` / `EquipmentLossCalculatorTest` / `EquipmentLossShiftTest` / `CollectorPollTest` / `CollectorSignalTest` / `StopReasonTest` 全部通过。
 
 ### 10.3 真机验收（PG16 容器 `yichen-mes-postgres`，V49 自动迁移）
 
