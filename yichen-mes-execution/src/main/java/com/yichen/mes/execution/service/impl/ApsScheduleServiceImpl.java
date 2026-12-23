@@ -3,7 +3,6 @@ package com.yichen.mes.execution.service.impl;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.yichen.mes.base.entity.Calendar;
 import com.yichen.mes.base.entity.Operation;
 import com.yichen.mes.base.entity.ProductionLine;
 import com.yichen.mes.base.entity.Station;
@@ -17,6 +16,7 @@ import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.aps.ApsCalendar;
 import com.yichen.mes.execution.aps.ApsScheduler;
+import com.yichen.mes.execution.aps.CalendarFactory;
 import com.yichen.mes.execution.dto.ApsItemView;
 import com.yichen.mes.execution.dto.ApsOrderView;
 import com.yichen.mes.execution.dto.ApsPlanRequest;
@@ -616,16 +616,16 @@ public class ApsScheduleServiceImpl implements ApsScheduleService {
         return station.getStatus() == null || !BLOCKED_STATION.contains(station.getStatus());
     }
 
+    /**
+     * 与 RCCP / 负荷图共用一条解析链（工位日历 → 默认日历 → 内置兜底），
+     * 三处各抄一遍会在加「多班次」时漏改其中一处（M36-A 收敛到 CalendarService.resolveForStation）。
+     */
     private ApsCalendar resolveCalendar(Station station, ApsCalendar fallback) {
-        Calendar calendar = null;
-        if (station.getCalendarId() != null) {
-            calendar = calendarService.getById(station.getCalendarId());
+        if (station == null || station.getId() == null) {
+            return fallback;
         }
-        if (calendar == null) {
-            calendar = calendarService.defaultCalendar();
-        }
-        return calendar == null ? fallback
-                : new ApsCalendar(calendar.getWorkDays(), calendar.getDayStart(), calendar.getDayMinutes());
+        CalendarService.Resolved resolved = calendarService.resolveForStation(station.getId());
+        return resolved.spec() == null ? fallback : CalendarFactory.of(resolved.spec());
     }
 
     /** 已占用区间：APPLIED 方案里、非本次工单、且工单尚未完工的工序 */

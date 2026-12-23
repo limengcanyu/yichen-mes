@@ -8,4 +8,14 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class StationServiceImpl extends ServiceImpl<StationMapper, Station> implements StationService {
+
+    @Override
+    public boolean updateStation(Station entity) {
+        boolean updated = updateById(entity);
+        if (entity.getCalendarId() == null && entity.getId() != null) {
+            lambdaUpdate().set(Station::getCalendarId, null)
+                    .eq(Station::getId, entity.getId()).update();
+        }
+        return updated;
+    }
 }

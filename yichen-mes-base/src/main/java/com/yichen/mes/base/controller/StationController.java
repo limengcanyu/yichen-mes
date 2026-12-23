@@ -56,7 +56,8 @@ public class StationController {
         if (entity.getCapacity() != null) {
             entity.setCapacity(normalizeCapacity(entity.getCapacity()));
         }
-        service.updateById(entity);
+        // calendarId 是全量替换语义（null = 解绑），清空的具体处理在 StationService.updateStation
+        service.updateStation(entity);
         return Result.ok();
     }
 

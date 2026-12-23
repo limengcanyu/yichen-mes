@@ -1,13 +1,13 @@
 package com.yichen.mes.execution.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.yichen.mes.base.entity.Calendar;
 import com.yichen.mes.base.entity.Station;
 import com.yichen.mes.base.mapper.StationMapper;
 import com.yichen.mes.base.service.CalendarService;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.aps.ApsCalendar;
+import com.yichen.mes.execution.aps.CalendarFactory;
 import com.yichen.mes.execution.dto.ApsLoadCell;
 import com.yichen.mes.execution.dto.ApsLoadView;
 import com.yichen.mes.execution.entity.SchedulePlan;
@@ -145,20 +145,13 @@ public class ApsLoadServiceImpl implements ApsLoadService {
         return stations;
     }
 
-    /** 与 ApsScheduleServiceImpl.resolveCalendar 同一回退链：工位日历 → 默认日历 → 内置兜底 */
+    /** 与排程 / RCCP 共用一条回退链：工位日历 → 默认日历 → 内置兜底（M36-A 收敛到 service） */
     private Resolved resolveCalendar(Station station) {
-        Calendar calendar = null;
-        if (station.getCalendarId() != null) {
-            calendar = calendarService.getById(station.getCalendarId());
-        }
-        if (calendar == null) {
-            calendar = calendarService.defaultCalendar();
-        }
-        if (calendar == null) {
+        CalendarService.Resolved resolved = calendarService.resolveForStation(station.getId());
+        if (resolved.spec() == null) {
             return new Resolved("内置默认", ApsCalendar.fallback());
         }
-        return new Resolved(calendar.getCode(),
-                new ApsCalendar(calendar.getWorkDays(), calendar.getDayStart(), calendar.getDayMinutes()));
+        return new Resolved(resolved.calendarCode(), CalendarFactory.of(resolved.spec()));
     }
 
     /** 一次查出全部已应用方案的明细，内存里切分，不做 N+1 */

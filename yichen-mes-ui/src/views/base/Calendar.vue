@@ -4,18 +4,35 @@
     :columns="columns"
     :form-fields="formFields"
     :empty-form="emptyForm"
+    :action-width="260"
   >
     <template #toolbar>
       <span class="tip">
-        排程按「工作日 + 每天班次时长」推算工序起止；工位没绑日历时用这里标记的默认日历
+        排程按「工作日 + 班次区间」推算工序起止；工位没绑日历时用这里标记的默认日历。
+        一天多班、周末停班/加班都在行操作「班次 / 例外」里配
       </span>
     </template>
+    <template #row-actions="{ row }">
+      <el-button link type="primary" @click="openDetail(row)">班次 / 例外</el-button>
+    </template>
   </CrudList>
+
+  <CalendarDetail v-model="detailVisible" :calendar="current" />
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue'
 import CrudList from './CrudList.vue'
+import CalendarDetail from './CalendarDetail.vue'
 import { calendarApi } from '@/api/base'
+
+const detailVisible = ref(false)
+const current = ref<any>(null)
+
+function openDetail(row: any) {
+  current.value = row
+  detailVisible.value = true
+}
 
 /** work_days 是 7 位 0/1，index 0 = 周一，与后端 ApsCalendar 一致 */
 const WORK_DAY_OPTIONS = [

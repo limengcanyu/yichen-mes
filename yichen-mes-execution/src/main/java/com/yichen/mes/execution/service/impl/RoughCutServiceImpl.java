@@ -1,7 +1,6 @@
 package com.yichen.mes.execution.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.yichen.mes.base.entity.Calendar;
 import com.yichen.mes.base.entity.Material;
 import com.yichen.mes.base.entity.Operation;
 import com.yichen.mes.base.entity.Station;
@@ -12,6 +11,7 @@ import com.yichen.mes.base.service.CalendarService;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.aps.ApsCalendar;
+import com.yichen.mes.execution.aps.CalendarFactory;
 import com.yichen.mes.execution.dto.MrpLine;
 import com.yichen.mes.execution.dto.MrpResult;
 import com.yichen.mes.execution.dto.RcpCell;
@@ -471,16 +471,10 @@ public class RoughCutServiceImpl implements RoughCutService {
             if (type == null || type.isBlank()) {
                 continue; // 没有类型的工位无法与工序匹配，不构成资源组
             }
-            Calendar calendar = null;
-            if (station.getCalendarId() != null) {
-                calendar = calendarService.getById(station.getCalendarId());
-            }
-            if (calendar == null) {
-                calendar = calendarService.defaultCalendar();
-            }
-            ApsCalendar aps = calendar == null
-                    ? ApsCalendar.fallback()
-                    : new ApsCalendar(calendar.getWorkDays(), calendar.getDayStart(), calendar.getDayMinutes());
+            // 与排程 / 负荷图共用一条解析链（工位日历 → 默认日历 → 内置兜底）
+            CalendarService.Resolved resolved = calendarService.resolveForStation(station.getId());
+            ApsCalendar aps = resolved.spec() == null
+                    ? ApsCalendar.fallback() : CalendarFactory.of(resolved.spec());
             int capacity = station.getCapacity() == null || station.getCapacity() < 1 ? 1 : station.getCapacity();
             groups.computeIfAbsent(type, k -> new ArrayList<>()).add(new PoolStation(aps, capacity));
         }
@@ -489,9 +483,9 @@ public class RoughCutServiceImpl implements RoughCutService {
 
     /** 资源组当日名义产能：Σ（工位当日日历分钟 × 并行度）。RCCP 与 CTP 共用这一份公式 */
     private static long poolCapacity(List<PoolStation> stations, LocalDate date) {
+        // 用 minutesOn（含例外）而不是 isWorkingDay ? dayMinutes : 0：周六加班/节假日停班都算得准
         return stations.stream()
-                .mapToLong(s -> s.calendar().isWorkingDay(date)
-                        ? (long) s.calendar().dayMinutes() * s.capacity() : 0L)
+                .mapToLong(s -> s.calendar().minutesOn(date) * s.capacity())
                 .sum();
     }
 
