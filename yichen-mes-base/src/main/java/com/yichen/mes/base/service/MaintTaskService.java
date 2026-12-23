@@ -14,6 +14,9 @@ public interface MaintTaskService extends IService<MaintTask> {
 
     IPage<MaintTask> page(long pageNum, long pageSize, String status, Long equipmentId, String taskType);
 
+    /** 详情：设备编码/名称与备件成本（M40）一并回填，别让详情页比列表少字段 */
+    MaintTask detail(Long id);
+
     /** 手工建任务（临时维修，{@code planId} 恒为空，不影响任何计划） */
     MaintTask createManual(MaintTask task);
 

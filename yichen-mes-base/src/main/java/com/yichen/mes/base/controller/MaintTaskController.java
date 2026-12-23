@@ -34,7 +34,7 @@ public class MaintTaskController {
 
     @GetMapping("/{id}")
     public Result<MaintTask> get(@PathVariable Long id) {
-        return Result.ok(service.getById(id));
+        return Result.ok(service.detail(id));
     }
 
     /** 手工建任务（临时维修，不改任何计划） */

@@ -62,6 +62,9 @@
           <div class="time">{{ shortTime(row.finishedAt) }}</div>
         </template>
       </el-table-column>
+      <el-table-column label="备件成本" width="110" align="right">
+        <template #default="{ row }">{{ row.spareCost == null ? '—' : '¥' + Number(row.spareCost).toFixed(2) }}</template>
+      </el-table-column>
       <el-table-column prop="result" label="完成说明" min-width="160" show-overflow-tooltip>
         <template #default="{ row }">{{ row.result || '—' }}</template>
       </el-table-column>

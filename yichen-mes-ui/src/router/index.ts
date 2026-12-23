@@ -32,6 +32,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'base/maint-tasks', component: () => import('@/views/base/MaintTask.vue'), meta: { title: '保养任务', permission: 'base:maint' } },
       { path: 'base/check-templates', component: () => import('@/views/base/CheckTemplate.vue'), meta: { title: '点检模板', permission: 'base:maint' } },
       { path: 'base/check-sheets', component: () => import('@/views/base/CheckSheet.vue'), meta: { title: '设备点检', permission: 'base:maint' } },
+      { path: 'base/spare-issues', component: () => import('@/views/base/SpareIssue.vue'), meta: { title: '备件领用', permission: 'base:maint' } },
       { path: 'collector/devices', component: () => import('@/views/collector/DeviceList.vue'), meta: { title: '设备接入', permission: 'collector:device' } },
       { path: 'collector/stop-reasons', component: () => import('@/views/collector/StopReasonPanel.vue'), meta: { title: '停机原因', permission: 'collector:stop-reason' } },
       { path: 'execution/wo', component: () => import('@/views/execution/WorkOrder.vue'), meta: { title: '工单管理', permission: 'exe:workorder' } },

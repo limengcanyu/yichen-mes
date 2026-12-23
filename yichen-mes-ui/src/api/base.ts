@@ -71,3 +71,10 @@ export const checkSheetApi = {
   /** 异常项转维修任务（M38 CORRECTIVE），返回任务 id */
   convertToTask: (id: number, resultId: number) => request.post(`/v1/base/check-sheets/${id}/results/${resultId}/task`)
 }
+
+/** 设备备件领用（M40）：草稿 → 出库（逐行打 ERP，部分成功也返回 0）。成本由 ERP 返回，前端只展示 */
+export const spareIssueApi = {
+  ...crud('spare-issues'),
+  /** 出库：outcome.allIssued=false 表示部分行失败，failures 里是「第 N 行 物料：原因」 */
+  issue: (id: number) => request.post(`/v1/base/spare-issues/${id}/issue`)
+}

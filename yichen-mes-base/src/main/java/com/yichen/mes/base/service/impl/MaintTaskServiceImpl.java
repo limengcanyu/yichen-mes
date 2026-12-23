@@ -4,10 +4,12 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.yichen.mes.base.dto.MaintTaskSpareCost;
 import com.yichen.mes.base.entity.Equipment;
 import com.yichen.mes.base.entity.MaintPlan;
 import com.yichen.mes.base.entity.MaintTask;
 import com.yichen.mes.base.mapper.MaintTaskMapper;
+import com.yichen.mes.base.mapper.SpareIssueLineMapper;
 import com.yichen.mes.base.service.EquipmentService;
 import com.yichen.mes.base.service.EquipmentStatePort;
 import com.yichen.mes.base.service.MaintPlanService;
@@ -21,6 +23,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -61,6 +64,9 @@ public class MaintTaskServiceImpl extends ServiceImpl<MaintTaskMapper, MaintTask
      */
     private final ObjectProvider<EquipmentStatePort> statePortProvider;
 
+    /** 备件成本聚合（M40）：只读派生，不落列；用 mapper 而非 SpareIssueService，避免与服务层互为依赖 */
+    private final SpareIssueLineMapper spareIssueLineMapper;
+
     @Override
     public IPage<MaintTask> page(long pageNum, long pageSize, String status, Long equipmentId, String taskType) {
         IPage<MaintTask> result = page(new Page<>(pageNum, pageSize), Wrappers.<MaintTask>lambdaQuery()
@@ -70,7 +76,16 @@ public class MaintTaskServiceImpl extends ServiceImpl<MaintTaskMapper, MaintTask
                 .orderByDesc(MaintTask::getCreatedTime)
                 .orderByDesc(MaintTask::getId));
         fillEquipments(result.getRecords());
+        fillSpareCosts(result.getRecords());
         return result;
+    }
+
+    @Override
+    public MaintTask detail(Long id) {
+        MaintTask task = mustGet(id);
+        fillEquipments(List.of(task));
+        fillSpareCosts(List.of(task));
+        return task;
     }
 
     @Override
@@ -271,6 +286,26 @@ public class MaintTaskServiceImpl extends ServiceImpl<MaintTaskMapper, MaintTask
                 task.setEquipmentCode(equipment.getCode());
                 task.setEquipmentName(equipment.getName());
             }
+        }
+    }
+
+    /**
+     * 备件成本：按任务汇总**已出库**备件行金额（M40）。
+     *
+     * <p>page 与 detail 两处出口都要调（坑 58）；草稿单不算成本，否则「意向」会变成账。
+     */
+    private void fillSpareCosts(List<MaintTask> tasks) {
+        if (tasks == null || tasks.isEmpty()) {
+            return;
+        }
+        List<Long> ids = tasks.stream().map(MaintTask::getId).filter(java.util.Objects::nonNull).toList();
+        if (ids.isEmpty()) {
+            return;
+        }
+        Map<Long, BigDecimal> costs = spareIssueLineMapper.sumCostByTaskIds(ids).stream()
+                .collect(Collectors.toMap(MaintTaskSpareCost::taskId, MaintTaskSpareCost::amount));
+        for (MaintTask task : tasks) {
+            task.setSpareCost(costs.get(task.getId()));
         }
     }
 

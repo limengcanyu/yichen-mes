@@ -31,6 +31,14 @@ public class ErpIntegrationProperties {
     /** 原料出库仓库 ID（领料发料用）；为空时领料投递直接失败 */
     private Long defaultIssueWarehouseId;
 
+    /**
+     * 备件仓 ID（M40 设备备件领用用）。
+     *
+     * <p>为空回落到 {@link #defaultIssueWarehouseId}；两者都为空时备件出库直接失败并点名配置项——
+     * 不静默用 0（0 号仓库不存在，报错会变成一句看不懂的「仓库不存在」）。
+     */
+    private Long defaultSpareWarehouseId;
+
     /** 成品入库成本单价；为空时由 ERP 按 0 成本记账 */
     private BigDecimal defaultInboundPrice;
 

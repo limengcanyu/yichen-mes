@@ -6,6 +6,7 @@ import com.yichen.mes.common.BaseEntity;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
@@ -61,4 +62,8 @@ public class MaintTask extends BaseEntity {
     /** 展示字段：生成任务时 true 表示复用了既有在途任务（非落库字段） */
     @TableField(exist = false)
     private Boolean reused;
+
+    /** 备件成本（M40，派生不落列）：只算已出库的备件行，page 与 detail 两个出口都回填 */
+    @TableField(exist = false)
+    private BigDecimal spareCost;
 }
