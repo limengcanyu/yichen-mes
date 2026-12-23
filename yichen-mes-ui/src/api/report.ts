@@ -22,6 +22,9 @@ export const reportApi = {
   /** 设备损失瀑布 + 停机原因帕累托（M35） */
   equipmentLoss: (params: { from?: string; to?: string; equipmentId?: number | string; minStopSeconds?: number }) =>
     request.get(`${base}/equipment-loss`, { params }),
+  /** 设备可靠性报表（M41）：MTBF / MTTR / 维修成本 / 点检异常率 */
+  equipmentReliability: (params: { from?: string; to?: string; equipmentId?: number | string }) =>
+    request.get(`${base}/equipment-reliability`, { params }),
   /** 可做 SPC 分析的检验项 */
   spcItems: () => request.get(`${base}/spc/items`),
   /** SPC 单值控制图 + Cp/Cpk */

@@ -386,4 +386,111 @@ public class ReportRepository {
     public record SpcPointRow(String measuredValue, BigDecimal upper, BigDecimal lower,
                               String docNo, LocalDateTime inspectedAt) {
     }
+
+    // ------------------------------------------------------------------ M41 设备可靠性
+
+    /**
+     * 备件成本按设备汇总（M41）。
+     *
+     * <p>只算 {@code ISSUED} 单：{@code DRAFT} 是「打算领」，不是成本；时间按 {@code issued_at}
+     * （真实出库那一刻），跨月补记的单据成本因此落在出库月，而不是建单月。
+     * {@code corrective_amount} 只统计挂在 {@code CORRECTIVE} 任务上的单——M40 允许单不挂任务，
+     * 那部分只进总额、不进「故障维修成本」。
+     */
+    public List<SpareCostRow> spareCostByEquipment(long tenantId, LocalDateTime from, LocalDateTime to,
+                                                   Long equipmentId) {
+        String sql = """
+                SELECT s.equipment_id,
+                       COUNT(*) AS issue_count,
+                       COALESCE(SUM(s.total_amount), 0) AS total_amount,
+                       COALESCE(SUM(CASE WHEN t.task_type = 'CORRECTIVE' THEN s.total_amount ELSE 0 END), 0)
+                           AS corrective_amount
+                FROM base_spare_issue s
+                LEFT JOIN base_maint_task t ON t.id = s.maint_task_id AND t.deleted = FALSE
+                WHERE s.tenant_id = :tenantId AND s.deleted = FALSE AND s.status = 'ISSUED'
+                  AND s.issued_at >= :from AND s.issued_at < :to
+                  AND (:equipmentId IS NULL OR s.equipment_id = :equipmentId)
+                GROUP BY s.equipment_id
+                """;
+        return jdbc.query(sql,
+                new MapSqlParameterSource("tenantId", tenantId)
+                        .addValue("from", from)
+                        .addValue("to", to)
+                        .addValue("equipmentId", equipmentId, java.sql.Types.BIGINT),
+                (rs, i) -> new SpareCostRow(rs.getLong("equipment_id"), rs.getInt("issue_count"),
+                        rs.getBigDecimal("total_amount"), rs.getBigDecimal("corrective_amount")));
+    }
+
+    /**
+     * 维修（CORRECTIVE）任务按设备汇总（M41）。
+     *
+     * <p>完成数按 {@code finished_at} 落窗口（修完那一刻算本期业绩），未完成数是<b>现状</b>不看窗口
+     * （「手上还有几张没修完」这个问题与统计区间无关）。{@code HAVING} 把「窗口内没修完、也没在修」
+     * 的历史任务排除，避免设备只因为有老旧任务就出现在报表里。
+     */
+    public List<CorrectiveTaskRow> correctiveTasksByEquipment(long tenantId, LocalDateTime from, LocalDateTime to,
+                                                              Long equipmentId) {
+        String sql = """
+                SELECT equipment_id,
+                       COUNT(*) FILTER (WHERE finished_at >= :from AND finished_at < :to) AS done_count,
+                       COALESCE(SUM(CASE WHEN finished_at >= :from AND finished_at < :to
+                                          AND started_at IS NOT NULL
+                                         THEN EXTRACT(EPOCH FROM (finished_at - started_at)) ELSE 0 END), 0)
+                           AS repair_seconds,
+                       COUNT(*) FILTER (WHERE status IN ('OPEN', 'IN_PROGRESS')) AS open_count
+                FROM base_maint_task
+                WHERE tenant_id = :tenantId AND deleted = FALSE AND task_type = 'CORRECTIVE'
+                  AND (:equipmentId IS NULL OR equipment_id = :equipmentId)
+                GROUP BY equipment_id
+                HAVING COUNT(*) FILTER (WHERE finished_at >= :from AND finished_at < :to) > 0
+                    OR COUNT(*) FILTER (WHERE status IN ('OPEN', 'IN_PROGRESS')) > 0
+                """;
+        return jdbc.query(sql,
+                new MapSqlParameterSource("tenantId", tenantId)
+                        .addValue("from", from)
+                        .addValue("to", to)
+                        .addValue("equipmentId", equipmentId, java.sql.Types.BIGINT),
+                (rs, i) -> new CorrectiveTaskRow(rs.getLong("equipment_id"), rs.getInt("done_count"),
+                        rs.getBigDecimal("repair_seconds"), rs.getInt("open_count")));
+    }
+
+    /**
+     * 点检单与结果按设备汇总（M41）。
+     *
+     * <p>只算 {@code SUBMITTED} 单（草稿的检查结论还不算数），按 {@code check_date} 落窗口。
+     * 用结果行而不是头级 {@code ng_count}：同一事实不存两处（设计 Q10）。
+     */
+    public List<CheckStatRow> checkStatsByEquipment(long tenantId, LocalDate fromDate, LocalDate toDate,
+                                                    Long equipmentId) {
+        String sql = """
+                SELECT s.equipment_id,
+                       COUNT(DISTINCT s.id) AS sheet_count,
+                       COUNT(r.id) FILTER (WHERE r.result = 'OK') AS ok_count,
+                       COUNT(r.id) FILTER (WHERE r.result = 'NG') AS ng_count
+                FROM base_check_sheet s
+                LEFT JOIN base_check_result r ON r.sheet_id = s.id AND r.deleted = FALSE
+                WHERE s.tenant_id = :tenantId AND s.deleted = FALSE AND s.status = 'SUBMITTED'
+                  AND s.check_date >= :fromDate AND s.check_date <= :toDate
+                  AND (:equipmentId IS NULL OR s.equipment_id = :equipmentId)
+                GROUP BY s.equipment_id
+                """;
+        return jdbc.query(sql,
+                new MapSqlParameterSource("tenantId", tenantId)
+                        .addValue("fromDate", fromDate)
+                        .addValue("toDate", toDate)
+                        .addValue("equipmentId", equipmentId, java.sql.Types.BIGINT),
+                (rs, i) -> new CheckStatRow(rs.getLong("equipment_id"), rs.getInt("sheet_count"),
+                        rs.getInt("ok_count"), rs.getInt("ng_count")));
+    }
+
+    public record SpareCostRow(Long equipmentId, int issueCount, BigDecimal totalAmount,
+                               BigDecimal correctiveAmount) {
+    }
+
+    public record CorrectiveTaskRow(Long equipmentId, int doneCount, BigDecimal repairSeconds,
+                                    int openCount) {
+    }
+
+    public record CheckStatRow(Long equipmentId, int sheetCount, int okCount, int ngCount) {
+    }
 }

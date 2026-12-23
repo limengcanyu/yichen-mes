@@ -287,6 +287,43 @@ SQL 裁剪要写 `GREATEST/LEAST + EXTRACT(EPOCH)`，等于把计算器的裁剪
 
 ---
 
-## 10. 交付记录
+## 10. 交付记录（2026-12-23 完成）
 
-（待实现后填写：落地清单、测试结果、真机核对、浏览器回归、全量回归、已知限制）
+### 10.1 落地清单（零迁移）
+
+| 文件 | 动作 |
+|---|---|
+| `yichen-mes-report/.../dto/EquipmentReliabilityRow.java` | 新增：27 个字段的行模型（全天/班内两套停机口径、成本、维修单、点检全在里面） |
+| `yichen-mes-report/.../dto/EquipmentReliabilitySummary.java` | 新增：池化合计 + `equipmentCount`（台账）/`activeEquipmentCount`（有活动） |
+| `yichen-mes-report/.../dto/EquipmentReliabilityResult.java` | 新增：`from/to/computedTo` + rows + summary + note |
+| `yichen-mes-report/.../repository/ReportRepository.java` | 改：尾部三条聚合 SQL（`spareCostByEquipment` / `correctiveTasksByEquipment` / `checkStatsByEquipment`）+ 三个 record |
+| `yichen-mes-report/.../service/EquipmentReliabilityService.java` | 新增：窗口解析 → 停机分桶 → OEE 计算器 → 三条聚合 → 建行/排序/汇总 |
+| `yichen-mes-report/.../service/ReportService.java` | 改：注入 `reliabilityService` + 委托 `equipmentReliability` |
+| `yichen-mes-report/.../controller/ReportController.java` | 改：`GET /api/v1/report/equipment-reliability` |
+| `yichen-mes-admin/src/test/java/com/yichen/mes/EquipmentReliabilityTest.java` | 新增：18 例 |
+| `yichen-mes-ui/src/views/report/EquipmentReliability.vue` | 新增：5 张指标卡 + 10 列表（带合计行）+ 口径说明 |
+| `yichen-mes-ui/src/api/report.ts` / `router/index.ts` / `views/layout/Index.vue` | 改：接口封装 + 路由 + 侧栏「设备可靠性」（权限复用 `rpt:oee`） |
+
+**未新增表、未占用迁移号**（V52 留给下一个建表里程碑）。
+
+### 10.2 测试结果
+
+`EquipmentReliabilityTest` **18 例全绿**（真实 PostgreSQL 18 + Testcontainers）。用例覆盖：MTTR 只认故障区间、未分类/计划/`MAINTENANCE` 都不算故障、MTBF 用班次内运行分钟、无故障或无运行给 null、跨窗口区间裁剪、开区间按 now 收口、可用性与 `/report/equipment-oee` 逐台相等（1e-12）、备件成本只认窗口内 `ISSUED`、平均修复用工时池化、点检异常率跳过 NA 与草稿、合计池化（97.5 vs 行平均 75）、只列有活动设备、窗口校验（交换、上限 366 天、设备不存在）、已删设备有停机区间仍补行、已删设备只有运行区间不出空行、班内故障分钟与损失瀑布对上。
+
+**全量回归**：78 个测试类 **616 例全绿**（按 5 类一批跑，第 3 批因同机另一仓库的 testcontainers 清理脚本杀掉容器重跑一次，与代码无关，见 AGENTS 坑 50）。
+
+### 10.3 真机核对（18081 + 真库 `yichen_mes`）
+
+造数：新建 `EQ-ACC-01` / `EQ-ACC-02`（挂全天日历 `CAL-FULL`，day 1440 × 7 天），区间手工写库（ACC-01：运行 480 / 故障 60 / 运行 480 / 故障 120 / 运行 300），维修单 1 张（08:10→09:40）、备件单 1 张（¥200，挂该维修单）、点检单 1 张（3 OK / 1 NG）。
+
+窗口 `2026-12-14 ~ 2026-12-20` 实测：ACC-01 可用性 0.125（1260 ÷ 10080）、故障 2 次、MTTR 90.0、MTBF 10.5、平均修复 90.0、备件成本 200.00（其中故障 200.00）、点检 1 单 25%；ACC-02 可用性 0.0099、MTTR/MTBF 为 null。合计可用性 0.0675、MTBF 11.3 —— 与手算逐项一致，且合计是池化而不是行平均。
+
+### 10.4 浏览器回归
+
+`yichen-drama/e2e/mes41-reliability.mjs`（Playwright + 系统 Edge，**23 项全绿**）：侧栏入口、首屏默认区间自带、卡片与口径说明、按单元格核对 ACC-01 的 8 个数与 ACC-02 的空值、可用性 <60% 标红、合计 6.8% / 11.3 / ¥200.00、设备筛选后只剩 1 行、全程 0 `pageerror` / 0 接口 `code≠0`。截图：`mes41-00-sidebar.png`、`mes41-01-range.png`、`mes41-02-filter.png`。
+
+### 10.5 已知限制
+
+- **已删设备只能给 `run=0` 的行**：`base_equipment` 被删后没有班次区间，OEE 计算器算不出运行分钟，所以这类行只补「停机次数/成本/点检」这些不依赖日历的列；为避免刷出整屏空行，**只有存在停机区间（`DOWN`）时才补行**，纯运行区间的已删设备不列（用例 `deletedEquipmentWithOnlyRunningSpanNotListed` 锁死）。
+- **合计的「有活动台数」可能大于台账台数**：已删设备的历史数据被算进分母时 `activeEquipmentCount > equipmentCount`，页面显示为「有活动设备 N 台 / 台账 M 台」，不做平账。
+- 同一故障被信号切成多段会算多次（D2 已声明，属行业近似）。

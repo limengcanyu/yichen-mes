@@ -3,6 +3,7 @@ package com.yichen.mes.report.service;
 import com.yichen.mes.framework.config.TenantContext;
 import com.yichen.mes.report.dto.DashboardOverview;
 import com.yichen.mes.report.dto.EquipmentLossResult;
+import com.yichen.mes.report.dto.EquipmentReliabilityResult;
 import com.yichen.mes.report.dto.EquipmentOeeRow;
 import com.yichen.mes.report.dto.EquipmentOeeResult;
 import com.yichen.mes.report.dto.EquipmentOeeTrendResult;
@@ -49,6 +50,8 @@ public class ReportService {
     /** 设备 + 班次区间规划（M36-B 抽到独立组件，M37 趋势页共用） */
     private final EquipmentCalendarPlanner calendarPlanner;
     private final EquipmentOeeTrendService trendService;
+    /** M41 设备可靠性（MTBF/MTTR/维修成本），口径与自审见 docs/equipment-reliability-design.md */
+    private final EquipmentReliabilityService reliabilityService;
 
     /** 看板总览，days 为统计窗口天数（含今天） */
     public DashboardOverview overview(int days) {
@@ -247,6 +250,11 @@ public class ReportService {
 
         return EquipmentLossCalculator.compute(equipmentCount, from, effectiveTo, spanRows, reasons,
                 plan.intervals(), good, scrapTotal, ideal, minStopSeconds, null);
+    }
+
+    /** M41 设备可靠性报表（MTBF / MTTR / 维修成本 / 点检异常率），实现在 {@link EquipmentReliabilityService} */
+    public EquipmentReliabilityResult equipmentReliability(LocalDate fromDate, LocalDate toDate, Long equipmentId) {
+        return reliabilityService.report(fromDate, toDate, equipmentId);
     }
 
     /** 设备状态区间明细（页面抽屉） */
