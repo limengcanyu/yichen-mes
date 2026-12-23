@@ -220,8 +220,15 @@ public class CollectorChannelServiceImpl implements CollectorChannelService {
         channel.setName(request.getName().trim());
         channel.setProtocol(protocol);
         channel.setHost(request.getHost());
-        Integer port = request.getPort() == null
-                ? (modbus ? 502 : (opcUa ? 4840 : null)) : request.getPort();
+        // 注意不要写成嵌套三元：`modbus ? 502 : (opcUa ? 4840 : null)` 在 SIM 下内层为 null，
+        // 而 `int : Integer` 的三元会拆箱 → NPE（见 AGENTS 坑 117）
+        Integer port = request.getPort();
+        if (port == null && modbus) {
+            port = 502;
+        }
+        if (port == null && opcUa) {
+            port = 4840;
+        }
         if (port != null && (port < 1 || port > 65535)) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "端口必须在 1~65535 之间");
         }

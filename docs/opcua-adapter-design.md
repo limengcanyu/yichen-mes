@@ -261,7 +261,7 @@ Milo 只在首次建连接时初始化其 Stack（Netty），Spring 启动不碰
 
 ### 9.2 测试结果
 
-`OpcUaPollTest` **12 例全绿**（`Tests run: 12, Failures: 0, Errors: 0`）。
+`OpcUaPollTest` **12 例全绿**（`Tests run: 12, Failures: 0, Errors: 0`）；全量回归 **483 例**，首轮只有 `CollectorPollTest` 8 例因上述端口 NPE 报错，修复后 `CollectorPollTest 11 + OpcUaPollTest 12 = 23` 复跑全绿。
 
 ### 9.3 真机验收（独立 Milo Server + 真实客户端）
 
@@ -293,7 +293,8 @@ Milo 只在首次建连接时初始化其 Stack（Netty），Spring 启动不碰
 1. **`unit_id` 被列默认值改成 1**（§3 V44）：视图显示 null、库里是 1，`updateById` 看不出来。→ 新增 `opcUaUnitIdIsNullInDatabase` 直接查库断言。
 2. **凭据无法清除**：`config` 留空只表示「不修改」，配错的凭据改不回匿名。→ 约定 `"{}"` 表示清除（`updateById` 跳 null，用 `lambdaUpdate().set(config_enc, null)` 显式落地，同时补 `updated_time`），前端加「清空凭据」按钮。
 3. **Java 17 缺 JAXB**：Milo 生成自签证书走 `javax.xml.bind.DatatypeConverter`，测试 9/10 例 `NoClassDefFound`。→ admin 加 `javax.xml.bind:jaxb-api:2.3.1`（test）。生产客户端连 None 端点不生成证书，不需要。
-4. **裸 `NodeManager` 不参与读路由**：`AddressSpaceManager.register(NodeManager)` 只登记、不分发，服务端对所有读返回 `Bad_NodeIdUnknown`。→ 测试 Server 改用 `UaNodeManager` + `ManagedAddressSpaceFragment`（`SimpleAddressSpaceFilter.create(nm::containsNode)`）：**读请求按 fragment 的 filter 路由，不给 filter 就永远读不到**。
+4. **嵌套三元把 SIM 的端口算成 NPE**（全量回归才抓到）：`modbus ? 502 : (opcUa ? 4840 : null)` 在 SIM 下内层为 `null`，外层 `int : Integer` 拆箱直接 `NullPointerException`——`OpcUaPollTest` 12 例全绿完全覆盖不到这条分支，`CollectorPollTest` 8 例集体挂。改成两句 `if (port == null && modbus/opcUa)` 赋值。**教训：新增协议分支时，要回头跑「另外两个协议」的既有测试类**
+5. **裸 `NodeManager` 不参与读路由**：`AddressSpaceManager.register(NodeManager)` 只登记、不分发，服务端对所有读返回 `Bad_NodeIdUnknown`。→ 测试 Server 改用 `UaNodeManager` + `ManagedAddressSpaceFragment`（`SimpleAddressSpaceFilter.create(nm::containsNode)`）：**读请求按 fragment 的 filter 路由，不给 filter 就永远读不到**。
 
 ### 9.6 已知限制（本轮不做）
 
