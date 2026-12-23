@@ -42,7 +42,9 @@ public abstract class PostgresIntegrationTest {
             "sys_permission",
             "sys_user_role",
             "sys_role_permission",
-            "sys_user");
+            "sys_user",
+            // M35：停机原因是迁移种子主数据（与 ERP 的 fin_account 同理），清掉就没法验「种子带出 8 条」
+            "dev_stop_reason");
 
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(IMAGE)
             .withDatabaseName("yichen_mes_test")

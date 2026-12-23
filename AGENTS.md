@@ -184,7 +184,7 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 - **验收前先确认后端跑的是新 jar**：M24-E 改了 `MrpResult`/`MrpLine`/供给分档，但 18081 上还是上一段的进程，`net-demand` 安静地返回旧结构（少字段、不拆行），看页面会误判「功能没生效」。`lsof -ti:18081` 拿 pid 对 `target/*.jar` 修改时间与进程启动时间，不一致就重打包重启
 - **失败/跳过行的 `materialCode` 要保持纯值**：M24-E 首版把需求日拼进 `MrpSkip.materialCode`（`MR-FG-A @ 2026-12-27`）方便前端显示，回归测试立刻断言失败——编码是给机器匹配用的（跨系统按编码对齐），上下文只能进原因文案。凡是想「顺手带上上下文」的字段，先问它会不会被当成键
 
-## 7. 当前进度（2026-12-23，M34 完成）
+## 7. 当前进度（2026-12-23，M35 完成）
 
 **已完成（按里程碑）：**
 - **M0 骨架**：Maven 11 模块、父 POM、框架底座（JWT/Security/多租户/全局异常）、Flyway V1/V2、健康检查、docker-compose、CI
@@ -343,17 +343,24 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 
 **真机验收（M19 退料原因）**：V26 迁移成功。`GET /execution/return-reasons` 返回 4 项且顺序为 料废/工艺变更/超领退回/其他；对 `MB202612170004`（ISSUED，MAT-002 实发 10）传 `reason=BAD_CODE` → `10001 物料 MAT-002 的退料原因 BAD_CODE 不在可选范围（…）` 且不落单；传 `MATERIAL_DEFECT` 退 2 → `RT202612170001` 行上 `returnReason=MATERIAL_DEFECT / returnReasonLabel=料废`；不传原因退 1 → `RT202612170002 / OTHER / 其他`；`GET /orders/{id}/material-variance` 返回整单与行级 `returnedByReason`（料废 2、其他 1），净耗 7、差异 −3。浏览器 21 条断言全绿（退料弹窗原因列/默认其他/四选项、退料单明细中文原因、工单差异区「退料按原因：料废 2 其他 1」、0 pageerror），脚本 `/tmp/pw/browser-m19.cjs`
 
+- **M35 停机原因与损失分析（V45）**：把「停机只有时长、没有原因」补上。新建主数据 `dev_stop_reason`（code/name/lossCategory/planned/enabled/sortNo，8 条种子），`dev_state_span` 加 `reason_code / reason_updated_by / reason_updated_time`（区间只存 code、不冗余名称）。四条口径：**只有 DOWN 能补原因**（RUNNING/IDLE 拒绝）、**同原因重复补录幂等且不刷新补录人**、**未分类单列 `UNCLASSIFIED`、绝不折算成设备故障**、**计划停机（主数据 planned=true）从可用时间扣除但仍进 `downMinutes`**（与 `/report/equipment-oee` 严格对账）。报表 `GET /report/equipment-loss` 新增，不动 `equipment-oee`：15 行瀑布（日历 = 计划 + 停机损失 + 闲置 + 缺口 + 运行；运行 = 净运行 + 降速；净运行 = 合格品 + 质量），尾差进「未采集缺口」，帕累托按原因聚合 + 类别小计，≤60 秒的 DOWN 合并成「微停」一行（不合并区间）。`LossCategory` 7 项；`STOP_REASON_IN_USE(30042)`：**被引用直接拒绝删除，停用走 `PUT enabled=false`**（删与停用是两个层次，不替用户猜）。前端两个新页：`/collector/stop-reasons`（复用 `CrudList`，行内启停用、显示停用开关）与 `/report/equipment-loss`（指标卡 / 瀑布表 / 帕累托累计条 / 未分类黄条 + 补原因抽屉）。测试 `EquipmentLossCalculatorTest` 6 例（纯计算）+ `StopReasonTest` 9 例（集成）全绿；真机造 6 条区间验瀑布自洽与 OEE 对账（down 均 70）、补原因/幂等/守卫全通；浏览器回归 `yichen-drama/e2e/mes35-loss.mjs` 25 项全绿。设计见 `docs/stop-reason-loss-design.md`（§9 交付记录）
+
 **模块状态**：`yichen-mes-collector` 已完成一期（信号采集 → 自动报工、设备停机事件），后续可加 PLC/OPC-UA 协议适配与独立进程部署。`yichen-mes-openapi` 已完成完工入库 + 领料出库 + 质检判定放行三条回写链路。
 
 **下一步（按顺序）：**
-1. 采集二期：PLC/OPC-UA 协议适配、设备实时 OEE（用真实运行/停机时间替换报表里的近似口径）
+1. ~~采集二期：PLC/OPC-UA 协议适配、设备实时 OEE~~（M33/M34/M9-B/M35 已完成：Modbus TCP + OPC-UA 双协议、设备口径 OEE、停机原因与损失瀑布）；后续可做：班次/节假日日历接入完整 TEEP、停机原因与安灯联动（需现场数据证明有必要）
 2. 倒冲"多扣"负差异（实际耗用 < 标准）的成本回冲（**ERP 侧 M21-C-2 已判定不做**：成本差异统一由成本重估与 5001 净额口径覆盖，这条要么取消、要么改成「只记差异不冲成本」，动手前先与 ERP 口径对一次）
 3. ~~质检库存维度~~（ERP M14 已完成，V28；放行已由 M15 自动完成，无需人工开转移单）
 4. APS-3 余下分段（见 `docs/aps-scheduling-design.md` §7）：**3A 产能负荷图、3B 工位并行产能、3C 车间资源池已完成**；3D 插单增量重排暂缓（用户已决定不做）
 5. MRP 后续分段（见 `docs/mrp-sales-demand-design.md` §7、`docs/mrp-net-demand-design.md`、`docs/mrp-release-design.md`）：**M24-G 提前期偏移、M25 预测与独立需求、M26 RCCP 粗能力、M27 交期承诺 ATP/CTP、M28 销售承诺日回写已完成**；下一候选：多级 CTP 递归子件产能（M27 §9 明确不做，等真有多层齐套瓶颈再说）、RCCP 覆盖采购件/外协的占位产能、按具体工位分摊未排程需求、承诺达成率与按承诺日的逾期预警（M28 明确不做）
 6. （M13-D 候选，已决定暂缓）与 ERP 合并部署：共享 network + 顶层 `deploy-all.sh` + 开放平台应用种子，见 `docs/deploy-design.md` §8
 
-**验收标准**：`mvn test` 通过；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。**用例总数不要凭里程碑累加估算**——以每轮 surefire 实跑数为准（M31 全量 446 例；M32 新增 `AndonCallTest` 14 例，同时删掉 1 条随语义失效的旧负例；M33 新增 `CollectorPollTest` 11 例，全量实跑 **471 例**；M34 新增 `OpcUaPollTest` 12 例，全量实跑 **483 例**）。
+**验收标准**：`mvn test` 通过；`npm run build` 通过；启动后 `/api/v1/health` 返回 `UP`。**用例总数不要凭里程碑累加估算**——以每轮 surefire 实跑数为准（M31 全量 446 例；M32 新增 `AndonCallTest` 14 例，同时删掉 1 条随语义失效的旧负例；M33 新增 `CollectorPollTest` 11 例，全量实跑 **471 例**；M34 新增 `OpcUaPollTest` 12 例，全量实跑 **483 例**；M35 新增 `EquipmentLossCalculatorTest` 6 例 + `StopReasonTest` 9 例，全量实跑 **498 例**）。
+
+118. **占比/累计占比不要「逐项加 ratio」累加，要用「累计分子 / 分母」**：M35 帕累托第一版 `cumulative = round4(cumulative + ratio)`，真机三项 `0.4972 + 0.4972 + 0.0055 = 0.9999`，页面最后一行显示「累计 99.99%」，看着像漏了一行。改成 `cumulativeSeconds += seconds; ratio = round4(cumulativeSeconds / denom)` 后最后一行恒为 1.0。凡「逐行累计到 100%」的展示（帕累托、堆叠占比、进度条合计）都别信任浮点逐项相加
+119. **`@change` 里读 `props` 的过滤条件，要先 `nextTick` 再发请求**：M35 停机原因页「显示停用」开关用 `:extra-query="{ includeDisabled }"` 传给子组件 `CrudList`，`@change` 立刻 `load()` 时**父组件的 props 还没更新**，查回来仍是「不含停用」的列表——表现为「打开了开关但停用的行还是不出现」，接口返回也完全正常，只有抓请求参数才看得出。规则：事件里要用「刚改的状态」去查，先 `await nextTick()`
+120. **折叠的子菜单项不在 `innerText` 里，浏览器回归断言侧栏入口要按 DOM 数量判断**：Element Plus 的 `el-sub-menu` 收起时子项在 DOM 里但 `display:none`，而 `innerText` **只返回可见文本**，于是「侧栏有停机原因入口」这条断言在功能完全正常时也会 FAIL。改用 `page.locator('li.el-menu-item', { hasText: '停机原因' }).count() > 0`；同理凡是「元素存在但可能被折叠/隐藏」的断言，都别用整页文本
+121. **两个报表对同一段时间的同一名词给了两个数字时，必须在接口 `note` 里写清口径差**：`/report/equipment-oee` 把「没采集到的时间」算进 idle，`/report/equipment-loss` 把它单列「未采集缺口」，真机同一天 OEE idle 392 而损失页 idle 49（down 都是 70，可以对齐）。两个数字都不错，但用户不知道就会认定其中一个是 bug（与坑 62「两套账龄表给两个数字」同一类）。做法：可对账的字段严格相等（`downMinutes`），不可对账的字段在 `note` 里点名说明差异来源
 
 ## 8. AI 开发工作流约定
 

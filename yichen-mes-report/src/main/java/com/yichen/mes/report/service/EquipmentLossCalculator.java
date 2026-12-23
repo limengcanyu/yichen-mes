@@ -1,0 +1,286 @@
+package com.yichen.mes.report.service;
+
+import com.yichen.mes.common.LossCategory;
+import com.yichen.mes.report.dto.EquipmentLossResult;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 设备损失瀑布 + 停机原因帕累托（M35 纯计算，便于单测）。
+ *
+ * <p>口径（ISO 22400 / TEEP 思路，MES 没有班次日历，所以「计划停机」只认主数据 planned=true）：
+ * <pre>
+ * 日历 = 计划停机 + 停机损失（设备侧/外部/未分类/微停）+ 闲置 + 未采集缺口 + 运行
+ * 可用 = 日历 − 计划停机
+ * 净运行 = 运行 × 性能；合格品时间 = 净运行 × 质量
+ * </pre>
+ * 每一层都用**秒**累加、只在输出时换算成分钟，避免多次取整把瀑布算得对不上。
+ */
+public final class EquipmentLossCalculator {
+
+    /** 帕累托里的系统行编码（不落主数据） */
+    public static final String UNCLASSIFIED = "UNCLASSIFIED";
+    public static final String MICRO_STOP = "MICRO_STOP";
+
+    public static final String DEFAULT_NOTE =
+            "瀑布按设备采集的真实状态区间计算：计划停机（主数据勾了「计划停机」的原因）从可用时间里扣除，"
+                    + "闲置与未采集缺口单独列出而不是悄悄算成停机；未分类停机不计入设备故障。"
+                    + "本页「闲置」只算采集到的 IDLE 时段，没采集到的时间进「未采集缺口」；"
+                    + "设备 OEE 页把两者都算闲置，所以那边 idle 更大、down 与本页一致。";
+
+    private EquipmentLossCalculator() {
+    }
+
+    /** 状态区间（reasonCode 为空=未分类） */
+    public record SpanRow(Long equipmentId, String state, String reasonCode,
+                          LocalDateTime start, LocalDateTime end) {
+    }
+
+    /** 原因主数据 */
+    public record ReasonInfo(String code, String name, String lossCategory, boolean planned) {
+    }
+
+    public static EquipmentLossResult compute(int equipmentCount,
+                                              LocalDateTime from,
+                                              LocalDateTime to,
+                                              List<SpanRow> spans,
+                                              Map<String, ReasonInfo> reasons,
+                                              BigDecimal qualifiedQty,
+                                              BigDecimal scrapQty,
+                                              BigDecimal idealMinutes,
+                                              int minStopSeconds,
+                                              String note) {
+        long windowSeconds = Math.max(0, Duration.between(from, to).getSeconds());
+        long effectiveCount = Math.max(0, equipmentCount);
+        long calendarSeconds = windowSeconds * effectiveCount;
+
+        long planned = 0, downEquip = 0, downExternal = 0, downUnclassified = 0, downMicro = 0;
+        long idle = 0, run = 0;
+        int unclassifiedCount = 0, microCount = 0;
+        boolean overlapDetected = false;
+        Map<String, long[]> reasonAgg = new LinkedHashMap<>(); // code -> [seconds, count]
+        Map<String, ReasonInfo> reasonMap = reasons == null ? Map.of() : reasons;
+
+        if (spans != null) {
+            for (SpanRow span : spans) {
+                long seconds = overlapSeconds(span.start(), span.end(), from, to);
+                if (seconds <= 0) {
+                    continue;
+                }
+                String state = span.state() == null ? "" : span.state();
+                switch (state) {
+                    case "RUNNING" -> run += seconds;
+                    case "DOWN" -> {
+                        String code = span.reasonCode() == null || span.reasonCode().isBlank()
+                                ? null : span.reasonCode().trim();
+                        ReasonInfo info = code == null ? null : reasonMap.get(code);
+                        if (info == null) {
+                            // 未分类（含「原因已被删除」这种历史脏数据）：不猜成设备故障
+                            if (seconds <= Math.max(0, minStopSeconds)) {
+                                downMicro += seconds;
+                                microCount++;
+                            } else {
+                                downUnclassified += seconds;
+                                unclassifiedCount++;
+                            }
+                        } else if (info.planned()) {
+                            planned += seconds;
+                        } else {
+                            long[] agg = reasonAgg.computeIfAbsent(code, k -> new long[2]);
+                            agg[0] += seconds;
+                            agg[1]++;
+                            if (LossCategory.EXTERNAL.name().equals(info.lossCategory())) {
+                                downExternal += seconds;
+                            } else {
+                                downEquip += seconds;
+                            }
+                        }
+                    }
+                    default -> idle += seconds;
+                }
+            }
+        }
+
+        long downLossSeconds = downEquip + downExternal + downUnclassified + downMicro;
+        long downTotalSeconds = planned + downLossSeconds;
+        long availableSeconds = calendarSeconds - planned;
+        long missingSeconds = calendarSeconds - (planned + downLossSeconds + idle + run);
+        if (missingSeconds < 0) {
+            // 区间重叠（同一设备两条开区间）会让合计超出日历：按 0 处理并明示，不悄悄吞掉
+            overlapDetected = true;
+            missingSeconds = 0;
+        }
+
+        BigDecimal good = qualifiedQty == null ? BigDecimal.ZERO : qualifiedQty;
+        BigDecimal scrap = scrapQty == null ? BigDecimal.ZERO : scrapQty;
+        BigDecimal ideal = idealMinutes == null ? BigDecimal.ZERO : idealMinutes;
+
+        long runMinutes = run / 60;
+        Double performanceRaw = run > 0 && ideal.signum() > 0
+                ? round4(ideal.doubleValue() / runMinutes) : null;
+        Double performance = performanceRaw == null ? null : Math.min(1d, performanceRaw);
+        BigDecimal totalQty = good.add(scrap);
+        Double quality = totalQty.signum() > 0
+                ? round4(good.doubleValue() / totalQty.doubleValue()) : null;
+
+        // 性能/质量缺失时的口径：没有标准工时→不算降速（净运行=运行）；没有产出→合格品时间为 0
+        long netRunMinutes = performance == null
+                ? runMinutes : Math.round(runMinutes * performance);
+        long goodMinutes = quality == null
+                ? 0 : Math.round(netRunMinutes * quality);
+        long speedLoss = runMinutes - netRunMinutes;
+        long qualityLoss = netRunMinutes - goodMinutes;
+
+        long availabilityDenominator = run + downTotalSeconds;
+        Double availability = availabilityDenominator > 0
+                ? round4((double) run / availabilityDenominator) : null;
+        Double oee = availability != null && performance != null && quality != null
+                ? round4(availability * performance * quality) : null;
+        Double utilization = windowSeconds > 0 && effectiveCount > 0
+                ? round4((double) run / (double) (windowSeconds * effectiveCount)) : null;
+
+        long calendarMinutes = calendarSeconds / 60;
+        long plannedMinutes = planned / 60;
+        long downTotalMinutes = downTotalSeconds / 60;
+        long downLossMinutes = downLossSeconds / 60;
+        long equipMinutes = downEquip / 60;
+        long externalMinutes = downExternal / 60;
+        long unclassifiedMinutes = downUnclassified / 60;
+        long microMinutes = downMicro / 60;
+        long idleMinutes = idle / 60;
+        long missingMinutes = missingSeconds / 60;
+        long availableMinutes = availableSeconds / 60;
+
+        var summary = new EquipmentLossResult.Summary(
+                calendarMinutes, plannedMinutes, availableMinutes,
+                downTotalMinutes, downLossMinutes,
+                equipMinutes, externalMinutes, unclassifiedMinutes, microMinutes,
+                idleMinutes, missingMinutes, runMinutes, netRunMinutes, goodMinutes,
+                availability, performance, performanceRaw, quality, oee, utilization);
+
+        List<EquipmentLossResult.Step> waterfall = new ArrayList<>();
+        waterfall.add(new EquipmentLossResult.Step("CALENDAR", "日历时间", calendarMinutes, 0));
+        waterfall.add(new EquipmentLossResult.Step("PLANNED", "计划停机", plannedMinutes, 1));
+        waterfall.add(new EquipmentLossResult.Step("AVAILABLE", "可用时间", availableMinutes, 0));
+        waterfall.add(new EquipmentLossResult.Step("DOWN", "停机损失", downLossMinutes, 1));
+        waterfall.add(new EquipmentLossResult.Step("DOWN_EQUIPMENT", "其中设备侧", equipMinutes, 2));
+        waterfall.add(new EquipmentLossResult.Step("DOWN_EXTERNAL", "其中外部因素", externalMinutes, 2));
+        waterfall.add(new EquipmentLossResult.Step("DOWN_UNCLASSIFIED", "其中未分类", unclassifiedMinutes, 2));
+        waterfall.add(new EquipmentLossResult.Step("DOWN_MICRO", "其中微停", microMinutes, 2));
+        waterfall.add(new EquipmentLossResult.Step("IDLE", "闲置", idleMinutes, 1));
+        waterfall.add(new EquipmentLossResult.Step("MISSING", "未采集缺口", missingMinutes, 1));
+        waterfall.add(new EquipmentLossResult.Step("RUN", "运行时间", runMinutes, 0));
+        waterfall.add(new EquipmentLossResult.Step("SPEED", "降速损失", speedLoss, 1));
+        waterfall.add(new EquipmentLossResult.Step("NET_RUN", "净运行时间", netRunMinutes, 0));
+        waterfall.add(new EquipmentLossResult.Step("QUALITY", "质量损失", qualityLoss, 1));
+        waterfall.add(new EquipmentLossResult.Step("GOOD", "合格品时间", goodMinutes, 0));
+
+        // 帕累托：按原因聚合 + 未分类 + 微停；分母 = 全部停机损失，合计 100%
+        List<EquipmentLossResult.Pareto> pareto = new ArrayList<>();
+        long denom = downLossSeconds;
+        List<Map.Entry<String, long[]>> entries = new ArrayList<>(reasonAgg.entrySet());
+        entries.sort(Comparator
+                .comparingLong((Map.Entry<String, long[]> e) -> e.getValue()[0]).reversed()
+                .thenComparing(Map.Entry::getKey));
+        long cumulativeSeconds = 0;
+        for (Map.Entry<String, long[]> e : entries) {
+            ReasonInfo info = reasonMap.get(e.getKey());
+            long seconds = e.getValue()[0];
+            int count = (int) e.getValue()[1];
+            double ratio = denom > 0 ? round4((double) seconds / denom) : 0d;
+            // 累计按「累计秒数 / 分母」算，不用 ratio 逐项相加：小尾项累加会停在 99.99% 而不是 100%
+            cumulativeSeconds += seconds;
+            double cumulative = denom > 0 ? round4((double) cumulativeSeconds / denom) : 0d;
+            pareto.add(new EquipmentLossResult.Pareto(
+                    e.getKey(),
+                    info == null || info.name() == null ? e.getKey() : info.name(),
+                    info == null ? null : info.lossCategory(),
+                    info == null ? null : LossCategory.labelOf(info.lossCategory()),
+                    false, seconds / 60, seconds, count, ratio, cumulative));
+        }
+        if (downUnclassified > 0) {
+            double ratio = denom > 0 ? round4((double) downUnclassified / denom) : 0d;
+            cumulativeSeconds += downUnclassified;
+            double cumulative = denom > 0 ? round4((double) cumulativeSeconds / denom) : 0d;
+            pareto.add(new EquipmentLossResult.Pareto(UNCLASSIFIED, "未分类停机", null, "未分类",
+                    false, unclassifiedMinutes, downUnclassified, unclassifiedCount, ratio, cumulative));
+        }
+        if (downMicro > 0) {
+            double ratio = denom > 0 ? round4((double) downMicro / denom) : 0d;
+            cumulativeSeconds += downMicro;
+            double cumulative = denom > 0 ? round4((double) cumulativeSeconds / denom) : 0d;
+            pareto.add(new EquipmentLossResult.Pareto(MICRO_STOP,
+                    "微停（≤" + Math.max(0, minStopSeconds) + " 秒）", null, "微停",
+                    false, microMinutes, downMicro, microCount, ratio, cumulative));
+        }
+
+        List<EquipmentLossResult.CategoryTotal> byCategory = new ArrayList<>();
+        Map<String, Long> categorySeconds = new LinkedHashMap<>();
+        for (Map.Entry<String, long[]> e : entries) {
+            ReasonInfo info = reasonMap.get(e.getKey());
+            String category = info == null || info.lossCategory() == null
+                    ? LossCategory.EXTERNAL.name() : info.lossCategory();
+            categorySeconds.merge(category, e.getValue()[0], Long::sum);
+        }
+        for (LossCategory c : LossCategory.values()) {
+            Long seconds = categorySeconds.get(c.name());
+            if (seconds != null && seconds > 0) {
+                byCategory.add(new EquipmentLossResult.CategoryTotal(c.name(), c.label(), seconds / 60));
+            }
+        }
+        if (downUnclassified > 0) {
+            byCategory.add(new EquipmentLossResult.CategoryTotal(UNCLASSIFIED, "未分类", unclassifiedMinutes));
+        }
+        if (downMicro > 0) {
+            byCategory.add(new EquipmentLossResult.CategoryTotal(MICRO_STOP, "微停", microMinutes));
+        }
+
+        double unclassifiedRatio = denom > 0 ? round4((double) downUnclassified / denom) : 0d;
+        var unclassified = new EquipmentLossResult.Unclassified(
+                unclassifiedMinutes, unclassifiedCount, unclassifiedRatio);
+
+        StringBuilder noteText = new StringBuilder(note == null || note.isBlank() ? DEFAULT_NOTE : note);
+        if (overlapDetected) {
+            noteText.append(" 检测到同一设备存在重叠状态区间，未采集缺口按 0 处理，请核对采集写入。");
+        }
+        return new EquipmentLossResult(from.toLocalDate().toString(), to.toLocalDate().toString(),
+                summary, waterfall, pareto, byCategory, unclassified, (int) effectiveCount,
+                collectedCount(spans), noteText.toString());
+    }
+
+    /** 区间与窗口的交集秒数；开区间按 to 收口 */
+    static long overlapSeconds(LocalDateTime start, LocalDateTime end, LocalDateTime from, LocalDateTime to) {
+        if (start == null) {
+            return 0;
+        }
+        LocalDateTime s = start.isBefore(from) ? from : start;
+        LocalDateTime e = end == null ? to : (end.isAfter(to) ? to : end);
+        if (!e.isAfter(s)) {
+            return 0;
+        }
+        return Duration.between(s, e).getSeconds();
+    }
+
+    private static int collectedCount(List<SpanRow> spans) {
+        if (spans == null || spans.isEmpty()) {
+            return 0;
+        }
+        return (int) spans.stream()
+                .map(SpanRow::equipmentId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .count();
+    }
+
+    private static double round4(double v) {
+        return BigDecimal.valueOf(v).setScale(4, RoundingMode.HALF_UP).doubleValue();
+    }
+}

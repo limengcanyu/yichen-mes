@@ -171,7 +171,8 @@ public class ReportRepository {
     public List<EquipmentSpanRow> equipmentSpans(long tenantId, LocalDateTime from, LocalDateTime to,
                                                  Long equipmentId) {
         String sql = """
-                SELECT s.equipment_id, e.code AS equipment_code, s.state, s.start_time, s.end_time
+                SELECT s.equipment_id, e.code AS equipment_code, s.state, s.reason_code,
+                       s.start_time, s.end_time
                 FROM dev_state_span s
                 LEFT JOIN base_equipment e ON e.id = s.equipment_id AND e.deleted = FALSE
                 WHERE s.tenant_id = :tenantId AND s.deleted = FALSE
@@ -190,6 +191,7 @@ public class ReportRepository {
                         rs.getLong("equipment_id"),
                         rs.getString("equipment_code"),
                         rs.getString("state"),
+                        rs.getString("reason_code"),
                         rs.getTimestamp("start_time") == null ? null : rs.getTimestamp("start_time").toLocalDateTime(),
                         rs.getTimestamp("end_time") == null ? null : rs.getTimestamp("end_time").toLocalDateTime()));
     }
@@ -223,6 +225,38 @@ public class ReportRepository {
                         rs.getBigDecimal("ideal_minutes")));
     }
 
+    /** 停机原因主数据（M35）：帕累托的名称与分类都从这里取，区间只存 code */
+    public List<StopReasonRow> stopReasons(long tenantId) {
+        String sql = """
+                SELECT code, name, loss_category, planned FROM dev_stop_reason
+                WHERE tenant_id = :tenantId AND deleted = FALSE
+                ORDER BY sort_no, code
+                """;
+        return jdbc.query(sql, new MapSqlParameterSource("tenantId", tenantId),
+                (rs, i) -> new StopReasonRow(
+                        rs.getString("code"),
+                        rs.getString("name"),
+                        rs.getString("loss_category"),
+                        rs.getBoolean("planned")));
+    }
+
+    /** 参与统计的设备数（日历时间的乘数）；指定设备时只看它 */
+    public long equipmentCount(long tenantId, Long equipmentId) {
+        String sql = """
+                SELECT COUNT(1) FROM base_equipment
+                WHERE tenant_id = :tenantId AND deleted = FALSE
+                  AND (:equipmentId IS NULL OR id = :equipmentId)
+                """;
+        Long count = jdbc.queryForObject(sql,
+                new MapSqlParameterSource("tenantId", tenantId)
+                        .addValue("equipmentId", equipmentId, java.sql.Types.BIGINT),
+                Long.class);
+        return count == null ? 0 : count;
+    }
+
+    public record StopReasonRow(String code, String name, String lossCategory, Boolean planned) {
+    }
+
     /** 设备基础信息（只取参与统计的那些） */
     public List<EquipmentInfoRow> equipmentInfos(long tenantId, List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
@@ -237,7 +271,7 @@ public class ReportRepository {
                 (rs, i) -> new EquipmentInfoRow(rs.getLong("id"), rs.getString("code"), rs.getString("name")));
     }
 
-    public record EquipmentSpanRow(Long equipmentId, String equipmentCode, String state,
+    public record EquipmentSpanRow(Long equipmentId, String equipmentCode, String state, String reasonCode,
                                    LocalDateTime start, LocalDateTime end) {
     }
 

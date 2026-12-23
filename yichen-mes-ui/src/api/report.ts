@@ -16,6 +16,9 @@ export const reportApi = {
   /** 设备状态区间（OEE 明细抽屉） */
   equipmentSpans: (params: { equipmentId: number | string; from?: string; to?: string }) =>
     request.get(`${base}/equipment-spans`, { params }),
+  /** 设备损失瀑布 + 停机原因帕累托（M35） */
+  equipmentLoss: (params: { from?: string; to?: string; equipmentId?: number | string; minStopSeconds?: number }) =>
+    request.get(`${base}/equipment-loss`, { params }),
   /** 可做 SPC 分析的检验项 */
   spcItems: () => request.get(`${base}/spc/items`),
   /** SPC 单值控制图 + Cp/Cpk */

@@ -2,6 +2,7 @@ package com.yichen.mes.report.controller;
 
 import com.yichen.mes.common.Result;
 import com.yichen.mes.report.dto.DashboardOverview;
+import com.yichen.mes.report.dto.EquipmentLossResult;
 import com.yichen.mes.report.dto.EquipmentOeeResult;
 import com.yichen.mes.report.dto.EquipmentSpanView;
 import com.yichen.mes.report.dto.OeeResult;
@@ -51,6 +52,16 @@ public class ReportController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate to,
             @RequestParam(required = false) Long equipmentId) {
         return Result.ok(reportService.equipmentOee(from, to, equipmentId));
+    }
+
+    /** 设备损失瀑布 + 停机原因帕累托（M35） */
+    @GetMapping("/equipment-loss")
+    public Result<EquipmentLossResult> equipmentLoss(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) java.time.LocalDate to,
+            @RequestParam(required = false) Long equipmentId,
+            @RequestParam(defaultValue = "60") int minStopSeconds) {
+        return Result.ok(reportService.equipmentLoss(from, to, equipmentId, minStopSeconds));
     }
 
     /** 设备状态区间（设备 OEE 明细抽屉） */

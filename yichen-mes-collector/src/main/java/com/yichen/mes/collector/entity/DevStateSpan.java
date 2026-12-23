@@ -28,4 +28,13 @@ public class DevStateSpan extends BaseEntity {
 
     /** SIGNAL=采集上报 / MANUAL=人工补录（预留） */
     private String source;
+
+    /** 停机原因编码（M35）：空=未分类；只有 DOWN 区间允许补 */
+    private String reasonCode;
+
+    /** 补录人；采集写入时为空 */
+    private Long reasonUpdatedBy;
+
+    /** 补录时间；同一原因重复补录不刷新 */
+    private java.time.LocalDateTime reasonUpdatedTime;
 }

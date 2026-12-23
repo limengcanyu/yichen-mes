@@ -30,5 +30,18 @@ export const collectorApi = {
   updatePoint: (id: number | string, data: any) => request.put(`${base}/points/${id}`, data),
   removePoint: (id: number | string) => request.delete(`${base}/points/${id}`),
   changePointStatus: (id: number | string, status: string) =>
-    request.put(`${base}/points/${id}/status`, null, { params: { status } })
+    request.put(`${base}/points/${id}/status`, null, { params: { status } }),
+
+  // M35 停机原因主数据 + 给停机区间补原因
+  stopReasons: (includeDisabled = false) =>
+    request.get(`${base}/stop-reasons`, { params: { includeDisabled } }),
+  createStopReason: (data: any) => request.post(`${base}/stop-reasons`, data),
+  updateStopReason: (id: number | string, data: any) => request.put(`${base}/stop-reasons/${id}`, data),
+  removeStopReason: (id: number | string) => request.delete(`${base}/stop-reasons/${id}`),
+  /** 给 DOWN 区间补原因；同原因重复补录幂等 */
+  assignSpanReason: (spanId: number | string, reasonCode: string) =>
+    request.put(`${base}/spans/${spanId}/reason`, { reasonCode }),
+  /** 未分类的停机区间（窗口内） */
+  unclassifiedSpans: (params: { from?: string; to?: string; limit?: number }) =>
+    request.get(`${base}/spans/unclassified`, { params })
 }

@@ -20,6 +20,7 @@
           <el-menu-item v-if="hasPermission('base:bom')" index="/base/bom">制造 BOM</el-menu-item>
           <el-menu-item v-if="hasPermission('base:calendar')" index="/base/calendars">工作日历</el-menu-item>
           <el-menu-item v-if="hasPermission('collector:device')" index="/collector/devices">设备接入</el-menu-item>
+          <el-menu-item v-if="hasPermission('collector:stop-reason')" index="/collector/stop-reasons">停机原因</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="hasPermission('exe:manage')" index="execution">
           <template #title><el-icon><Tickets /></el-icon><span>生产执行</span></template>
@@ -45,6 +46,7 @@
           <template #title><el-icon><TrendCharts /></el-icon><span>报表分析</span></template>
           <el-menu-item v-if="hasPermission('rpt:board')" index="/report/board">车间看板</el-menu-item>
           <el-menu-item v-if="hasPermission('rpt:oee')" index="/report/oee">OEE 分析</el-menu-item>
+          <el-menu-item v-if="hasPermission('rpt:oee')" index="/report/equipment-loss">损失分析</el-menu-item>
           <el-menu-item v-if="hasPermission('rpt:spc')" index="/report/spc">SPC 控制图</el-menu-item>
         </el-sub-menu>
       </el-menu>

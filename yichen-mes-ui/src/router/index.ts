@@ -28,6 +28,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'base/bom', component: () => import('@/views/base/Bom.vue'), meta: { title: '制造 BOM', permission: 'base:bom' } },
       { path: 'base/calendars', component: () => import('@/views/base/Calendar.vue'), meta: { title: '工作日历', permission: 'base:calendar' } },
       { path: 'collector/devices', component: () => import('@/views/collector/DeviceList.vue'), meta: { title: '设备接入', permission: 'collector:device' } },
+      { path: 'collector/stop-reasons', component: () => import('@/views/collector/StopReasonPanel.vue'), meta: { title: '停机原因', permission: 'collector:stop-reason' } },
       { path: 'execution/wo', component: () => import('@/views/execution/WorkOrder.vue'), meta: { title: '工单管理', permission: 'exe:workorder' } },
       { path: 'execution/requirements', component: () => import('@/views/execution/Requirement.vue'), meta: { title: '需求汇总', permission: 'exe:workorder' } },
       { path: 'execution/mrp', component: () => import('@/views/execution/Mrp.vue'), meta: { title: 'MRP 需求', permission: 'exe:workorder' } },
@@ -41,6 +42,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'quality/inspection', component: () => import('@/views/quality/Inspection.vue'), meta: { title: '检验管理', permission: 'qua:inspection' } },
       { path: 'report/board', component: () => import('@/views/report/Board.vue'), meta: { title: '车间看板', permission: 'rpt:board' } },
       { path: 'report/oee', component: () => import('@/views/report/Analysis.vue'), meta: { title: 'OEE 分析', permission: 'rpt:oee' } },
+      { path: 'report/equipment-loss', component: () => import('@/views/report/EquipmentLoss.vue'), meta: { title: '损失分析', permission: 'rpt:oee' } },
       { path: 'report/spc', component: () => import('@/views/report/Analysis.vue'), meta: { title: 'SPC 控制图', permission: 'rpt:spc' } }
     ]
   }

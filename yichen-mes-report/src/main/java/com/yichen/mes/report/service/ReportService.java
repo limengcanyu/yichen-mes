@@ -2,6 +2,7 @@ package com.yichen.mes.report.service;
 
 import com.yichen.mes.framework.config.TenantContext;
 import com.yichen.mes.report.dto.DashboardOverview;
+import com.yichen.mes.report.dto.EquipmentLossResult;
 import com.yichen.mes.report.dto.EquipmentOeeRow;
 import com.yichen.mes.report.dto.EquipmentOeeResult;
 import com.yichen.mes.report.dto.EquipmentSpanView;
@@ -12,6 +13,7 @@ import com.yichen.mes.report.repository.ReportRepository;
 import com.yichen.mes.report.repository.ReportRepository.EquipmentInfoRow;
 import com.yichen.mes.report.repository.ReportRepository.EquipmentOutputRow;
 import com.yichen.mes.report.repository.ReportRepository.EquipmentSpanRow;
+import com.yichen.mes.report.repository.ReportRepository.StopReasonRow;
 import com.yichen.mes.report.repository.ReportRepository.OeeTaskRow;
 import com.yichen.mes.report.repository.ReportRepository.SpcPointRow;
 import lombok.RequiredArgsConstructor;
@@ -23,6 +25,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -172,6 +175,57 @@ public class ReportService {
         // 窗口展示用请求的日期，计算用收口后的时间
         return new EquipmentOeeResult(start.toString(), end.toString(),
                 result.summary(), result.rows(), result.note());
+    }
+
+    /**
+     * 设备损失瀑布 + 停机原因帕累托（M35）。
+     *
+     * <p>与 {@link #equipmentOee} 用同一批状态区间：{@code summary.downMinutes} 两者相等（可对账），
+     * 区别只在这里把 DOWN 拆成 planned / 设备侧 / 外部 / 未分类 / 微停。
+     */
+    public EquipmentLossResult equipmentLoss(LocalDate fromDate, LocalDate toDate, Long equipmentId,
+                                             int minStopSeconds) {
+        long tenantId = currentTenant();
+        LocalDate today = LocalDate.now();
+        LocalDate end = toDate == null ? today : toDate;
+        LocalDate start = fromDate == null ? end.minusDays(6) : fromDate;
+        if (start.isAfter(end)) {
+            LocalDate tmp = start;
+            start = end;
+            end = tmp;
+        }
+        LocalDateTime from = start.atStartOfDay();
+        LocalDateTime to = end.plusDays(1).atStartOfDay();
+        LocalDateTime effectiveTo = to.isAfter(LocalDateTime.now()) ? LocalDateTime.now() : to;
+
+        int equipmentCount = (int) repository.equipmentCount(tenantId, equipmentId);
+
+        Map<String, EquipmentLossCalculator.ReasonInfo> reasons = new HashMap<>();
+        for (StopReasonRow r : repository.stopReasons(tenantId)) {
+            reasons.put(r.code(), new EquipmentLossCalculator.ReasonInfo(
+                    r.code(), r.name(), r.lossCategory(), Boolean.TRUE.equals(r.planned())));
+        }
+
+        List<EquipmentLossCalculator.SpanRow> spanRows = new ArrayList<>();
+        for (EquipmentSpanRow r : repository.equipmentSpans(tenantId, from, effectiveTo, equipmentId)) {
+            spanRows.add(new EquipmentLossCalculator.SpanRow(
+                    r.equipmentId(), r.state(), r.reasonCode(), r.start(), r.end()));
+        }
+
+        BigDecimal good = BigDecimal.ZERO;
+        BigDecimal scrapTotal = BigDecimal.ZERO;
+        BigDecimal ideal = BigDecimal.ZERO;
+        for (EquipmentOutputRow r : repository.equipmentOutput(tenantId, from, to)) {
+            if (equipmentId != null && !equipmentId.equals(r.equipmentId())) {
+                continue;
+            }
+            good = good.add(r.qualifiedQty() == null ? BigDecimal.ZERO : r.qualifiedQty());
+            scrapTotal = scrapTotal.add(r.scrapQty() == null ? BigDecimal.ZERO : r.scrapQty());
+            ideal = ideal.add(r.idealMinutes() == null ? BigDecimal.ZERO : r.idealMinutes());
+        }
+
+        return EquipmentLossCalculator.compute(equipmentCount, from, effectiveTo, spanRows, reasons,
+                good, scrapTotal, ideal, minStopSeconds, null);
     }
 
     /** 设备状态区间明细（页面抽屉） */
