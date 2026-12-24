@@ -70,9 +70,15 @@ public class MaterialIssueHandler {
             request.setMaterialId(line.getMaterialId());
             request.setWarehouseId(warehouseId);
             request.setQuantity(quantity);
+            // M67：批次与号都要带——不带批次 ERP 会按 FIFO 自挑，MES 页面写着 B-01、ERP 记着 B-02；
+            // 不带号则序列号物料必被 10001 拒（既有缺陷，本里程碑一并修）
+            request.setBatchNo(line.getBatchNo());
+            request.setSerialNos(line.getSerialNos());
             request.setExternalNo(payload.getIssueDocNo());
             request.setRemark("MES 领料出库，工单 " + defaultString(payload.getWorkOrderDocNo())
-                    + (StringUtils.hasText(line.getBatchNo()) ? "，批次 " + line.getBatchNo() : ""));
+                    + (StringUtils.hasText(line.getBatchNo()) ? "，批次 " + line.getBatchNo() : "")
+                    + (StringUtils.hasText(line.getSerialNos())
+                        ? "，序列号 " + line.getSerialNos() : ""));
 
             StockWriteResponse response = client.outbound(request);
             bizNos.add(response.getBizNo());

@@ -38,6 +38,13 @@ public class MaterialIssueLine extends BaseEntity {
 
     private String batchNo;
 
+    /**
+     * M67：序列号物料本次发出的号（逗号分隔），个数恒等于 {@code issueQty}。
+     * <p>批次物料为空；序列号物料不占本地 {@code tr_batch}（号的在库量权威在 ERP），
+     * 所以这一列是 MES 侧唯一的「领了哪几件」记录。
+     */
+    private String serialNos;
+
     /** 已发成本（M21-B）：ERP 出库回传 costAmount，一行只出库一次，覆盖写 */
     private BigDecimal issuedCostAmount;
 

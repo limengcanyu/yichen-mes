@@ -17,6 +17,8 @@ import com.yichen.mes.execution.mapper.MaterialScrapLineMapper;
 import com.yichen.mes.execution.mapper.MaterialScrapMapper;
 import com.yichen.mes.execution.service.MaterialScrapService;
 import com.yichen.mes.execution.statemachine.States;
+import com.yichen.mes.execution.support.SerialIssueSupport;
+import com.yichen.mes.execution.support.SerialNos;
 import com.yichen.mes.execution.trace.MaterialConsumePort;
 import com.yichen.mes.framework.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
@@ -30,7 +32,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 生产报废实现（M20）：领出来的料坏了 → 记账为消耗。
@@ -54,6 +58,7 @@ public class MaterialScrapServiceImpl extends ServiceImpl<MaterialScrapMapper, M
     private final MaterialIssueLineMapper issueLineMapper;
     private final MaterialScrapLineMapper scrapLineMapper;
     private final MaterialConsumePort consumePort;
+    private final SerialIssueSupport serialIssueSupport;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -70,8 +75,11 @@ public class MaterialScrapServiceImpl extends ServiceImpl<MaterialScrapMapper, M
             throw new BusinessException(ErrorCode.PARAM_ERROR, "至少需要一行报废明细");
         }
 
-        // 先整体校验（归属、数量、可报废量、原因），任何一行不合法都不落任何副作用
+        // 先整体校验（归属、数量、可报废量、原因、按号），任何一行不合法都不落任何副作用
         List<MaterialIssueLine> issueLines = new ArrayList<>();
+        List<String> lineSerialNos = new ArrayList<>();
+        // M67：同一张报废单里一个号只能报一次（跨行也算）
+        Set<String> usedSerials = new LinkedHashSet<>();
         for (MaterialScrapRequest.Line line : request.getLines()) {
             MaterialIssueLine issueLine = line.getIssueLineId() == null
                     ? null : issueLineMapper.selectById(line.getIssueLineId());
@@ -83,6 +91,14 @@ public class MaterialScrapServiceImpl extends ServiceImpl<MaterialScrapMapper, M
                     && !"RETURNED".equals(issueLine.getStatus())) {
                 throw new BusinessException(ErrorCode.MATERIAL_SCRAP_EXCEEDED,
                         "领料行 " + issueLine.getLineNo() + " 未发放，不能报废");
+            }
+            // M67：序列号物料的报废必须点在具体号上，数量由号数决定
+            String serialNos = serialIssueSupport.resolveForWriteOff(issueLine, line.getSerialNos(),
+                    usedSerials, "报废");
+            if (serialNos != null) {
+                List<String> parsed = SerialNos.parse(serialNos);
+                serialIssueSupport.assertCountMatch(parsed, line.getQty(), label(issueLine));
+                line.setQty(BigDecimal.valueOf(parsed.size()));
             }
             BigDecimal qty = line.getQty();
             if (qty == null || qty.compareTo(BigDecimal.ZERO) <= 0) {
@@ -99,6 +115,7 @@ public class MaterialScrapServiceImpl extends ServiceImpl<MaterialScrapMapper, M
                                 + " 不在可选范围（" + ScrapReasons.allowedText() + "）");
             }
             issueLines.add(issueLine);
+            lineSerialNos.add(serialNos);
         }
 
         MaterialScrap header = new MaterialScrap();
@@ -128,11 +145,12 @@ public class MaterialScrapServiceImpl extends ServiceImpl<MaterialScrapMapper, M
             line.setMaterialId(issueLine.getMaterialId());
             line.setMaterialCode(issueLine.getMaterialCode());
             line.setBatchId(issueLine.getBatchId());
+            line.setSerialNos(lineSerialNos.get(i));
             line.setQty(req.getQty());
             line.setScrapReason(reason);
             line.setRemark(req.getRemark());
-            // 只写谱系边：不动批次余量，也不推 ERP
-            if (issueLine.getBatchId() != null) {
+            // 只写谱系边：不动批次余量，也不推 ERP；序列号物料本地无批次桶（D3），不写边
+            if (issueLine.getBatchId() != null && line.getSerialNos() == null) {
                 String batchNo = consumePort.scrapForIssue(issueLine.getBatchId(), issueLine.getMaterialId(),
                         req.getQty(), issue.getWorkOrderId(), issueLine.getOperationTaskId(),
                         "报废 " + header.getDocNo() + " " + ScrapReasons.label(reason));
@@ -169,7 +187,7 @@ public class MaterialScrapServiceImpl extends ServiceImpl<MaterialScrapMapper, M
         List<MaterialScrapLine> lines = scrapLineMapper.selectList(Wrappers.<MaterialScrapLine>lambdaQuery()
                 .eq(MaterialScrapLine::getScrapId, scrapId).orderByAsc(MaterialScrapLine::getLineNo));
         for (MaterialScrapLine line : lines) {
-            if (line.getBatchId() != null) {
+            if (line.getBatchId() != null && line.getSerialNos() == null) {
                 consumePort.reverseScrapForIssue(line.getBatchId(), line.getMaterialId(), line.getQty(),
                         header.getWorkOrderId(), null, "报废冲销 " + header.getDocNo());
             }

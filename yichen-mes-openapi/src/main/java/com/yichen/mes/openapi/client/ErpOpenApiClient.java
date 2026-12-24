@@ -16,6 +16,7 @@ import com.yichen.mes.openapi.dto.ErpRequisitionResponse;
 import com.yichen.mes.openapi.dto.ErpSalesItemDto;
 import com.yichen.mes.openapi.dto.ErpSalesPromiseRequest;
 import com.yichen.mes.openapi.dto.ErpSalesPromiseResponse;
+import com.yichen.mes.openapi.dto.ErpSerialDto;
 import com.yichen.mes.openapi.dto.ErpStockDto;
 import com.yichen.mes.openapi.dto.ErpStockSummaryDto;
 import com.yichen.mes.openapi.dto.QualityReleaseRequest;
@@ -100,6 +101,7 @@ public class ErpOpenApiClient {
 
     /** 按物料汇总库存（ERP 读接口，scope inventory:read，M24-B） */
     static final String STOCK_SUMMARY_PATH = "/api/v1/open/v1/inventory/stock-summary";
+    static final String SERIALS_PATH = "/api/v1/open/v1/inventory/serials";
 
     /** 库存汇总单批上限（与 ERP 契约一致）与最多批数：防止物料爆炸时无限请求 */
     private static final int STOCK_SUMMARY_BATCH = 50;
@@ -306,6 +308,31 @@ public class ErpOpenApiClient {
             }
         }
         return all;
+    }
+
+    /**
+     * 拉某物料在某仓、还有量的序列号（M67）。空列表表示「不按号管理 / 本仓没号」，
+     * 两种情况都不算错——弹窗只需显示「无可选号」，不必区分原因。
+     */
+    public List<ErpSerialDto> fetchSerials(Long materialId, Long warehouseId, String keyword) {
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("materialId", String.valueOf(materialId));
+        if (warehouseId != null) {
+            query.put("warehouseId", String.valueOf(warehouseId));
+        }
+        if (StringUtils.hasText(keyword)) {
+            query.put("keyword", keyword.trim());
+        }
+        JsonNode data = get(SERIALS_PATH, query);
+        if (data == null || data.isNull()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, ErpSerialDto.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 序列号响应解析失败：" + e.getMessage(), false);
+        }
     }
 
     /** 查某物料在某仓的结存；无记录返回 null（不是 0，调用方按“未知”处理） */

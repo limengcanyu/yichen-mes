@@ -29,6 +29,9 @@ public class MaterialScrapLine extends BaseEntity {
 
     private String batchNo;
 
+    /** M67：本次报废的号（逗号分隔），同一张单内一个号只能出现一次 */
+    private String serialNos;
+
     private BigDecimal qty;
 
     /** 报废原因码（ScrapReasons），落库只存码 */

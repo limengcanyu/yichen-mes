@@ -28,6 +28,12 @@ public class MaterialReturnedPayload {
         private Long materialId;
         private BigDecimal quantity;
         private String batchNo;
+        /**
+         * M67：序列号物料本次出/入库的号（逗号分隔），个数 = quantity。
+         * <p>老载荷没有该字段 → 序列号物料会被 ERP 以「必须逐件指定序列号」拒掉，
+         * 这些事件本来就是 DEAD，按「红冲重发」处理，不做回填（设计 Q7：不替人决定用哪一件）。
+         */
+        private String serialNos;
         /** 原领料行主键（M21-B）：成本回写用它定位行；老载荷为空时按单据号+行号反查 */
         private Long issueLineId;
     }

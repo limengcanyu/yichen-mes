@@ -21,6 +21,8 @@ import com.yichen.mes.execution.mapper.MaterialReturnMapper;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.MaterialIssueService;
+import com.yichen.mes.execution.support.SerialIssueSupport;
+import com.yichen.mes.execution.support.SerialNos;
 import com.yichen.mes.execution.trace.MaterialConsumePort;
 import com.yichen.mes.framework.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
@@ -67,14 +69,18 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
     private final OutboxEventMapper outboxMapper;
     private final MaterialReturnMapper returnMapper;
     private final ObjectMapper objectMapper;
+    private final SerialIssueSupport serialIssueSupport;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public MaterialIssueDetail create(MaterialIssueCreateRequest request) {
         WorkOrder order = mustWorkOrder(request.getWorkOrderId());
+        String issueType = StringUtils.hasText(request.getIssueType()) ? request.getIssueType() : MANUAL;
+        // 倒冲守卫必须在 validateLines 之前：序列号物料在行校验里会先报「必须逐件指定序列号（30043）」，
+        // 而倒冲根本没有「填号」这个入口，用户按 30043 的提示去填号只会撞上另一条错。先判「这条路走不通」。
+        assertNoSerialOnBackflush(issueType, request.getLines());
         List<MaterialIssueLineRequest> lines = validateLines(request.getLines());
 
-        String issueType = StringUtils.hasText(request.getIssueType()) ? request.getIssueType() : MANUAL;
         MaterialIssue header = new MaterialIssue();
         header.setIssueType(issueType);
         header.setSourceTaskId(request.getSourceTaskId());
@@ -139,7 +145,8 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         assertCumulative(header, lines);
 
         for (MaterialIssueLine line : lines) {
-            if (line.getBatchId() != null) {
+            // M67：序列号物料不占本地批次账（D3）——号在 ERP 是 qty=1 的桶，本地 tr_batch 里没有这些桶
+            if (line.getBatchId() != null && !StringUtils.hasText(line.getSerialNos())) {
                 String batchNo = consumePort.consumeForIssue(line.getBatchId(), line.getMaterialId(),
                         line.getIssueQty(), header.getWorkOrderId(), line.getOperationTaskId());
                 line.setBatchNo(batchNo);
@@ -191,7 +198,7 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         }
 
         for (MaterialIssueLine line : lines) {
-            if (line.getBatchId() != null) {
+            if (line.getBatchId() != null && !StringUtils.hasText(line.getSerialNos())) {
                 String batchNo = consumePort.restoreForIssue(line.getBatchId(), line.getMaterialId(),
                         line.getIssueQty(), header.getWorkOrderId(), line.getOperationTaskId(),
                         "领料红冲 " + header.getDocNo());
@@ -252,7 +259,24 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
             if (line.getMaterialId() == null) {
                 throw new BusinessException(ErrorCode.PARAM_ERROR, "领料行必须指定物料");
             }
-            if (line.getIssueQty() == null || line.getIssueQty().compareTo(BigDecimal.ZERO) <= 0) {
+            // M67：序列号物料的数量由号数决定（DT D1），非序列号物料才认前端填的数量
+            String serialNos = serialIssueSupport.normalizeForIssue(line.getMaterialId(),
+                    line.getMaterialCode(), line.getSerialNos());
+            line.setSerialNos(serialNos);
+            if (serialNos != null) {
+                if (line.getBatchId() != null) {
+                    throw new BusinessException(ErrorCode.PARAM_ERROR,
+                            "物料 " + materialCodeOf(line) + " 按序列号管理，不能同时指定本地批次"
+                                    + "（号的在库量以 ERP 为准，本地批次账对序列号物料不成立）");
+                }
+                List<String> parsed = SerialNos.parse(serialNos);
+                if (line.getIssueQty() != null && line.getIssueQty().compareTo(BigDecimal.valueOf(parsed.size())) != 0) {
+                    throw new BusinessException(ErrorCode.SERIAL_QTY_MISMATCH,
+                            "物料 " + materialCodeOf(line) + " 按序列号管理：给了 " + parsed.size() + " 个号，"
+                                    + "数量却是 " + line.getIssueQty().stripTrailingZeros().toPlainString());
+                }
+                line.setIssueQty(BigDecimal.valueOf(parsed.size()));
+            } else if (line.getIssueQty() == null || line.getIssueQty().compareTo(BigDecimal.ZERO) <= 0) {
                 throw new BusinessException(ErrorCode.PARAM_ERROR, "实发数量必须大于 0");
             }
             if (line.getRequiredQty() != null
@@ -326,6 +350,25 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         }
     }
 
+    /** M67 D3：序列号物料的挑号是人的决定，倒冲无法自动完成，进单前就拒掉（30047） */
+    private void assertNoSerialOnBackflush(String issueType, List<MaterialIssueLineRequest> lines) {
+        if (!BACKFLUSH.equals(issueType) || lines == null) {
+            return;
+        }
+        for (MaterialIssueLineRequest line : lines) {
+            // 判的是「这个物料要不要逐件给号」，不是「请求里有没有带号」：倒冲自己构造请求，永远不会带号
+            if (line.getMaterialId() != null && serialIssueSupport.isSerialManaged(line.getMaterialId())) {
+                throw new BusinessException(ErrorCode.BACKFLUSH_SERIAL_NOT_SUPPORTED,
+                        "物料「" + materialCodeOf(line) + "」按序列号管理，不支持倒冲，请手工发料并选号");
+            }
+        }
+    }
+
+    private String materialCodeOf(MaterialIssueLineRequest line) {
+        return StringUtils.hasText(line.getMaterialCode())
+                ? line.getMaterialCode() : String.valueOf(line.getMaterialId());
+    }
+
     private String materialLabel(MaterialIssueLine line) {
         return StringUtils.hasText(line.getMaterialCode())
                 ? line.getMaterialCode() : String.valueOf(line.getMaterialId());
@@ -343,6 +386,7 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
             line.setRequiredQty(req.getRequiredQty());
             line.setIssueQty(req.getIssueQty());
             line.setBatchId(req.getBatchId());
+            line.setSerialNos(req.getSerialNos());
             line.setOperationTaskId(req.getOperationTaskId());
             line.setRemark(req.getRemark());
             line.setStatus(DRAFT);
@@ -365,6 +409,8 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
                 item.put("materialId", line.getMaterialId());
                 item.put("quantity", line.getIssueQty());
                 item.put("batchNo", line.getBatchNo());
+                // M67：序列号物料必须带号（ERP 出库逐件校验），批次物料为空
+                item.put("serialNos", line.getSerialNos());
                 // M21-B：带上领料行主键，ERP 回传成本后 handler 直接按 id 回写
                 item.put("issueLineId", line.getId());
                 linePayloads.add(item);

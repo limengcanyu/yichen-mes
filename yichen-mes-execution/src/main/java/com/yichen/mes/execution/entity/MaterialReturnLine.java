@@ -29,6 +29,9 @@ public class MaterialReturnLine extends BaseEntity {
 
     private String batchNo;
 
+    /** M67：本次退/冲的号（逗号分隔），必须是该领料行已领且未退未废的号 */
+    private String serialNos;
+
     /** 退料数量 */
     private BigDecimal qty;
 

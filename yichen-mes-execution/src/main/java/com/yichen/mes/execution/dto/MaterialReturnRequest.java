@@ -21,6 +21,9 @@ public class MaterialReturnRequest {
 
         private BigDecimal qty;
 
+        /** M67：序列号物料要退的号；必须是该领料行已领且未退未废的号，退几个号就是退几件 */
+        private String serialNos;
+
         /** 退料原因（M19）：MATERIAL_DEFECT / PROCESS_CHANGE / OVER_ISSUE / OTHER；不传按 OTHER */
         private String reason;
 

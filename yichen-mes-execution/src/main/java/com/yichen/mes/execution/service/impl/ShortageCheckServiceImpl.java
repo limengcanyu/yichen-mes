@@ -6,6 +6,7 @@ import com.yichen.mes.execution.dto.ShortageCheck;
 import com.yichen.mes.execution.dto.ShortageLine;
 import com.yichen.mes.execution.service.MaterialSuggestService;
 import com.yichen.mes.execution.service.ShortageCheckService;
+import com.yichen.mes.execution.support.SerialIssueSupport;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -20,6 +21,7 @@ import java.math.BigDecimal;
 public class ShortageCheckServiceImpl implements ShortageCheckService {
 
     private final MaterialSuggestService suggestService;
+    private final SerialIssueSupport serialIssueSupport;
 
     @Override
     public ShortageCheck check(Long workOrderId) {
@@ -43,7 +45,15 @@ public class ShortageCheckServiceImpl implements ShortageCheckService {
             view.setOnHandQty(line.getOnHandQty());
             view.setShortage(line.getShortage());
             view.setIsKey(line.getIsKey());
-            if (line.getOnHandQty() == null) {
+            // M67 D3：序列号物料不判缺料（MES 无序列号库存，件数不准），只标记「按号管理、见 ERP」
+            boolean serialManaged = Boolean.TRUE.equals(serialIssueSupport.isSerialManaged(line.getMaterialId()));
+            view.setSerialManaged(serialManaged);
+            if (serialManaged) {
+                // 不判缺料、不算「结存未知」：这一行既不让人误以为缺、也不让人以为够
+                view.setOnHandQty(null);
+                view.setShortage(null);
+                view.setHint("按序列号管理，可用量见 ERP");
+            } else if (line.getOnHandQty() == null) {
                 unknown++;
             } else if (line.getShortage() != null && line.getShortage().compareTo(BigDecimal.ZERO) > 0) {
                 ready = false;

@@ -64,6 +64,9 @@ public class MaterialReturnHandler {
             request.setMaterialId(line.getMaterialId());
             request.setWarehouseId(warehouseId);
             request.setQuantity(quantity);
+            // M67：退料入库同样要逐件给号（ERP 按号把 qty=1 的桶加回去）
+            request.setBatchNo(line.getBatchNo());
+            request.setSerialNos(line.getSerialNos());
             request.setExternalNo(payload.getIssueDocNo());
             // 带原领料单号：ERP 按原发料成本回冲，结存成本在这期间变过也不会灌入价差
             request.setSourceBizNo(sourceIssueDocNo(payload));
@@ -72,7 +75,8 @@ public class MaterialReturnHandler {
             boolean isReversal = origin.equals(payload.getIssueDocNo());
             request.setRemark((isReversal ? "MES 领料红冲" : "MES 退料（原领料单 " + origin + "）")
                     + "，工单 " + defaultString(payload.getWorkOrderDocNo())
-                    + (StringUtils.hasText(line.getBatchNo()) ? "，批次 " + line.getBatchNo() : ""));
+                    + (StringUtils.hasText(line.getBatchNo()) ? "，批次 " + line.getBatchNo() : "")
+                    + (StringUtils.hasText(line.getSerialNos()) ? "，序列号 " + line.getSerialNos() : ""));
 
             StockWriteResponse response = client.inbound(request);
             bizNos.add(response.getBizNo());

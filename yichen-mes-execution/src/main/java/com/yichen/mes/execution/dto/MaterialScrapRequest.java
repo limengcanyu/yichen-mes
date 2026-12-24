@@ -21,6 +21,9 @@ public class MaterialScrapRequest {
 
         private BigDecimal qty;
 
+        /** M67：序列号物料要报废的号；必须是该领料行已领且未退未废的号，同一张单内一个号只能报一次 */
+        private String serialNos;
+
         /** 报废原因：MATERIAL_DEFECT / PROCESS_DEFECT / TEST_CONSUME / OTHER；不传按 OTHER */
         private String reason;
 

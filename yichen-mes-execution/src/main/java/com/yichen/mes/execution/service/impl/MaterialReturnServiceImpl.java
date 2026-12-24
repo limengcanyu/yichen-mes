@@ -21,6 +21,8 @@ import com.yichen.mes.execution.mapper.MaterialReturnLineMapper;
 import com.yichen.mes.execution.mapper.MaterialReturnMapper;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.execution.service.MaterialReturnService;
+import com.yichen.mes.execution.support.SerialIssueSupport;
+import com.yichen.mes.execution.support.SerialNos;
 import com.yichen.mes.execution.trace.MaterialConsumePort;
 import com.yichen.mes.framework.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
@@ -35,8 +37,10 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 部分退料实现：按领料行退数量，回补原批次并推 ERP 入库。
@@ -62,6 +66,7 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
     private final OutboxEventMapper outboxMapper;
     private final MaterialConsumePort consumePort;
     private final ObjectMapper objectMapper;
+    private final SerialIssueSupport serialIssueSupport;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -78,8 +83,10 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
             throw new BusinessException(ErrorCode.PARAM_ERROR, "至少需要一行退料明细");
         }
 
-        // 先整体校验（数量、归属、可退量），任何一行不合法都不落任何副作用
+        // 先整体校验（数量、归属、可退量、按号），任何一行不合法都不落任何副作用
         List<MaterialIssueLine> issueLines = new ArrayList<>();
+        List<String> lineSerialNos = new ArrayList<>();
+        Set<String> usedSerials = new LinkedHashSet<>();
         for (MaterialReturnRequest.Line line : request.getLines()) {
             MaterialIssueLine issueLine = line.getIssueLineId() == null
                     ? null : issueLineMapper.selectById(line.getIssueLineId());
@@ -91,6 +98,14 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
                     && !FULLY_RETURNED.equals(issueLine.getStatus())) {
                 throw new BusinessException(ErrorCode.MATERIAL_RETURN_EXCEEDED,
                         "领料行 " + issueLine.getLineNo() + " 未发放，不能退料");
+            }
+            // M67：序列号物料「退几个号就是退几件」，数量与号数不一致直接拒（不让系统猜）
+            String serialNos = serialIssueSupport.resolveForWriteOff(issueLine, line.getSerialNos(),
+                    usedSerials, "退料");
+            if (serialNos != null) {
+                List<String> parsed = SerialNos.parse(serialNos);
+                serialIssueSupport.assertCountMatch(parsed, line.getQty(), label(issueLine));
+                line.setQty(BigDecimal.valueOf(parsed.size()));
             }
             BigDecimal qty = line.getQty();
             if (qty == null || qty.compareTo(BigDecimal.ZERO) <= 0) {
@@ -111,6 +126,7 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
                                 + " 不在可选范围（" + ReturnReasons.allowedText() + "）");
             }
             issueLines.add(issueLine);
+            lineSerialNos.add(serialNos);
         }
 
         MaterialReturn header = new MaterialReturn();
@@ -138,10 +154,12 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
             line.setMaterialId(issueLine.getMaterialId());
             line.setMaterialCode(issueLine.getMaterialCode());
             line.setBatchId(issueLine.getBatchId());
+            line.setSerialNos(lineSerialNos.get(i));
             line.setQty(req.getQty());
             line.setReturnReason(StringUtils.hasText(req.getReason()) ? req.getReason() : ReturnReasons.OTHER);
             line.setRemark(req.getRemark());
-            if (issueLine.getBatchId() != null) {
+            // M67：序列号物料本地没有批次桶（D3），不调回补；号随 outbox 回 ERP 入库
+            if (issueLine.getBatchId() != null && line.getSerialNos() == null) {
                 String batchNo = consumePort.restoreForIssue(issueLine.getBatchId(), issueLine.getMaterialId(),
                         req.getQty(), issue.getWorkOrderId(), issueLine.getOperationTaskId(),
                         "部分退料 " + header.getDocNo());
@@ -212,6 +230,8 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
                 item.put("materialId", line.getMaterialId());
                 item.put("quantity", line.getQty());
                 item.put("batchNo", line.getBatchNo());
+                // M67：序列号退料必须带号，ERP 逐件入库校验
+                item.put("serialNos", line.getSerialNos());
                 // M21-B：退料要归到**原领料行**（成本回冲的对象），不是退料行
                 item.put("issueLineId", line.getIssueLineId());
                 linePayloads.add(item);

@@ -29,6 +29,7 @@ import com.yichen.mes.execution.service.BackflushService;
 import com.yichen.mes.execution.service.ExceptionEventService;
 import com.yichen.mes.execution.service.MaterialIssueService;
 import com.yichen.mes.execution.service.WorkOrderService;
+import com.yichen.mes.execution.support.SerialIssueSupport;
 import com.yichen.mes.execution.trace.BatchAllocation;
 import com.yichen.mes.execution.trace.MaterialConsumePort;
 import lombok.RequiredArgsConstructor;
@@ -85,6 +86,7 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
     private final MaterialConsumePort consumePort;
     private final ExceptionEventService exceptionEventService;
     private final BackflushGapCalculator gapCalculator;
+    private final SerialIssueSupport serialIssueSupport;
 
     @Override
     public BackflushRecord run(Long reportId) {
@@ -127,6 +129,14 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
             log.debug("倒冲跳过：工序 {}（末工序={}）在 BOM {} 上没有需要倒冲的组件",
                     task.getSeq(), lastOperation, bom.getCode());
             return existing;
+        }
+
+        // M67 D3：序列号物料必须人工挑号，倒冲无法替人决定「这台用了哪一件」——明确拒掉，不是缺料
+        for (BomLineView line : backflushLines) {
+            if (serialIssueSupport.isSerialManaged(line.getComponentMaterialId())) {
+                return fail(existing, order, task, report, "BACKFLUSH_SERIAL_NOT_SUPPORTED",
+                        "物料「" + label(line) + "」按序列号管理，不支持倒冲，请手工发料并选号");
+            }
         }
 
         Map<Long, BigDecimal> alreadyIssued = gapCalculator.netBackflushIssued(order.getId());
@@ -229,6 +239,14 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
         if (!ACTIVE.equals(bom.getStatus())) {
             throw new BusinessException(ErrorCode.BACKFLUSH_FAILED,
                     "BOM " + bom.getCode() + " 已归档，不能补领");
+        }
+
+        for (BomLineView line : bomService.detail(bom.getId()).getLines()) {
+            if (ACTIVE.equals(line.getStatus()) && Boolean.TRUE.equals(line.getBackflush())
+                    && serialIssueSupport.isSerialManaged(line.getComponentMaterialId())) {
+                throw new BusinessException(ErrorCode.BACKFLUSH_SERIAL_NOT_SUPPORTED,
+                        "物料「" + label(line) + "」按序列号管理，不支持倒冲补领，请手工发料并选号");
+            }
         }
 
         Map<Long, BigDecimal> alreadyIssued = gapCalculator.netBackflushIssued(order.getId());
