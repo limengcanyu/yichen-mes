@@ -268,6 +268,8 @@ ERP：`SerialAvailableView`、`BaseSerialMapper.selectAvailableForIssue`、`Seri
 | 追溯（按成品号） | 落到产出工单 `WO202612240004` |
 | 追溯（按投料号） | 落到领料单 `MR202612240001` + 所属工单 `WO202612240004`；同时 **F 号还是 M66 工单 `WO202612240003` 的报工成品**，页面两个身份同时显示（一料一号、可复用是对的） |
 
+**环境备注**：这两个号当时在成品仓，而 MES 的 `ISSUE_WAREHOUSE_ID` 配的是原料仓，首次发料被 ERP 判「可用 0」。验证时把 MES 启动脚本的 issue 仓**临时指向成品仓**跑通，验证完应还原为原料仓——真实业务里默认发料仓就是原料仓，这条只是为了让同一批现成库存能复用，不是产品行为。
+
 ### 10.5 回归结果
 
 MES：`SerialIssueTest` 17 例全绿；其余受影响类全绿（`MaterialIssueFlowTest`、`BackflushTest`、`NetConsumptionTest`、`MaterialScrapTest`、`MaterialReturnTest`、`MesSerialCompleteTest` 等，合计 73 例）。
