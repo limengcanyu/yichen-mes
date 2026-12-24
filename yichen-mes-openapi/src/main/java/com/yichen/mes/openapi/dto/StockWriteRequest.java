@@ -49,6 +49,12 @@ public class StockWriteRequest {
     /** 工单制造费用总额（M22-C-2，入库可选）：MES 侧按人工附加率算出，ERP 只入账不再分摊 */
     private BigDecimal overheadCostAmount;
 
+    /**
+     * 工单有效报工工时（分钟，M59-A 入库可选）：只落库供工单成本表展示与按工时分配用，不参与定价。
+     * 少了它 ERP 侧的分项结构就是「有金额没工时」，工单成本表里这一列永远是「-」。
+     */
+    private Integer laborMinutes;
+
     /** 外部业务单号（工单号），写入 ERP 库存流水 biz_no */
     private String externalNo;
 

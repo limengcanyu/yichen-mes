@@ -79,6 +79,8 @@ public class WorkOrderCompletedHandler {
             request.setLaborCostAmount(payload.getLaborCostAmount());
             // M22-C-2：制造费用（人工 × 附加率），未分摊时为 null，ERP 侧按缺失分项不参与合价
             request.setOverheadCostAmount(payload.getOverheadCostAmount());
+            // M59-A：报工工时随入库一起落库，工单成本表要按工时展示与分配
+            request.setLaborMinutes(payload.getLaborMinutes());
         }
         request.setExternalNo(payload.getDocNo());
         request.setQualityStatus(payload.getQualityStatus());
