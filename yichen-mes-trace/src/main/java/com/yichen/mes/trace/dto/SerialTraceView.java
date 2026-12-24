@@ -17,6 +17,9 @@ public class SerialTraceView {
 
     private String serialNo;
 
+    /** 号对应的物料编码：作为产出取报工物料，作为用料取领料行物料（两个都有时以产出为准） */
+    private String materialCode;
+
     /** 这件作为产出的工单（为空表示它是买来的原料，MES 没有它的出生记录） */
     private String producedByWorkOrderNo;
 
@@ -26,6 +29,9 @@ public class SerialTraceView {
 
     /** 这件作为用料被哪张领料单领走（为空表示 MES 没领过它） */
     private String issuedByDocNo;
+
+    /** 这个号属于哪个工单（领料单的头）：料号查出来时用户最想问「这是哪张单的料」 */
+    private String issuedByWorkOrderNo;
 
     private LocalDateTime issuedAt;
 

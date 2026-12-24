@@ -170,26 +170,28 @@ GET /open/v1/inventory/serials?materialId={id}&warehouseId={id}&keyword={可选}
 | `GET /api/v1/trace/work-orders/{docNo}/serials` | 新增（D5） |
 | `GET /api/v1/base/serials/available?materialId=&warehouseId=&keyword=` | 新增：MES 侧代理 ERP 的选号候选（前端不直连 ERP，密钥只在服务端）；挂在 `openapi` 模块的 `MaterialCostController` 同族路径风格下 |
 
-## 6. 测试（`SerialIssueTest`，14 例）
+## 6. 测试（`SerialIssueTest`，17 例）
 
 | # | 用例 | 断言 |
 |---|------|------|
 | 1 | SERIAL 物料发料不填号 | `10001`，消息点名物料与「必须逐件指定序列号」 |
-| 2 | 填号个数 ≠ `issueQty` | `10001`，消息含「需要 N 个、实际 M 个」 |
-| 3 | 号重复（同批内） | `10001` |
-| 4 | 号超 64 字符 / 含逗号 | `10001`（`SerialNos` 解析错误） |
+| 2 | 填号个数 ≠ `issueQty` | `30044 SERIAL_QTY_MISMATCH`，消息含「需要 N 个、实际 M 个」（**实现取专用码，未用 10001**） |
+| 3 | 号重复（同批内） | `30045 SERIAL_DUPLICATED`（同单内一号报两次同码） |
+| 4 | 号超 64 字符 | `30046 SERIAL_INVALID`（`SerialNos.MAX_LENGTH=64`；**「含逗号」不成立**——逗号就是分隔符） |
 | 5 | 正常发料 2 个号 | 领料行 `serial_nos` = 逗号串、`issue_qty=2`；outbox 载荷带 `serialNos` 与 `batchNo` |
 | 6 | outbox → handler | `StockWriteRequest.serialNos` 与 `batchNo` 都被设置（用测试替身记录请求，不用 Mockito——坑 26） |
 | 7 | 批次物料发料 | 载荷带 `batchNo`（既有缺陷的回归锁） |
 | 8 | SERIAL 物料倒冲 | `30047` 拦住，消息提示「手工发料并选号」 |
 | 9 | SERIAL 物料缺料检查 | `serialManaged=true`、不判缺料、文案指向 ERP |
 | 10 | 按号退料 | 退料行带号；outbox `MATERIAL_RETURNED` 载荷带 `serialNos` |
-| 11 | 退一个没领过的号 | `10001` |
+| 11 | 退一个没领过的号 / 退过的号再退 | `30046 SERIAL_INVALID`，消息点名该号 |
 | 12 | 序列号报废 | 报废行带号、本地不动批次余额 |
-| 13 | 追溯：按成品号查 | 返回该工单的用料号清单 + 产出号 + 缺口数 |
+| 13 | 追溯：按成品号查 | 返回该工单的用料号清单 + 产出号 + 缺口数；不存在的号 `10004` |
 | 14 | 追溯：按料号查 | 返回领用它的工单与同工单成品号；`erpTraceHint` 非空 |
 
-ERP 侧新增 `OpenApiSerialQueryTest` 3 例：在库号正确返回（含成本/生产日期）、非 SERIAL 物料返回空数组、`quantity=0` 的号不出现。
+ERP 侧新增 `OpenApiSerialQueryTest` 4 例：在库号正确返回（含成本/生产日期）、非 SERIAL 物料返回空数组、`quantity=0` 的号不出现、`limit` 钳制（0 钳到 1、超上限截到 500）；另加按仓/关键字过滤与「只出 ACTIVE 未删档且非限制量>0」两组口径。
+
+实际落地 17 例（原表 14 例之外补：退过的号不能再退、按号报废不产生本地批次行、齐套行 `serialManaged`/`shortage=null`、追溯页派生字段 `tracking`/`returnableSerialNos` 回填）。
 
 受影响既有测试：`MaterialIssueFlowTest`、`MaterialIssueTest`、`BackflushTest`、`MaterialScrapTest`、
 `NetConsumptionTest`、`TraceFlowTest`、`MaterialReturnTest`（MES 全量 643 例必须全绿）。
@@ -227,6 +229,51 @@ ERP 侧新增 `OpenApiSerialQueryTest` 3 例：在库号正确返回（含成本
 | ERP 开放平台 | 新增一个 GET 接口 + 一个 scope 复用 | `OpenApiSerialQueryTest` + 既有 `OpenApiCostTest`、`OpenApiSerialInboundTest` |
 | 前端 | 领料/退料/报废三处选号 + 一个新追溯页 | 浏览器回归 `mes43-serial-issue.mjs` |
 
-## 10. 交付记录（待填）
+## 10. 交付记录
 
-开发完成后按四步补：设计一致性表 / 后端清单 / 前端清单 / 真机验证表 / 回归结果 / 明确不做。
+### 10.1 设计一致性（3 处有意偏离）
+
+| 项 | 设计 | 实现 | 原因 |
+|----|------|------|------|
+| 号数与数量不符 | `10001` | `30044 SERIAL_QTY_MISMATCH` | 发料这种高频误操作需要专用码，前端才能给出「还差 1 个号」的定位提示，通用参数错误码无法承载 |
+| 号格式非法 | `10001`，含「含逗号」 | `30046 SERIAL_INVALID`，去掉了「含逗号」 | 逗号是号串的分隔符，含逗号本身不是错误；只保留超长（>64）与「号不存在 / 已退过」两类 |
+| 详情行字段 | 未提及 | `MaterialIssueLine` 增 `tracking`、`returnableSerialNos`；BOM 建议行增 `tracking` | 前端要判断「这行该显示批次下拉还是选号按钮」并给退料/报废弹窗限定可选号范围。按坑 58，两个字段在 `detail()` / BOM 建议两处出口都回填 |
+
+另有一处**行为前移**：`assertNoSerialOnBackflush` 从 `validateLines` 之后挪到之前。否则 SERIAL 物料倒冲会先被行校验报 `30043`（提示「必须逐件指定序列号」），而倒冲没有填号入口，用户照提示改只会撞第二条错。
+
+### 10.2 后端清单
+
+MES：`V54__serial_issue.sql`、`ErrorCode`（30043–30047）、`SerialIssueSupport`、`MaterialIssueLine`/`MaterialReturnLine`/`MaterialScrapLine` 三个实体加 `serial_nos`、
+`MaterialIssueServiceImpl`（`validateLines` 前移守卫、`create`/`issue`/`reverse`/`saveLines`/`detail` 回填）、`MaterialReturnServiceImpl`、`MaterialScrapServiceImpl`、
+`BackflushServiceImpl`、`ShortageCheckServiceImpl` + `ShortageLine`（`serialManaged`/`hint`）、`MaterialSuggestServiceImpl`、
+`MaterialIssuedPayload`/`MaterialReturnedPayload`/`ErpSerialDto`、`MaterialIssueHandler`/`MaterialReturnHandler`、`ErpOpenApiClient.fetchSerials`、`SerialOptionController`、
+`SerialTraceService`/`SerialTraceController`/`SerialTraceView`/`WorkOrderSerialTrace`。
+
+ERP：`SerialAvailableView`、`BaseSerialMapper.selectAvailableForIssue`、`SerialService.availableForIssue`（上限 500）、`OpenApiController` 的 `GET /api/v1/open/v1/inventory/serials`、`OpenApiQueryService.serials`。
+
+### 10.3 前端清单
+
+`MaterialIssue.vue`（「批次 / 序列号」双模列、选号弹窗支持关键字过滤与回显、退料/报废按号多选且数量随勾选走、详情加「序列号」列、`tracking`/`serialNos` 全链路透传）、
+`SerialTrace.vue`（新增，按号 / 按工单两模式）、`api/base.ts`（`serialOptionApi`）、`api/trace.ts`（`serialTraceApi`）、`router/index.ts`（`trace/serial`，权限 `tra:batch`）、`views/layout/Index.vue`（侧栏「序列号追溯」，「三处都要改」见坑 49）。
+
+### 10.4 真机验证（2026-12-24）
+
+| 步骤 | 结果 |
+|------|------|
+| ERP 侧可选号查询 | `SN-TEST-01`（ERP id `2135986276510208002`）返 9 件，含 `SN2026-M66-F/G`，成本 100 |
+| 建 T 单 + 领料 | 工单 `WO202612240004` → 领料 `MR202612240001`，行数量 2、号 `SN2026-M66-F,SN2026-M66-G` |
+| 发料推到 ERP 出库 | ERP `inv_transaction` 出两条 `MES_OUT`（`batch_no` 分别为两个号、`biz_no=MR202612240001`、数量 −1），该物料库存归零；**只有两条**，说明幂等键（`MO{单号}`）生效，前一次失败重试没有重复扣库 |
+| 完工采成品号 | `WO202612240004` 完工录 `SN-M67-P001/P002` |
+| 追溯（按工单） | `serialCount=2`、`serialGap=0`、组件号 F/G、成品号 P001/P002 |
+| 追溯（按成品号） | 落到产出工单 `WO202612240004` |
+| 追溯（按投料号） | 落到领料单 `MR202612240001` + 所属工单 `WO202612240004`；同时 **F 号还是 M66 工单 `WO202612240003` 的报工成品**，页面两个身份同时显示（一料一号、可复用是对的） |
+
+### 10.5 回归结果
+
+MES：`SerialIssueTest` 17 例全绿；其余受影响类全绿（`MaterialIssueFlowTest`、`BackflushTest`、`NetConsumptionTest`、`MaterialScrapTest`、`MaterialReturnTest`、`MesSerialCompleteTest` 等，合计 73 例）。
+ERP：`OpenApiSerialQueryTest` 4 例全绿；`OpenApiCostTest`/`OpenApiSerialInboundTest` 等回归 40 例全绿。
+浏览器：`e2e/mes43-serial-issue.mjs`（21 条断言）跑通 22 OK / 0 FAIL，0 pageerror / 0 code≠0。
+
+### 10.6 明确不做（与 §7 一致）
+
+装配级件对件配比、MES 侧序列号镜像表与增量同步、自动挑号、条码/扫码枪/标签打印、历史 DEAD 事件回填、工序间流转号、委外发料按号、序列号级成本。

@@ -96,9 +96,13 @@
             <span v-else class="unit-tip">库存未知</span>
           </template>
         </el-table-column>
-        <el-table-column label="批次（可空）" min-width="220">
+        <el-table-column label="批次 / 序列号" min-width="260">
           <template #default="{ row }">
-            <el-select v-model="row.batchId" clearable filterable placeholder="不做批次管理可留空"
+            <el-button v-if="row.tracking === 'SERIAL'" size="small" plain
+              :type="row.serialNos ? 'primary' : 'default'" @click="openSerialPicker(row)">
+              {{ row.serialNos ? `已选 ${serialCountOf(row)} 件` : '选序列号' }}
+            </el-button>
+            <el-select v-else v-model="row.batchId" clearable filterable placeholder="不做批次管理可留空"
               style="width: 100%" @change="(id: string) => onBatchChange(row, id)">
               <el-option v-for="b in batchOptions(row)" :key="b.id"
                 :label="`${b.batchNo}（剩 ${b.remainingQty}）`" :value="b.id" />
@@ -141,6 +145,9 @@
         <el-table-column prop="requiredQty" label="需求量" width="80" />
         <el-table-column prop="issueQty" label="实发量" width="80" />
         <el-table-column prop="batchNo" label="批次号" min-width="130" />
+        <el-table-column label="序列号" min-width="170" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.serialNos ? row.serialNos : '-' }}</template>
+        </el-table-column>
         <el-table-column label="已退" width="65">
           <template #default="{ row }">{{ row.returnedQty ?? 0 }}</template>
         </el-table-column>
@@ -234,7 +241,11 @@
         </el-table-column>
         <el-table-column label="退料数量" width="150">
           <template #default="{ row }">
-            <el-input-number v-model="row.qty" :min="0" :max="Number(row.returnable)" :precision="4" :controls="false" size="small" style="width: 100%" />
+            <el-select v-if="row.serialOptions" v-model="row.serials" multiple size="small"
+              placeholder="选要退的号" style="width: 100%" @change="(v: string[]) => onSerialsPicked(row, v)">
+              <el-option v-for="no in row.serialOptions" :key="no" :label="no" :value="no" />
+            </el-select>
+            <el-input-number v-else v-model="row.qty" :min="0" :max="Number(row.returnable)" :precision="4" :controls="false" size="small" style="width: 100%" />
           </template>
         </el-table-column>
         <el-table-column label="退料原因" width="150">
@@ -282,7 +293,11 @@
         </el-table-column>
         <el-table-column label="报废数量" width="150">
           <template #default="{ row }">
-            <el-input-number v-model="row.qty" :min="0" :max="Number(row.scrapable)" :precision="4"
+            <el-select v-if="row.serialOptions" v-model="row.serials" multiple size="small"
+              placeholder="选要报废的号" style="width: 100%" @change="(v: string[]) => onSerialsPicked(row, v)">
+              <el-option v-for="no in row.serialOptions" :key="no" :label="no" :value="no" />
+            </el-select>
+            <el-input-number v-else v-model="row.qty" :min="0" :max="Number(row.scrapable)" :precision="4"
               :controls="false" size="small" style="width: 100%" />
           </template>
         </el-table-column>
@@ -312,16 +327,43 @@
         <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
       </el-table>
     </el-dialog>
+
+    <!-- 选序列号（M67）：号的可选清单来自 ERP（MES 没有件级库存），这里只做勾选 -->
+    <el-dialog v-model="serialVisible" :title="`选序列号 - ${serialTarget?.materialCode || ''}`" width="820px">
+      <div class="serial-toolbar">
+        <el-input v-model="serialKeyword" placeholder="输入序列号关键字过滤" clearable style="width: 240px"
+          @input="onSerialKeyword" />
+        <span class="unit-tip">只列 ERP 原料仓里还有量的件；勾选数量就是实发量</span>
+      </div>
+      <el-table ref="serialTableRef" :data="serialRows" row-key="serialNo" border size="small" height="380"
+        v-loading="serialLoading" @selection-change="onSerialPicked">
+        <el-table-column type="selection" width="45" reserve-selection />
+        <el-table-column prop="serialNo" label="序列号" min-width="180" />
+        <el-table-column label="成本" width="100">
+          <template #default="{ row }">{{ money(row.costPrice) }}</template>
+        </el-table-column>
+        <el-table-column prop="productionDate" label="生产日期" width="120" />
+        <el-table-column prop="warrantyEnd" label="保修到期" width="120" />
+        <el-table-column label="检验" width="90">
+          <template #default="{ row }">{{ row.inspectionStatus || 'NONE' }}</template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="serialVisible = false">取消</el-button>
+        <el-button type="primary" @click="confirmSerials">用这 {{ pickedSerials.length }} 件</el-button>
+      </template>
+    </el-dialog>
   </el-card>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { materialIssueApi, materialReturnApi, materialScrapApi } from '@/api/issue'
 import { workOrderApi } from '@/api/execution'
 import { batchApi } from '@/api/trace'
 import { materialApi } from '@/api/material'
+import { serialOptionApi } from '@/api/base'
 
 const statuses = [
   { value: 'DRAFT', label: '草稿' },
@@ -417,6 +459,93 @@ async function loadRefs() {
   loadMaterials('')
 }
 
+// ---------------------------------------------------------------- 序列号（M67）
+
+const serialVisible = ref(false)
+const serialLoading = ref(false)
+const serialKeyword = ref('')
+const serialRows = ref<any[]>([])
+const serialTarget = ref<any>(null)
+const serialTableRef = ref<any>(null)
+const pickedSerials = ref<any[]>([])
+let serialTimer: any = null
+
+/** 「SERIAL-ABC,SN-XYZ」→ 数组；空串 → 空数组（与后端 SerialNos.parse 同口径，不去重不排序） */
+function splitSerials(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  return String(raw).split(',').map((s) => s.trim()).filter((s) => s.length > 0)
+}
+
+function serialCountOf(row: any) {
+  return splitSerials(row.serialNos).length
+}
+
+/** 打开选号：先把已选号打上勾（分页不会被搜索框冲掉，reserve-selection 兜着） */
+async function openSerialPicker(row: any) {
+  serialTarget.value = row
+  serialKeyword.value = ''
+  pickedSerials.value = []
+  serialVisible.value = true
+  await loadSerialRows()
+}
+
+async function loadSerialRows() {
+  if (!serialTarget.value?.materialId) {
+    serialRows.value = []
+    return
+  }
+  serialLoading.value = true
+  try {
+    const rows: any = await serialOptionApi.available({
+      materialId: String(serialTarget.value.materialId),
+      keyword: serialKeyword.value || undefined,
+      limit: 200
+    })
+    serialRows.value = rows || []
+    await nextTick()
+    applyPickedSelection()
+  } catch {
+    /* 请求拦截器已统一提示 */
+    serialRows.value = []
+  } finally {
+    serialLoading.value = false
+  }
+}
+
+/** 回显：把行上已有的号在表格里勾上 */
+function applyPickedSelection() {
+  const table = serialTableRef.value
+  if (!table) return
+  table.clearSelection()
+  const wanted = new Set(splitSerials(serialTarget.value?.serialNos))
+  serialRows.value.forEach((r: any) => {
+    if (wanted.has(r.serialNo)) table.toggleRowSelection(r, true)
+  })
+}
+
+function onSerialKeyword() {
+  if (serialTimer) clearTimeout(serialTimer)
+  serialTimer = setTimeout(loadSerialRows, 300)
+}
+
+function onSerialPicked(rows: any[]) {
+  pickedSerials.value = rows
+}
+
+/** 确认选号：实发量由号数覆写（后端也这么判，前端不给「数量与号数不一致」的机会） */
+function confirmSerials() {
+  if (!serialTarget.value) return
+  if (!pickedSerials.value.length) return ElMessage.warning('请至少勾选一件')
+  serialTarget.value.serialNos = pickedSerials.value.map((r: any) => r.serialNo).join(',')
+  serialTarget.value.issueQty = pickedSerials.value.length
+  serialVisible.value = false
+}
+
+/** 退料/报废弹窗里按号勾选：数量跟着号数走 */
+function onSerialsPicked(row: any, picked: string[]) {
+  row.qty = (picked || []).length
+}
+
 /** 物料远程搜索：缓存表只读，数据来自 ERP 同步 */
 async function loadMaterials(kw: string) {
   matLoading.value = true
@@ -439,6 +568,10 @@ function searchMaterials(kw: string) {
 function onMaterialChange(line: any, id: string) {
   const hit = materialOptions.value.find((m: any) => String(m.erpMaterialId || m.id) === String(id))
   line.materialCode = hit ? hit.code : ''
+  line.tracking = hit ? hit.tracking : null
+  // 换成别的物料：号与批次都作废，否则会把上一个物料的号带到新行上
+  line.serialNos = null
+  line.batchId = null
 }
 
 async function syncMaterials() {
@@ -460,7 +593,7 @@ async function syncMaterials() {
 
 function newLine() {
   return { materialId: '', materialCode: '', requiredQty: null, issueQty: null, batchId: null,
-    onHandQty: null, shortage: null }
+    serialNos: null, tracking: null, onHandQty: null, shortage: null }
 }
 
 function addLine() {
@@ -486,7 +619,9 @@ async function openEdit(row: any) {
     materialCode: l.materialCode,
     requiredQty: l.requiredQty == null ? null : Number(l.requiredQty),
     issueQty: Number(l.issueQty),
-    batchId: l.batchId == null ? null : String(l.batchId)
+    batchId: l.batchId == null ? null : String(l.batchId),
+    serialNos: l.serialNos || null,
+    tracking: l.tracking || null
   }))
   formVisible.value = true
   loadRefs()
@@ -559,15 +694,21 @@ function openReturn() {
   returnForm.issueId = detail.value?.header?.id
   returnForm.remark = ''
   returnForm.issueType = detail.value?.header?.issueType
-  returnForm.lines = returnableLines.value.map((l: any) => ({
-    issueLineId: l.id,
-    materialCode: l.materialCode,
-    batchNo: l.batchNo,
-    issueQty: l.issueQty,
-    returnable: returnableOf(l),
-    reason: 'OTHER',
-    qty: 0
-  }))
+  returnForm.lines = returnableLines.value.map((l: any) => {
+    // 按号管理的行：可退号由后端算好（已发的号 − 已退 − 已废），前端只勾选
+    const serialOptions = l.tracking === 'SERIAL' ? (l.returnableSerialNos || []) : null
+    return {
+      issueLineId: l.id,
+      materialCode: l.materialCode,
+      batchNo: l.batchNo,
+      serialOptions,
+      serials: [],
+      issueQty: l.issueQty,
+      returnable: serialOptions ? serialOptions.length : returnableOf(l),
+      reason: 'OTHER',
+      qty: 0
+    }
+  })
   returnVisible.value = true
 }
 
@@ -582,6 +723,7 @@ async function submitReturn() {
       lines: picked.map((l: any) => ({
         issueLineId: String(l.issueLineId),
         qty: Number(l.qty),
+        serialNos: l.serialOptions ? (l.serials || []).join(',') : null,
         reason: l.reason || 'OTHER',
         remark: null
       }))
@@ -613,15 +755,20 @@ const scrapableLines = computed(() => (detail.value?.lines || []).filter((l: any
 function openScrap() {
   scrapForm.issueId = detail.value?.header?.id
   scrapForm.remark = ''
-  scrapForm.lines = scrapableLines.value.map((l: any) => ({
-    issueLineId: l.id,
-    materialCode: l.materialCode,
-    batchNo: l.batchNo,
-    issueQty: l.issueQty,
-    scrapable: returnableOf(l),
-    reason: 'OTHER',
-    qty: 0
-  }))
+  scrapForm.lines = scrapableLines.value.map((l: any) => {
+    const serialOptions = l.tracking === 'SERIAL' ? (l.returnableSerialNos || []) : null
+    return {
+      issueLineId: l.id,
+      materialCode: l.materialCode,
+      batchNo: l.batchNo,
+      serialOptions,
+      serials: [],
+      issueQty: l.issueQty,
+      scrapable: serialOptions ? serialOptions.length : returnableOf(l),
+      reason: 'OTHER',
+      qty: 0
+    }
+  })
   scrapVisible.value = true
 }
 
@@ -636,6 +783,7 @@ async function submitScrap() {
       lines: picked.map((l: any) => ({
         issueLineId: String(l.issueLineId),
         qty: Number(l.qty),
+        serialNos: l.serialOptions ? (l.serials || []).join(',') : null,
         reason: l.reason || 'OTHER',
         remark: null
       }))
@@ -700,6 +848,8 @@ async function fillFromBom() {
       requiredQty: Number(l.suggestQty),
       issueQty: Number(l.suggestQty),
       batchId: null,
+      serialNos: null,
+      tracking: l.tracking || null,
       onHandQty: l.onHandQty == null ? null : Number(l.onHandQty),
       shortage: l.shortage == null ? null : Number(l.shortage)
     }))
@@ -745,6 +895,7 @@ async function save() {
         requiredQty: l.requiredQty == null ? null : l.requiredQty,
         issueQty: l.issueQty,
         batchId: l.batchId ? String(l.batchId) : null,
+        serialNos: l.serialNos || null,
         operationTaskId: l.operationTaskId ? String(l.operationTaskId) : null
       }))
     }
@@ -853,6 +1004,13 @@ onMounted(() => {
   justify-content: space-between;
   margin: 16px 0 8px;
   font-weight: 600;
+}
+
+.serial-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
 .mb12 { margin-bottom: 12px; }

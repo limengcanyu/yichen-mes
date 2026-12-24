@@ -262,6 +262,14 @@ class SerialIssueTest extends PostgresIntegrationTest {
         MaterialReturnedPayload payload = lastPayload("MATERIAL_RETURNED", MaterialReturnedPayload.class);
         assertEquals("SN-A", payload.getLines().get(0).getSerialNos());
         assertTrue(payload.getLines().get(0).getLineNo() != null, "退料载荷必须带行号（参与幂等键）");
+
+        // 详情行要随行下发 tracking 与「还能退哪些号」——退料弹窗的勾选项全靠它（坑 58）
+        MaterialIssueLine after = linesOf(issued.getHeader().getId()).get(0);
+        MaterialIssueDetail view = issueService.detail(issued.getHeader().getId());
+        MaterialIssueLine detailLine = view.getLines().get(0);
+        assertEquals("SERIAL", detailLine.getTracking());
+        assertEquals(List.of("SN-B"), detailLine.getReturnableSerialNos(), "已退的 SN-A 不能再出现在可退池");
+        assertEquals(0, new BigDecimal("1").compareTo(after.getReturnedQty()));
     }
 
     @Test

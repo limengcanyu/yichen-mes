@@ -70,6 +70,7 @@ public class SerialTraceService {
             WorkOrder order = workOrderMapper.selectById(produced.getWorkOrderId());
             view.setProducedByWorkOrderNo(produced.getWorkOrderNo());
             view.setProducedMaterialCode(produced.getMaterialCode());
+            view.setMaterialCode(produced.getMaterialCode());
             view.setProducedAt(produced.getReportedAt());
             if (order != null) {
                 view.setPlanQty(order.getPlanQty());
@@ -91,6 +92,10 @@ public class SerialTraceService {
             if (issue != null) {
                 view.setIssuedByDocNo(issue.getDocNo());
                 view.setIssuedAt(issue.getIssueTime());
+                view.setIssuedByWorkOrderNo(issue.getWorkOrderDocNo());
+                if (view.getMaterialCode() == null) {
+                    view.setMaterialCode(issueLine.getMaterialCode());
+                }
             }
         }
 

@@ -39,6 +39,7 @@ node e2e/mes42-maint-autogen.mjs
 | M40 | `mes40-spare` | 备件领用 |
 | M41 | `mes41-reliability` | 设备可靠性（MTBF/MTTR/维修成本） |
 | M42 | `mes42-maint-autogen` | 保养任务自动生成 |
+| M67 | `mes43-serial-issue` | 领料按序列号指定（原料号 → 成品号闭环，含追溯页） |
 
 跨仓脚本：ERP 侧的浏览器回归在 `yichen-erp/e2e/`（如 `m66-check.mjs` 覆盖工单完工采号）。
 

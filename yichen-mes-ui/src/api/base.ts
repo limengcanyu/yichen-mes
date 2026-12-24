@@ -81,3 +81,12 @@ export const spareIssueApi = {
   /** 出库：outcome.allIssued=false 表示部分行失败，failures 里是「第 N 行 物料：原因」 */
   issue: (id: number) => request.post(`/v1/base/spare-issues/${id}/issue`)
 }
+
+/**
+ * 序列号选择器（M67）：领料/退料/报废按号指定时取「该物料在该仓还有哪几件可选」。
+ * 数据是 ERP 的（MES 没有件级库存），这里只是转发。
+ */
+export const serialOptionApi = {
+  available: (params: { materialId: string | number; keyword?: string; limit?: number }) =>
+    request.get('/v1/base/serials/available', { params })
+}

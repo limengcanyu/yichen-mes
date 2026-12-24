@@ -19,3 +19,12 @@ export const traceApi = {
   backward: (id: number) => request.get(`${base}/${id}/backward`),
   graph: (id: number) => request.get(`${base}/${id}/graph`)
 }
+
+/**
+ * 序列号追溯（M67）：MES 只答「同工单关联」，件级的入出库流动在 ERP。
+ * 两头都能查：成品号 → 同工单用料号；料号 → 被哪张领料单领走。
+ */
+export const serialTraceApi = {
+  bySerial: (serialNo: string) => request.get(`${base}/serials/${encodeURIComponent(serialNo)}`),
+  byWorkOrder: (docNo: string) => request.get(`${base}/work-orders/${encodeURIComponent(docNo)}/serials`)
+}

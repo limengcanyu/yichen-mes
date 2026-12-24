@@ -43,6 +43,7 @@
         <el-sub-menu v-if="hasPermission('tra:manage')" index="trace">
           <template #title><el-icon><Connection /></el-icon><span>批次追溯</span></template>
           <el-menu-item v-if="hasPermission('tra:batch')" index="/trace/batch">批次台账</el-menu-item>
+          <el-menu-item v-if="hasPermission('tra:batch')" index="/trace/serial">序列号追溯</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="hasPermission('qua:manage')" index="quality">
           <template #title><el-icon><CircleCheck /></el-icon><span>质量管理</span></template>

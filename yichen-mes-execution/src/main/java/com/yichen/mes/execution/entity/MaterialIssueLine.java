@@ -1,11 +1,13 @@
 package com.yichen.mes.execution.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.yichen.mes.common.BaseEntity;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /** 领料发料单行：一行一个物料；batch_id 为空表示该物料不做批次管理 */
 @Data
@@ -53,4 +55,20 @@ public class MaterialIssueLine extends BaseEntity {
 
     /** 可空：领料归属到具体工序任务 */
     private Long operationTaskId;
+
+    /**
+     * 展示字段（M67）：物料追踪方式 NONE / LOT / SERIAL。
+     * <p>前端要靠它决定「这一行是选号还是选批次」——让页面自己猜（比如「有号就是 SERIAL」）
+     * 会让未选号的行看起来像普通物料。出口只有 detail 一处，回填在 {@code detail()}。
+     */
+    @TableField(exist = false)
+    private String tracking;
+
+    /**
+     * 展示字段（M67）：这一行「还能退/能废」的号 = 已发的号 − 已退的号 − 已废的号。
+     * <p>退料/报废弹窗要按号勾选，前端拿不到「已退过哪几个号」——只有流水里才有这个事实，
+     * 所以在此处一次算好下发，而不是让页面自己猜。
+     */
+    @TableField(exist = false)
+    private List<String> returnableSerialNos;
 }

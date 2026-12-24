@@ -3,8 +3,11 @@ package com.yichen.mes.execution.service.impl;
 import com.yichen.mes.base.dto.BomDetail;
 import com.yichen.mes.base.dto.BomLineView;
 import com.yichen.mes.base.entity.Bom;
+import com.yichen.mes.base.entity.Material;
+import com.yichen.mes.base.mapper.MaterialMapper;
 import com.yichen.mes.base.service.BomService;
 import com.yichen.mes.base.support.BomQty;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.dto.MaterialSuggest;
@@ -34,6 +37,7 @@ public class MaterialSuggestServiceImpl implements MaterialSuggestService {
     private final WorkOrderMapper workOrderMapper;
     private final BomService bomService;
     private final MaterialStockPort stockPort;
+    private final MaterialMapper materialMapper;
 
     @Override
     public MaterialSuggest suggest(Long workOrderId) {
@@ -77,6 +81,9 @@ public class MaterialSuggestServiceImpl implements MaterialSuggestService {
             view.setSuggestQty(suggestQty(line.getQtyPer(), line.getLossRate(), order.getPlanQty(),
                     bom.getBaseQty()));
             view.setLevel(1);
+            Material component = materialMapper.selectOne(Wrappers.<Material>lambdaQuery()
+                    .eq(Material::getErpMaterialId, line.getComponentMaterialId()).last("LIMIT 1"));
+            view.setTracking(component == null ? null : component.getTracking());
             // 库存是辅助信息：ERP 不可用时留 null，不阻断建议生成
             BigDecimal onHand = stockPort.onHandQty(line.getComponentMaterialId());
             view.setOnHandQty(onHand);

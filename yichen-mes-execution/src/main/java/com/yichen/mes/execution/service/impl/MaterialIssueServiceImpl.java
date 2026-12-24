@@ -13,11 +13,15 @@ import com.yichen.mes.execution.dto.MaterialIssueDetail;
 import com.yichen.mes.execution.dto.MaterialIssueLineRequest;
 import com.yichen.mes.execution.entity.MaterialIssue;
 import com.yichen.mes.execution.entity.MaterialIssueLine;
+import com.yichen.mes.execution.entity.MaterialReturnLine;
+import com.yichen.mes.execution.entity.MaterialScrapLine;
 import com.yichen.mes.execution.entity.OutboxEvent;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.mapper.MaterialIssueLineMapper;
 import com.yichen.mes.execution.mapper.MaterialIssueMapper;
+import com.yichen.mes.execution.mapper.MaterialReturnLineMapper;
 import com.yichen.mes.execution.mapper.MaterialReturnMapper;
+import com.yichen.mes.execution.mapper.MaterialScrapLineMapper;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.MaterialIssueService;
@@ -37,6 +41,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +73,8 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
     private final MaterialConsumePort consumePort;
     private final OutboxEventMapper outboxMapper;
     private final MaterialReturnMapper returnMapper;
+    private final MaterialReturnLineMapper returnLineMapper;
+    private final MaterialScrapLineMapper scrapLineMapper;
     private final ObjectMapper objectMapper;
     private final SerialIssueSupport serialIssueSupport;
 
@@ -116,6 +123,18 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         MaterialIssue header = mustGet(id);
         List<MaterialIssueLine> lines = lineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
                 .eq(MaterialIssueLine::getIssueId, id).orderByAsc(MaterialIssueLine::getLineNo));
+        // 追踪方式决定前端「选号还是选批次」，「还能退哪些号」决定退料弹窗的勾选项：
+        // 两者都是展示字段，必须随行下发（坑 58：展示字段每个出口都要回填）
+        Map<Long, Set<String>> retired = retiredSerialNos(
+                lines.stream().map(MaterialIssueLine::getId).toList());
+        for (MaterialIssueLine line : lines) {
+            line.setTracking(serialIssueSupport.trackingOf(line.getMaterialId()));
+            List<String> issued = SerialNos.parse(line.getSerialNos());
+            if (!issued.isEmpty()) {
+                Set<String> gone = retired.getOrDefault(line.getId(), Set.of());
+                line.setReturnableSerialNos(issued.stream().filter(no -> !gone.contains(no)).toList());
+            }
+        }
         return new MaterialIssueDetail(header, lines);
     }
 
@@ -227,6 +246,30 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
     }
 
     // ---------------------------------------------------------------- 内部
+
+    /** 领料行 id → 已退+已废的号集合（同一张单里的退料与报废共用一个池） */
+    private Map<Long, Set<String>> retiredSerialNos(List<Long> issueLineIds) {
+        Map<Long, Set<String>> retired = new HashMap<>();
+        if (issueLineIds.isEmpty()) {
+            return retired;
+        }
+        // 退料/报废行挂的是领料行 id（issue_line_id），不是领料单 id
+        for (MaterialReturnLine line : returnLineMapper.selectList(Wrappers.<MaterialReturnLine>lambdaQuery()
+                .in(MaterialReturnLine::getIssueLineId, issueLineIds))) {
+            if (line.getIssueLineId() != null) {
+                retired.computeIfAbsent(line.getIssueLineId(), k -> new HashSet<>())
+                        .addAll(SerialNos.parse(line.getSerialNos()));
+            }
+        }
+        for (MaterialScrapLine line : scrapLineMapper.selectList(Wrappers.<MaterialScrapLine>lambdaQuery()
+                .in(MaterialScrapLine::getIssueLineId, issueLineIds))) {
+            if (line.getIssueLineId() != null) {
+                retired.computeIfAbsent(line.getIssueLineId(), k -> new HashSet<>())
+                        .addAll(SerialNos.parse(line.getSerialNos()));
+            }
+        }
+        return retired;
+    }
 
     private void assertDraft(MaterialIssue header) {
         if (!DRAFT.equals(header.getStatus())) {
