@@ -10,6 +10,8 @@ import com.yichen.mes.execution.entity.OperationTask;
 import com.yichen.mes.execution.dto.MaterialSuggest;
 import com.yichen.mes.execution.dto.SubOrderResult;
 import com.yichen.mes.execution.dto.ShortageCheck;
+import com.yichen.mes.execution.dto.WorkOrderCompleteRequest;
+import com.yichen.mes.execution.dto.WorkOrderSerialSummary;
 import com.yichen.mes.execution.dto.MaterialVarianceView;
 import com.yichen.mes.execution.service.BackflushGapCalculator;
 import com.yichen.mes.execution.service.MaterialVarianceService;
@@ -119,12 +121,24 @@ public class WorkOrderController {
         return Result.ok();
     }
 
-    /** 完工：force=true 时跳过倒冲缺口校验（缺口写异常事件 + 备注留痕） */
+    /**
+     * 完工：force=true 时跳过倒冲缺口校验（缺口写异常事件 + 备注留痕）。
+     *
+     * <p>M66 起 body 可带 {@code serialNos}（逗号/分号/换行分隔）；整体可以不传 ——
+     * 老前端、老脚本的裸 POST 行为不变，按序列号管理的物料此时会在服务端被「请填写 N 个序列号」拦下。
+     */
     @PostMapping("/{id}/complete")
     public Result<Void> complete(@PathVariable Long id,
-                                 @RequestParam(required = false, defaultValue = "false") boolean force) {
-        service.complete(id, force);
+                                 @RequestParam(required = false, defaultValue = "false") boolean force,
+                                 @RequestBody(required = false) WorkOrderCompleteRequest request) {
+        service.complete(id, force, request == null ? null : request.getSerialNos());
         return Result.ok();
+    }
+
+    /** 本单序列号汇总（M66）：完工前判断要不要弹采号框，详情里展示已申报的号 */
+    @GetMapping("/{id}/serials")
+    public Result<WorkOrderSerialSummary> serials(@PathVariable Long id) {
+        return Result.ok(service.serialSummary(id));
     }
 
     @PostMapping("/{id}/close")

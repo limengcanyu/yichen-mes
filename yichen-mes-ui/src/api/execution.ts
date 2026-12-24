@@ -29,9 +29,15 @@ export const workOrderApi = {
     request.post(`${base}/orders/${id}/hold`, null, { params: { exceptionId } }),
   resume: (id: number, exceptionId: number) =>
     request.post(`${base}/orders/${id}/resume`, null, { params: { exceptionId } }),
-  /** 完工：force=true 跳过倒冲缺口校验（缺口写异常事件 + 备注留痕） */
-  complete: (id: number | string, force = false) =>
-    request.post(`${base}/orders/${id}/complete`, null, { params: { force } }),
+  /**
+   * 完工：force=true 跳过倒冲缺口校验（缺口写异常事件 + 备注留痕）。
+   * serialNos 只对按序列号管理的产出物料生效，逗号分隔、个数必须等于合格数（M66）。
+   */
+  complete: (id: number | string, force = false, serialNos?: string) =>
+    request.post(`${base}/orders/${id}/complete`,
+      serialNos ? { serialNos } : null, { params: { force } }),
+  /** 序列号汇总：要不要填号 / 填几个 / 已申报的号（M66） */
+  serialSummary: (id: number | string) => request.get(`${base}/orders/${id}/serials`),
   close: (id: number) => request.post(`${base}/orders/${id}/close`),
   cancel: (id: number) => request.post(`${base}/orders/${id}/cancel`),
   /** 按 BOM 递归展开生成半成品子工单（同父同件幂等） */

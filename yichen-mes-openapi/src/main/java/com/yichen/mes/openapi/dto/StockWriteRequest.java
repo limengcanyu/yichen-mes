@@ -21,6 +21,12 @@ public class StockWriteRequest {
     /** 批次号（M16，可空）：必须与 ERP 侧 StockWriteRequest 同名字段一致，否则 Jackson 静默丢弃 */
     private String batchNo;
 
+    /**
+     * 序列号清单（M66，可空）：逗号分隔，仅 tracking=SERIAL 的物料使用，个数必须等于 quantity。
+     * 必须与 ERP 侧 StockWriteRequest 同名字段一致，否则 Jackson 静默丢弃（M16 batchNo 踩过同一个坑）。
+     */
+    private String serialNos;
+
     /** 供应商批号（M17，入库可空）：落到 ERP 批次档案 */
     private String supplierBatchNo;
 

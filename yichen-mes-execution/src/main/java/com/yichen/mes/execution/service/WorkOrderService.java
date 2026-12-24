@@ -2,6 +2,7 @@ package com.yichen.mes.execution.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.yichen.mes.execution.dto.SubOrderResult;
+import com.yichen.mes.execution.dto.WorkOrderSerialSummary;
 import com.yichen.mes.execution.entity.OperationTask;
 import com.yichen.mes.execution.entity.WorkOrder;
 
@@ -39,6 +40,15 @@ public interface WorkOrderService extends IService<WorkOrder> {
      * force=true 放行，同时写 BACKFLUSH_GAP_ON_COMPLETE 异常事件 + 工单备注留痕（M18）。
      */
     void complete(Long id, boolean force);
+
+    /**
+     * 完工（M66，带序列号）。按序列号管理的产出物料必须给号，且个数等于本次完工合格数；
+     * 其它物料 serialNos 被忽略。校验全部发生在状态变更之前。
+     */
+    void complete(Long id, boolean force, String serialNos);
+
+    /** 本单序列号汇总（M66）：要不要填、填几个、已填了什么 */
+    WorkOrderSerialSummary serialSummary(Long id);
 
     /** 关闭：COMPLETED → CLOSED（入库回写 ERP 为二期 Outbox 消费者职责） */
     void close(Long id);

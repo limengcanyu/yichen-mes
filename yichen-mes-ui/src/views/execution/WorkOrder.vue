@@ -127,6 +127,12 @@
 
     <!-- 工序任务抽屉 -->
     <el-drawer v-model="taskDrawer" :title="`工序任务 - ${currentOrder?.docNo || ''}`" size="60%">
+      <!-- M66：完工了但成品没进 ERP 库存（序列号或成本被拒）必须显眼，否则售后追溯从这里断掉 -->
+      <div v-if="inboundPending" class="drawer-tip">
+        <el-alert type="warning" :closable="false" show-icon
+          title="完工入库未完成（序列号或成本可能被 ERP 拒绝）"
+          description="工单保持「已完工」不回滚；请到 Outbox 运维页查看 WO_COMPLETED 事件并人工重投。" />
+      </div>
       <div v-if="currentStatus === 'RELEASED' || currentStatus === 'IN_PROGRESS'" class="drawer-tip">
         <el-alert type="info" :closable="false"
           text="首个工序开工后工单进入执行中；每道工序报工完成后才能派工下一道。" />
@@ -362,7 +368,33 @@
           <el-button type="success" @click="resolveAndResume">关闭异常并恢复</el-button>
         </div>
       </div>
+
+      <div class="serial-box">
+        <el-divider content-position="left">
+          序列号（{{ serialInfo?.serialNos?.length || 0 }} 个）
+        </el-divider>
+        <div v-if="!(serialInfo?.serialNos || []).length" class="cost-missing">
+          {{ serialInfo?.required ? `未申报（本单需 ${serialInfo?.expectedQty} 个号）` : '本物料不按序列号管理' }}
+        </div>
+        <div v-else class="serial-chips">
+          <el-tag v-for="item in serialInfo.serialNos" :key="item.serialNo" size="small" class="serial-chip">
+            {{ item.serialNo }}
+          </el-tag>
+        </div>
+        <div v-if="serialInfo?.serialNos?.length" class="tip-sub">
+          序列号档案与流向（卖给谁、退过没）在 ERP「序列号追溯」页查；MES 只记「哪张工单产的」。
+        </div>
+      </div>
     </el-drawer>
+
+    <!-- 完工采号（M66）：只对 tracking=SERIAL 的产出物料弹 -->
+    <el-dialog v-model="serialVisible" title="序列号采集" width="560px" @closed="serialText = ''">
+      <SerialNosInput ref="serialInputRef" v-model="serialText" :expected-qty="serialExpected" />
+      <template #footer>
+        <el-button @click="serialVisible = false">取消</el-button>
+        <el-button type="primary" @click="submitSerialComplete">确定并完工</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 报工 -->
     <el-dialog v-model="reportVisible" title="工序报工" width="460px">
@@ -431,6 +463,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { workOrderApi, taskApi, exceptionApi } from '@/api/execution'
 import { routingApi, operationApi } from '@/api/base'
+import SerialNosInput from '@/components/SerialNosInput.vue'
 
 /** 金额（千分位两位）：只在成本已回填时展示，历史单显示"未回填"而不是 ¥0.00 */
 const money = (value: number | string | null | undefined) =>
@@ -499,6 +532,15 @@ const subActionType = (a: string) => ({
   created: 'success', reused: 'info', updated: 'warning', skipped: 'danger'
 }[a] || 'info') as any
 
+// M66 完工采号
+const serialVisible = ref(false)
+const serialText = ref('')
+const serialExpected = ref(0)
+const serialRow = ref<Row | null>(null)
+const serialInputRef = ref<any>(null)
+const serialInfo = ref<any>(null)
+const pendingSerialNos = ref('')
+
 const checkVisible = ref(false)
 const checkLoading = ref(false)
 const checkData = ref<any>(null)
@@ -509,6 +551,14 @@ const reportTaskId = ref<number | null>(null)
 const reportForm = reactive({ qualifiedQty: 0, scrapQty: 0, workMinutes: 0, clientRef: '' })
 
 const currentStatus = computed(() => currentOrder.value?.status || '')
+
+/** 完工了但 ERP 没收到成品：入库回写单号为空即视为没落库（设计 D6，工单不回滚，靠 Outbox 重投） */
+const inboundPending = computed(() => {
+  const row = currentOrder.value
+  return !!row && row.status === 'COMPLETED'
+    && Number(row.producedQty ?? 0) > 0
+    && !row.finishedInboundNo
+})
 
 const statusLabel = (s: string) => statuses.find(x => x.value === s)?.label || s
 const statusType = (s: string) => ({
@@ -566,6 +616,11 @@ async function save() {
 }
 
 async function act(row: Row, action: string) {
+  // 完工要先知道「这件是不是按序列号管理」——是的话得先采号
+  if (action === 'complete') {
+    await openComplete(row)
+    return
+  }
   const labels: Record<string, string> = {
     schedule: '排程', release: '下达', complete: '完工', close: '关闭', cancel: '取消'
   }
@@ -575,12 +630,59 @@ async function act(row: Row, action: string) {
     await (workOrderApi as any)[action](row.id)
     ElMessage.success(`${labels[action]}成功`)
     await load(pageNum.value)
+  } catch {
+    /* 其余错误拦截器已提示、用户取消也走这里 */
+  }
+}
+
+/** 完工入口：SERIAL 物料先弹采号框，其它物料保持「一次点击」的老习惯 */
+async function openComplete(row: Row) {
+  let summary: any = null
+  try {
+    summary = await workOrderApi.serialSummary(row.id)
+  } catch { return }
+  if (!summary?.required) {
+    await confirmComplete(row, '')
+    return
+  }
+  serialRow.value = row
+  serialExpected.value = summary.expectedQty || 0
+  serialText.value = ''
+  serialVisible.value = true
+}
+
+/** 采号框确定：先在本地拦一遍个数与重复，再交给后端（后端仍会校验，前端只是让用户少走一轮） */
+async function submitSerialComplete() {
+  const input = serialInputRef.value
+  const count = input?.count ?? 0
+  if (count !== serialExpected.value) {
+    ElMessage.warning(`需要 ${serialExpected.value} 个序列号，当前 ${count} 个`)
+    return
+  }
+  if ((input?.duplicates || []).length) {
+    ElMessage.warning(`序列号重复：${input.duplicates.join('、')}`)
+    return
+  }
+  const nos = input?.serialize?.() || ''
+  const row = serialRow.value
+  serialVisible.value = false
+  if (row) await confirmComplete(row, nos)
+}
+
+async function confirmComplete(row: Row, serialNos: string) {
+  try {
+    await ElMessageBox.confirm(`确认完工工单 ${row.docNo} 吗？`, '提示', { type: 'warning' })
+  } catch { return }
+  pendingSerialNos.value = serialNos
+  try {
+    await workOrderApi.complete(row.id, false, serialNos || undefined)
+    ElMessage.success('完工成功')
+    await load(pageNum.value)
   } catch (e: any) {
     // 30039：有未清倒冲缺口，给「强制完工」的逃生口（与下达缺料的 30032 同范式）
-    if (action === 'complete' && e?.code === 30039) {
+    if (e?.code === 30039) {
       await forceComplete(row, e.message)
     }
-    /* 其余错误拦截器已提示、用户取消也走这里 */
   }
 }
 
@@ -589,7 +691,8 @@ async function forceComplete(row: Row, message: string) {
     await ElMessageBox.confirm(
       `${message}｜强制完工会把缺口写成异常事件并记入工单备注，确定继续？`,
       '存在未清倒冲缺口', { type: 'warning', confirmButtonText: '强制完工', cancelButtonText: '先去补领' })
-    await workOrderApi.complete(row.id, true)
+    // 强制完工也要带上同一批号：号已经填过一遍，不能让用户重填
+    await workOrderApi.complete(row.id, true, pendingSerialNos.value || undefined)
     ElMessage.success('已强制完工，缺口已留痕')
     await load(pageNum.value)
   } catch { /* 取消或业务错误已提示 */ }
@@ -671,8 +774,13 @@ async function explodeSub(row: Row | null, replan = false) {
 async function openTasks(row: Row) {
   currentOrder.value = row
   taskDrawer.value = true
+  serialInfo.value = null
   await loadTasks()
   await loadBackflush()
+  // 序列号懒加载：详情打开才查，列表页不为此多打一次接口
+  try {
+    serialInfo.value = await workOrderApi.serialSummary(row.id)
+  } catch { serialInfo.value = null }
 }
 
 async function doRevalue() {
@@ -914,4 +1022,7 @@ onMounted(async () => {
   color: var(--el-color-danger);
   font-weight: 600;
 }
+.serial-box { margin-top: 8px; }
+.serial-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.serial-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 </style>

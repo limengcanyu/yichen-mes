@@ -89,6 +89,9 @@ public class WorkOrderCompletedHandler {
         request.setBatchNo(payload.getProductBatchNo());
         // M17：只报生产日期，失效日期由 ERP 按物料保质期推算（主数据归 ERP，MES 不存第二份规则）
         request.setProductionDate(payload.getCompletedDate());
+        // M66：成品序列号原样透传给 ERP（它是唯一权威，按号建 qty=1 的批次桶 + 建序列号档案）。
+        // 个数不符由 ERP 拒收 → outbox 置 DEAD 人工重投，工单保持 COMPLETED 不回滚（设计 D6）
+        request.setSerialNos(payload.getSerialNos());
         request.setRemark("MES 工单完工入库" + (StringUtils.hasText(payload.getProductBatchNo())
                 ? "，批次 " + payload.getProductBatchNo() : ""));
 

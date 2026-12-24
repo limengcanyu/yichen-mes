@@ -48,4 +48,10 @@ public class WorkOrderCompletedPayload {
      * 附加率为 0 或没有人工基数时为 0，此时不上送（null）。
      */
     private BigDecimal overheadCostAmount;
+
+    /**
+     * 成品序列号（M66）：逗号分隔，个数 == producedQty（MES 侧已校验）。
+     * 物料不按序列号管理时为 null（不是空串）。
+     */
+    private String serialNos;
 }

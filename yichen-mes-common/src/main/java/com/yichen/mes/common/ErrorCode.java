@@ -64,6 +64,12 @@ public enum ErrorCode {
     COLLECTOR_AUTH_FAILED(30037, "采集设备认证失败"),
     COLLECTOR_SIGNAL_INVALID(30038, "采集信号不合法"),
 
+    // M66 序列号采集（完工入库带号）
+    SERIAL_REQUIRED(30043, "按序列号管理的物料必须逐台给号"),
+    SERIAL_QTY_MISMATCH(30044, "序列号个数与完工数量不一致"),
+    SERIAL_DUPLICATED(30045, "序列号重复"),
+    SERIAL_INVALID(30046, "序列号非法"),
+
     ERP_UNAVAILABLE(40001, "ERP 不可用"),
     ERP_AUTH_FAILED(40002, "ERP 认证失败"),
     ERP_DATA_NOT_FOUND(40003, "ERP 数据不存在");

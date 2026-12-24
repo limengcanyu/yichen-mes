@@ -51,6 +51,14 @@ public class Material extends BaseEntity {
      */
     private Integer leadTimeDays;
 
+    /**
+     * 追踪方式（ERP {@code base_material.tracking} 的同步镜像，M66）：NONE / LOT / SERIAL。
+     *
+     * <p>只用来决定「完工时要不要逐台填序列号」；镜像可能滞后（物料刚在 ERP 改成 SERIAL、
+     * MES 还没同步），此时 MES 放行、由 ERP 最终裁决——不为一个字段做穿透调用。
+     */
+    private String tracking;
+
     /** ERP 侧 updated_time，增量同步水位 */
     private LocalDateTime erpUpdatedTime;
 

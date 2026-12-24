@@ -34,6 +34,9 @@ public class ErpMaterialDto {
     /** 采购提前期天数（ERP base_material.lead_time_days）：0 = 未维护，原样透传 */
     private Integer leadTimeDays;
 
+    /** 追踪方式（ERP base_material.tracking，M65 起）：NONE / LOT / SERIAL，M66 用来判断完工要不要逐台给号 */
+    private String tracking;
+
     private LocalDateTime updatedTime;
 
     /** ERP 侧逻辑删除标记：为 true 时 MES 同步删除本地缓存 */

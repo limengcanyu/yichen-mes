@@ -32,12 +32,14 @@ import com.yichen.mes.execution.entity.OperationTask;
 import com.yichen.mes.execution.entity.SchedulePlanItem;
 import com.yichen.mes.execution.entity.OutboxEvent;
 import com.yichen.mes.execution.entity.WorkOrder;
+import com.yichen.mes.execution.dto.WorkOrderSerialSummary;
 import com.yichen.mes.execution.event.WorkOrderCompletedEvent;
 import com.yichen.mes.execution.mapper.ExceptionEventMapper;
 import com.yichen.mes.execution.mapper.OperationTaskMapper;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.WorkOrderLaborCostCalculator;
+import com.yichen.mes.execution.service.WorkOrderSerialService;
 import com.yichen.mes.execution.service.WorkOrderMaterialCostCalculator;
 import com.yichen.mes.execution.service.WorkOrderOverheadCalculator;
 import com.yichen.mes.execution.service.WorkOrderService;
@@ -91,6 +93,7 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     private final WorkOrderMaterialCostCalculator materialCostCalculator;
     private final WorkOrderLaborCostCalculator laborCostCalculator;
     private final WorkOrderOverheadCalculator overheadCostCalculator;
+    private final WorkOrderSerialService serialGuard;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -248,12 +251,17 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
 
     @Override
     public void complete(Long id) {
-        complete(id, false);
+        complete(id, false, null);
+    }
+
+    @Override
+    public void complete(Long id, boolean force) {
+        complete(id, force, null);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void complete(Long id, boolean force) {
+    public void complete(Long id, boolean force, String serialNosRaw) {
         WorkOrder order = mustGet(id);
         States.assertTransition(States.WORK_ORDER, "工单", order.getStatus(), "COMPLETED");
 
@@ -268,6 +276,11 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
                     "合格数+报废数未达计划数量，不可完工（提前完工需审批，二期实现）");
         }
         assertBackflushSettled(order, force);
+        // M66：序列号校验与留痕必须都在状态变更之前。
+        // 完工一旦落定，倒冲缺口、谱系、outbox 全跟着走，此时才被 ERP 以「号数不符」拒掉，
+        // 就成了「工单已完工、库存没入」的半截状态（只能靠 outbox 重投补救，不该让它发生）
+        List<String> serialNos = serialGuard.resolve(order, serialNosRaw);
+        serialGuard.record(order, serialNos, serialGuard.materialCodeOf(order.getProductMaterialId()));
         order.setStatus("COMPLETED");
         order.setActualEndTime(LocalDateTime.now());
         updateById(order);
@@ -317,6 +330,11 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
         // 成品入库与谱系生成：M3/M4 闭环；ERP 回写由 Outbox 消费者完成
         order.setStatus("CLOSED");
         updateById(order);
+    }
+
+    @Override
+    public WorkOrderSerialSummary serialSummary(Long id) {
+        return serialGuard.summary(mustGet(id));
     }
 
     /** 缺料摘要：只列前 3 条，避免消息过长 */
@@ -604,6 +622,9 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
                 WorkOrderOverheadCalculator.Result overhead =
                         overheadCostCalculator.evaluate(labor.amount());
                 payload.put("overheadCostAmount", overhead.hasCost() ? overhead.amount() : null);
+                // M66：序列号随完工事件送到 ERP 的开放入库接口（个数已在 complete 里校验过 = 合格数）。
+                // 没有号的物料不写这个字段——空串会让下游以为「有号但为空」
+                payload.put("serialNos", serialGuard.serialNosOf(order.getId()));
                 if (overhead.hasCost()) {
                     log.info("工单 {} {}", order.getDocNo(),
                             overhead.note(labor.amount(), order.getDocNo()));

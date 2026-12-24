@@ -143,6 +143,8 @@ public class MaterialSyncService {
         target.setSafetyStock(dto.getSafetyStock() == null ? BigDecimal.ZERO : dto.getSafetyStock());
         // 提前期 null 归 0：列 NOT NULL，且 updateById 跳过 null 会让清空操作失效、旧值残留
         target.setLeadTimeDays(dto.getLeadTimeDays() == null ? 0 : dto.getLeadTimeDays());
+        // 追踪方式 null 归 NONE：列 NOT NULL，且 updateById 跳过 null 会让「改回 NONE」失效（ERP 坑 16 同源）
+        target.setTracking(dto.getTracking() == null ? "NONE" : dto.getTracking());
         target.setErpUpdatedTime(dto.getUpdatedTime());
         target.setSyncTime(now);
     }
