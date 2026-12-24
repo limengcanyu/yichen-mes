@@ -320,7 +320,7 @@ SQL 裁剪要写 `GREATEST/LEAST + EXTRACT(EPOCH)`，等于把计算器的裁剪
 
 ### 10.4 浏览器回归
 
-`yichen-drama/e2e/mes41-reliability.mjs`（Playwright + 系统 Edge，**23 项全绿**）：侧栏入口、首屏默认区间自带、卡片与口径说明、按单元格核对 ACC-01 的 8 个数与 ACC-02 的空值、可用性 <60% 标红、合计 6.8% / 11.3 / ¥200.00、设备筛选后只剩 1 行、全程 0 `pageerror` / 0 接口 `code≠0`。截图：`mes41-00-sidebar.png`、`mes41-01-range.png`、`mes41-02-filter.png`。
+`yichen-e2e/e2e/mes41-reliability.mjs`（Playwright + 系统 Edge，**23 项全绿**）：侧栏入口、首屏默认区间自带、卡片与口径说明、按单元格核对 ACC-01 的 8 个数与 ACC-02 的空值、可用性 <60% 标红、合计 6.8% / 11.3 / ¥200.00、设备筛选后只剩 1 行、全程 0 `pageerror` / 0 接口 `code≠0`。截图：`mes41-00-sidebar.png`、`mes41-01-range.png`、`mes41-02-filter.png`。
 
 ### 10.5 已知限制
 

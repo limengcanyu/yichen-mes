@@ -359,7 +359,7 @@ base 侧用 `ObjectProvider<SpareStockPort>` 取，**拿不到实现时明确报
 | 任务成本 | `base/entity/MaintTask.java` 加 `spareCost`（`exist=false`）、`MaintTaskService.detail(Long)`、`MaintTaskServiceImpl.page/detail` 双出口回填 |
 | 测试 | `yichen-mes-admin/src/test/java/com/yichen/mes/SpareIssueTest.java`（14 例） |
 | 前端 | `views/base/SpareIssue.vue`、`api/base.ts`（`spareIssueApi`）、`router/index.ts`、`views/layout/Index.vue` 侧栏「备件领用」、`views/base/MaintTask.vue` 加「备件成本」列 |
-| 回归脚本 | `yichen-drama/e2e/mes40-spare.mjs`（25 项断言） |
+| 回归脚本 | `yichen-e2e/e2e/mes40-spare.mjs`（25 项断言） |
 
 ### 10.2 测试实跑（`SpareIssueTest`，真实 PostgreSQL 18）
 

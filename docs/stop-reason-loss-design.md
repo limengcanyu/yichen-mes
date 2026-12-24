@@ -333,7 +333,7 @@ A：会，但这是刻意的：看到「未分类 40 分钟」的当下就想补
 5. 补原因：`PUT /collector/spans/9000004/reason {"reasonCode":"equip_fault"}` → `equipmentDown 60 / unclassified 0`；重复补同原因成功且不刷新补录人；对 RUNNING 区间补 → `10001 只有停机区间（DOWN）可以补原因`；`DELETE /stop-reasons/1` → `30042 该原因已被 1 条停机记录使用`。
 6. 验收后已还原：删掉 6 条造数区间、把 12-16 那条开区间 `end_time` 复位 NULL、删掉界面回归建的原因，真机恢复 3 条区间 / 8 条原因。
 
-### 9.4 浏览器回归（`yichen-drama/e2e/mes35-loss.mjs`，25 项 0 失败）
+### 9.4 浏览器回归（`yichen-e2e/e2e/mes35-loss.mjs`，25 项 0 失败）
 
 登录态用 `/tmp/mes_token_m34.txt` 注入 localStorage（真机密码会随验收改动，token 24h 有效）；无 token 时回退账号密码。覆盖：侧栏两个入口、8 条种子与「计划停机/损失分类」文案、新建（小写编码被归一）、编辑时编码只读、改名、停用后默认列表消失、「显示停用」后回来看得到且状态=停用、再启用、删除、损失页瀑布 15 行与 6 张指标卡、帕累托 3 行、未分类黄条文案、补原因抽屉 2 行、抽屉选原因提交成功、0 pageerror / 0 code≠0。
 

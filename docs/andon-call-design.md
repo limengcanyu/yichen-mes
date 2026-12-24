@@ -163,5 +163,5 @@ CREATE INDEX IF NOT EXISTS idx_exception_status_created ON wo_exception_event (s
 ### 10.4 测试与浏览器回归
 
 - `AndonCallTest` 14 例全绿；`WorkOrderFlowTest` 3 例、`BackflushTest` 5 例、`CollectorSignalTest` 11 例回归全绿。
-- 浏览器回归 `yichen-drama/e2e/mes32-andon.mjs`（Playwright + Edge，MES 前端 **5174**）：**28 项断言全绿、0 pageerror、0 接口 code≠0**。覆盖登录 → 侧栏入口 → 造数 → 7 个统计卡 → 主表中文类型/工位名/等待时长 → 关闭必填结果 → 关闭后计数 +1 → 大屏安灯面板「车间正常」 → PDA 五个呼叫按钮 → 未选工位被拦 → 呼叫成功 → 处理中 → 关闭 → 列表回空。
+- 浏览器回归 `yichen-e2e/e2e/mes32-andon.mjs`（Playwright + Edge，MES 前端 **5174**）：**28 项断言全绿、0 pageerror、0 接口 code≠0**。覆盖登录 → 侧栏入口 → 造数 → 7 个统计卡 → 主表中文类型/工位名/等待时长 → 关闭必填结果 → 关闭后计数 +1 → 大屏安灯面板「车间正常」 → PDA 五个呼叫按钮 → 未选工位被拦 → 呼叫成功 → 处理中 → 关闭 → 列表回空。
 - 回归抓到并修掉一个**与安灯无关的既有缺陷**：`userStore.setLogin` 里 `fetchMe()` 未 await，登录后若立刻刷新（或 `/me` 首请求失败），`permissionCodes` 为空 → 整个侧栏只剩「工作台」且永不恢复。改为 `setLogin` 返回 `fetchMe()` 的 Promise、登录页 `await` 后再跳转，并在布局挂载时「有 token 但权限为空」补拉一次。
