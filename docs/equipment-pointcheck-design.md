@@ -311,7 +311,7 @@ CREATE UNIQUE INDEX uk_maint_task_doc_no ON base_maint_task(tenant_id, doc_no);
 
 EQ-PC-01 建模板「班前点检」（油位/气压/异响三项，默认班次 08:00）→ 生成 `PC202612230001`（DRAFT，3 条结果行全空）→ 填 OK / NG（备注「气压 0.3MPa，低于下限」）/ NA → 提交（`ngCount=1`、`ngUnhandled=true`、`submittedAt` 有值）→ NG 转出 `MT202612230004`（CORRECTIVE、`planId=null`、title「气压」）→ 重复转返回 `30003 该项已转过维修任务（MT202612230004）` → 同设备同日期同班次再生成返回 `10001 已有在途点检单` → `only=NG_UNHANDLED` 归零 → 保养任务页 `taskType=CORRECTIVE` 能看到 `MT202612230004`。
 
-**浏览器回归**：`yichen-e2e/e2e/mes39-pointcheck.mjs`，34 项断言全过（0 pageerror / 0 `code≠0`），截图 `mes39-00-sidebar` ~ `mes39-10-maint-task`。覆盖：侧栏两个入口 → 按编码过滤选中设备建模板（3 个项目行）→ 生成点检单自动跳列表 → 填写（必检项留空被拦、NG 无备注被拦）→ 提交二次确认 → 查看态只读（无下拉、无保存/提交按钮）→ NG 转维修并回写 `MT` 单号 → 「只看异常未处理」清零 → 保养任务页出现该 CORRECTIVE 任务（待执行、来源计划空）。
+**浏览器回归**：`e2e/mes39-pointcheck.mjs`，34 项断言全过（0 pageerror / 0 `code≠0`），截图 `mes39-00-sidebar` ~ `mes39-10-maint-task`。覆盖：侧栏两个入口 → 按编码过滤选中设备建模板（3 个项目行）→ 生成点检单自动跳列表 → 填写（必检项留空被拦、NG 无备注被拦）→ 提交二次确认 → 查看态只读（无下拉、无保存/提交按钮）→ NG 转维修并回写 `MT` 单号 → 「只看异常未处理」清零 → 保养任务页出现该 CORRECTIVE 任务（待执行、来源计划空）。
 
 **全量回归**：76 类 584 例、0 失败 0 错误（新增 13 例全部在内；此前 M38 基线 74 类 571 例）。同机另有仓库在跑集成测试、其清理脚本会删全局 testcontainers 容器，batch 2/5/6/7/9 触发过 `postmaster exit` 类假失败，各重试一次后通过。
 

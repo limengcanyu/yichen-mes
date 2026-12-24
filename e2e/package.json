@@ -1,0 +1,12 @@
+{
+  "name": "yichen-mes-e2e",
+  "private": true,
+  "type": "module",
+  "description": "易宸 MES 前端浏览器回归脚本（Playwright-core + 本机 Edge），按里程碑一个脚本",
+  "scripts": {
+    "list": "ls *.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0"
+  }
+}

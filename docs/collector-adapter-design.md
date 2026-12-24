@@ -275,7 +275,7 @@ CREATE INDEX idx_dev_point_device ON dev_point (collector_device_id);
 | 配置 | `application.yml` 增 `yichen.mes.collector.poll-scan-ms` / `poll-initial-delay-ms` | 扫描周期即最小有效间隔 |
 | 前端 | `views/collector/ChannelPanel.vue`（新）+ `DeviceList.vue` 改双 tab + `api/collector.ts` 扩通道/点位 | 「设备接入」页两个 tab：设备推送（HMAC）/ 采集通道（PLC 直采） |
 | 测试 | `CollectorPollTest` 11 例 + `support/ModbusTestServer` | 见 9.2 |
-| 回归 | `yichen-e2e/e2e/mes33-collector.mjs` | 20 项断言 |
+| 回归 | `e2e/mes33-collector.mjs` | 20 项断言 |
 
 ### 9.2 测试（11 例，全绿）
 

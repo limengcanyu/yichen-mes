@@ -137,7 +137,7 @@ M35 的瀑布第一行是「日历时间 = 窗口 × 设备数」。日历变成
 ```
 
 - 恒等式两条：`WINDOW = OFF_SHIFT + CALENDAR`、`CALENDAR = PLANNED + DOWN + IDLE + MISSING + RUN`。
-- 前端表格、`EquipmentLoss.vue` 的说明、`yichen-e2e/e2e/mes35-loss.mjs` 的「瀑布 15 行」断言同步改 **17**。
+- 前端表格、`EquipmentLoss.vue` 的说明、`e2e/mes35-loss.mjs` 的「瀑布 15 行」断言同步改 **17**。
 - `downMinutes` 两页仍然相等（同一批区间），`A` 两页也改成同一个公式（M35 时 loss 页是 `run/(run+downTotal)`，现在统一为 `run/plannedProduction`）。
 - 设备各自的日历不同 → 瀑布的「日历」是各设备班次分钟之和，不能再用「窗口 × 设备数」；`WINDOW` 仍是 `窗口 × 设备数`。
 
@@ -352,7 +352,7 @@ COMMENT ON COLUMN base_equipment.calendar_id IS '排程/报表用工作日历，
 | `views/report/Analysis.vue` | OEE 设备口径：加「日历 / 非班次」列（含来源小字与计划停机）、「利用率 / 装载」双行、「TEEP」列；FALLBACK 黄条；三个表头 tooltip |
 | `views/report/EquipmentLoss.vue` | 瀑布标题写明班次口径；可用性 hint 改「运行 / (日历 − 计划停机)」；日历/可用卡 hint 补窗口与非班次 |
 
-回归脚本（`yichen-e2e/e2e/`）：
+回归脚本（`e2e/`）：
 
 | 文件 | 改动 |
 |------|------|
@@ -394,7 +394,7 @@ COMMENT ON COLUMN base_equipment.calendar_id IS '排程/报表用工作日历，
 
 ### 9.4 浏览器回归
 
-`yichen-e2e/e2e/mes36b-equipment-calendar.mjs` **15 项全绿、0 pageerror、0 code≠0**；`mes35-loss.mjs` **21 项全绿**（瀑布 17 行）。
+`e2e/mes36b-equipment-calendar.mjs` **15 项全绿、0 pageerror、0 code≠0**；`mes35-loss.mjs` **21 项全绿**（瀑布 17 行）。
 
 回归中修掉的两个视觉问题（都是坑 59 的复发）：
 
