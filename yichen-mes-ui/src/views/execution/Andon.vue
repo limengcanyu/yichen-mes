@@ -20,8 +20,16 @@
       <el-statistic title="实时超时" :value="board.overdue"
         :value-style="board.overdue ? { color: 'var(--el-color-danger)' } : undefined" />
       <el-statistic title="今日已关闭" :value="board.closedToday" />
-      <el-statistic title="今日平均响应 MTTA" :value="mtText(board.mttaMinutes)" />
-      <el-statistic title="今日平均关闭 MTTR" :value="mtText(board.mttrMinutes)" />
+      <!-- MTTA/MTTR 的展示值带单位（`12.3 分` / `—`），不能用 el-statistic：它的 value 要求 Number，
+           传字符串会在控制台打 Invalid prop（M68 收尾时清掉）。 -->
+      <div class="stat-text">
+        <div class="stat-title">今日平均响应 MTTA</div>
+        <div class="stat-value">{{ mtText(board.mttaMinutes) }}</div>
+      </div>
+      <div class="stat-text">
+        <div class="stat-title">今日平均关闭 MTTR</div>
+        <div class="stat-value">{{ mtText(board.mttrMinutes) }}</div>
+      </div>
     </div>
 
     <el-table class="main-table" :data="board.open" border size="small" row-key="id" :row-class-name="rowClass" empty-text="车间正常，没有未关闭呼叫">
@@ -210,6 +218,9 @@ onBeforeUnmount(stopTimer)
 .toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .hint { font-size: 12px; color: var(--el-text-color-secondary); }
 .stats { display: grid; grid-template-columns: repeat(7, 1fr); gap: 12px; margin-bottom: 14px; }
+/* 与 el-statistic 的排版对齐：标题 12px 次级色、数值 20px */
+.stat-title { font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 4px; }
+.stat-value { font-size: 20px; line-height: 1.4; }
 .groups { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
 .group-title {
   font-size: 13px; font-weight: 600; margin-bottom: 6px;

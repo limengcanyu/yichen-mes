@@ -12,6 +12,9 @@
 | 后端 | 18081 | 见 `AGENTS.md`「如何运行」；走 ERP 集成时要带 `YICHEN_MES_ERP_*` 环境变量 |
 | 前端 | 5174 | `cd yichen-mes-ui && npm run dev` |
 
+当前真机 `admin` 口令是 `admin123`。早期脚本（如 `mes32-andon.mjs`）默认值写的是旧口令
+`MesAndon@2026`，跑的时候要带上 `MES_PASS=admin123 node e2e/mes32-andon.mjs`，否则登录直接报 `20002 密码错误`。
+
 浏览器固定用系统 Edge：`/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge`（headless + `--no-sandbox`）。
 **BASE 一律写 `http://localhost:5174`**：Vite dev server 只监听 localhost（IPv6），用 `127.0.0.1` 会 `ERR_CONNECTION_REFUSED`。
 

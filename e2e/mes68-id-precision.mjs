@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url'
 //  1. 后端已把 Long 全局改成 ToStringSerializer —— 连 Flyway 种子行（sys_role.id=1）也是字符串，
 //     所以「内置超管删除按钮禁用」必须靠 String(row.id) === '1' 才成立；
 //  2. 所有带 id 的请求（工单工序、日历班次、批次追溯、报表选设备、安灯选工位）都拿到 code=0；
-//  3. 分页 total 已 Number 化：Element Plus 收到字符串会打 "Invalid prop: type check failed for prop total"，
-//     本脚本把「关于 total / el-pagination 的 Invalid prop」算失败（其余组件的既有告警不算，例如
-//     Andon.vue 把占位符 "—" 传给 el-statistic 的 value，与本里程碑无关，见 progress-log 备注）。
+//  3. 分页 total 已 Number 化：Element Plus 收到字符串会打 "Invalid prop: type check failed for prop total"；
+//     本脚本把「关于 total / el-pagination / el-statistic 的 Invalid prop」算失败
+//     （el-statistic 那条对应 Andon 的 MTTA/MTTR 文本卡，已在同轮改成普通文本块）。
 const EDGE = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
 const BASE = 'http://localhost:5174'
 const USER = 'admin'
@@ -26,7 +26,7 @@ page.on('pageerror', e => errors.push('pageerror: ' + e.message))
 page.on('console', m => {
   const t = m.text()
   if (m.type() === 'error') errors.push('console: ' + t.slice(0, 200))
-  if (m.type() === 'warning' && t.includes('Invalid prop') && /prop "total"|el-pagination/i.test(t)) {
+  if (m.type() === 'warning' && t.includes('Invalid prop') && /prop "total"|el-pagination|el-statistic/i.test(t)) {
     errors.push('prop-warn: ' + t.slice(0, 160))
   }
 })

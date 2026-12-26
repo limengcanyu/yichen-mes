@@ -77,9 +77,15 @@ try {
   // ---------------- 管理端安灯看板 ----------------
   await page.goto(BASE + '/execution/andon', { waitUntil: 'networkidle' })
   await page.waitForTimeout(1200)
-  const heads = await page.locator('.el-statistic__head').allInnerTexts()
-  check('7 个统计卡都在', heads.length === 7, heads.join('|'))
-  check('统计卡含 MTTA/MTTR', heads.some(h => h.includes('MTTA')) && heads.some(h => h.includes('MTTR')), heads.join('|'))
+  // 统计区 7 张卡：5 张是 el-statistic（纯计数），MTTA/MTTR 是带单位文本块（ElStatistic 的 value 只收 Number，
+  // 传 "—" / "12.3 分" 会打 Invalid prop），所以按 .stats 的子元素个数与整体文本断言，不依赖具体组件。
+  const statBox = page.locator('.stats')
+  const statCount = await statBox.locator('> *').count()
+  const statText = flat(await statBox.innerText())
+  check('7 个统计卡都在', statCount === 7, String(statCount) + ' :: ' + statText)
+  check('统计卡含 MTTA/MTTR', statText.includes('MTTA') && statText.includes('MTTR'), statText)
+  const mttaTail = statText.split('MTTA')[1] || ''
+  check('MTTA 值是「—」或「x.x 分」', /^(—|\d+\.\d分)/.test(mttaTail), mttaTail.slice(0, 20))
 
   const numOf = async i => parseInt(flat(await page.locator('.el-statistic__content').nth(i).innerText()).replace(/[^\d-]/g, ''), 10)
   const closedBefore = await numOf(4)

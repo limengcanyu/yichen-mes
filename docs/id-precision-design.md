@@ -143,4 +143,4 @@ yichen-mes-ui/src/api/outbox.ts       2
 | CI | 新增 `frontend` job（`npm ci` + `npm run build`），门禁在云端真正生效；此前 MES 的 `ci.yml` 只有后端 `build` job |
 | 旁证回归 | `e2e/mes41-reliability.mjs` 23 OK / 0 FAIL；`e2e/mes37-oee-trend.mjs` 17 PASS / 0 FAIL |
 
-本轮发现但**不在范围内**的既有告警：`Andon.vue` 把占位符 `—` 传给 `el-statistic` 的 `value`（Element Plus 期望 `Number | Object`），控制台会打 `Invalid prop`，与本里程碑无关，未修。
+本轮发现并**已修**的既有告警（同一轮收尾）：`Andon.vue` 把占位符 `—` 传给 `el-statistic` 的 `value`（Element Plus 期望 `Number | Object`），控制台打 `Invalid prop`。修法：MTTA/MTTR 这两张卡改成普通文本块（`.stat-text`：标题 12px 次级色 + 数值 20px，与 `el-statistic` 排版对齐），5 张纯计数卡继续用 `el-statistic`；`e2e/mes68-id-precision.mjs` 的告警过滤同步收紧到 `prop "total" | el-pagination | el-statistic`，`e2e/mes32-andon.mjs` 的两条统计卡断言改为按 `.stats` 子元素个数 + 整体文本断言（不再依赖 `.el-statistic__head`），并新增「MTTA 值是 `—` 或 `x.x 分`」一条。
