@@ -492,3 +492,14 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 ## 11. M68 雪花 id 精度治理（2026-12-26）
 
 后端把 Long 改成**一律字符串**（`SafeLongSerializer` → `ToStringSerializer.instance`，与 ERP 同源），消灭「雪花 id 是 string、种子 id 是 number」的双形态；前端 `src/api` 9 个文件 126 处 id 声明统一为 `string`，`vue-tsc` 连带修出 19 处视图层（`WorkOrder` 的 `Row.id`/`reportTaskId`/`currentExceptionId`、`Inspection` 的 `Order`/`Ncr`、`BatchTrace` 的 `Batch`、`CalendarDetail` 三个 `load*(id)`、`Equipment`/`Station` 的 `calendarLabel(id?)`、`SpareIssue.onEquipmentChange`、`Andon.stationId`、`pda.callForm.stationId/workOrderId`、三张报表的 `equipmentId`）。新增门禁 `yichen-mes-ui/scripts/check-id-precision.mjs`（R1 `Number(x.id)` / R2 `parseInt` / R3 `id === 数字` / R4 `+x.id` / R5 退化联合 `string | string` / R6 `src/api` 里 id 声明成 number），挂 `prebuild`（`npm run build` 先跑门禁）。修前基线 120 处、修后 0 处（扫描 61 个文件）。反向验证两条：把 `RoleList` 判断还原成 `row.id === 1` → e2e 的「内置超管删除按钮禁用」变红；把 `JacksonConfig` 还原成 `SafeLongSerializer` 重打包重启 → 角色列表 `id` 回到 number `1`、`total` 回到 number `1`。浏览器回归 `e2e/mes68-id-precision.mjs` 19 项全绿（角色/工单工序/日历班次/检验/批次追溯/三张设备报表/安灯/PDA），旁证 `mes41-reliability` 23 项、`mes37-oee-trend` 17 项仍全绿。设计见 `docs/id-precision-design.md`
+
+## 12. M106 MES ↔ ERP 出入库对账（2026-12-26）
+
+看板回答一个问题：**MES 单据说发了多少、ERP 库存流水记了多少，两者对不对得上**。关联键是单号链 `wo_*.doc_no = sys_outbox.doc_no = inv_transaction.biz_no`，凭证靠 `biz_id`（= MES 幂等记录 id）关联 ERP 的 `fin_voucher.biz_id`。先补齐链路源头：三处 outbox 写入点（`WorkOrderServiceImpl` / `MaterialIssueServiceImpl` / `MaterialReturnServiceImpl`）原本只有 `InspectionServiceImpl` 设 `doc_no`，其余全是 NULL，对账必然把已成功推送的单报成「缺事件」。
+
+差异码优先级（一单只报一个）：`EVENT_MISSING > EVENT_PENDING > ERP_TX_MISSING > QTY_MISMATCH > AMOUNT_MISSING > VOUCHER_MISSING > OK`；事件全部 SENT 才去问 ERP，ERP 不可达 → `ERP_UNREACHABLE` 且 `erpReachable=false`（事件层结论仍有效）。数量容差 0.0001，金额只判「是否为 0」（成本价缺失与金额算错是两件事）。单次扫描上限 2000 单；`diffOnly` 只过滤展示、汇总按全量（与 ERP 坑 41 同一条规矩）。ERP 侧新增 `GET /api/v1/open/v1/inventory/transactions?bizNos=a,b,c`（scope `inventory:read`，单批上限 100）+ `VoucherLookupPort` SPI + `V93` 的 `(tenant_id, biz_no)` 索引。
+
+测试 20 例 `ErpReconcileTest`（含 ERP 侧 8 例 `OpenApiTransactionTest`）、三个既有测试补 `doc_no` 断言后 39 例全绿；真机造 `MR202612260001` 领料单，对账返回 `docs=1 / events=1 / okCount=1 / diffCount=0`，凭证 `PZ20261226-274 / -275`；浏览器回归 `e2e/m106-erp-reconcile.mjs` 13 项全绿。设计见 `docs/erp-stock-reconcile-design.md`
+
+155. **`@MapperScan("com.yichen.mes.**.mapper")` 只扫 `mapper` 包，新 Mapper 放业务包里上下文直接起不来**：M106 的 `ErpReconcileQueryMapper` 第一版放在 `openapi/reconcile/`，20 个用例集体 error，根因只有一句 `NoSuchBeanDefinitionException`（找不到 mapper Bean），看不出跟包路径有关。**新增 Mapper 一律放 `com.yichen.mes.<模块>.mapper`**；报「注入 Mapper 失败」时先看包名，别去查 SQL 或数据源。
+156. **MES 推给 ERP 的生产流水 `biz_type` 是「入库一种、出库一种」，按单查流水只认一个会漏一半**：设计文档假设恒为 `MES_WORK_ORDER`，真机实证 `OpenApiWriteService` 出库领料写的是 **`MES_ISSUE`**、入库/退料才是 `MES_WORK_ORDER`。第一版对账把已成功推送的领料单全报成 `ERP_TX_MISSING`。凡「按 `biz_type` 反查对方系统单据」的地方，白名单要按**业务方向**分别列全（`List.of("MES_WORK_ORDER","MES_ISSUE")`），并写一条「出库方向也能查到」的用例锁住。
