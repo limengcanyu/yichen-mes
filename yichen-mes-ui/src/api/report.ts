@@ -27,6 +27,9 @@ export const reportApi = {
     request.get(`${base}/equipment-reliability`, { params }),
   /** 可做 SPC 分析的检验项 */
   spcItems: () => request.get(`${base}/spc/items`),
+  /** MES ↔ ERP 出入库对账（M106）：单据 → Outbox 事件 → ERP 流水/凭证 */
+  erpReconcile: (params: { from: string; to: string; docType?: string; diffOnly?: boolean }) =>
+    request.get(`${base}/erp-reconcile`, { params }),
   /** SPC 单值控制图 + Cp/Cpk */
   spcChart: (itemName: string, limit = 30) =>
     request.get(`${base}/spc/chart`, { params: { itemName, limit } })

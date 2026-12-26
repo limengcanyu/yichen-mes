@@ -52,7 +52,8 @@ const routes: RouteRecordRaw[] = [
       { path: 'report/equipment-loss', component: () => import('@/views/report/EquipmentLoss.vue'), meta: { title: '损失分析', permission: 'rpt:oee' } },
       { path: 'report/oee-trend', component: () => import('@/views/report/OeeTrend.vue'), meta: { title: 'OEE 趋势', permission: 'rpt:oee' } },
       { path: 'report/equipment-reliability', component: () => import('@/views/report/EquipmentReliability.vue'), meta: { title: '设备可靠性', permission: 'rpt:oee' } },
-      { path: 'report/spc', component: () => import('@/views/report/Analysis.vue'), meta: { title: 'SPC 控制图', permission: 'rpt:spc' } }
+      { path: 'report/spc', component: () => import('@/views/report/Analysis.vue'), meta: { title: 'SPC 控制图', permission: 'rpt:spc' } },
+      { path: 'report/erp-reconcile', component: () => import('@/views/report/ErpReconcile.vue'), meta: { title: 'ERP 对账', permission: 'rpt:erp-reconcile' } }
     ]
   }
 ]
