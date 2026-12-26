@@ -10,6 +10,7 @@ import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.dto.ReportRequest;
 import com.yichen.mes.execution.entity.ExceptionEvent;
 import com.yichen.mes.execution.entity.OperationTask;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yichen.mes.execution.entity.OutboxEvent;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.entity.WorkReport;
@@ -182,9 +183,11 @@ class WorkOrderFlowTest extends PostgresIntegrationTest {
         orderService.complete(id);
         assertEquals("COMPLETED", orderService.getById(id).getStatus());
 
-        // Outbox 事件
-        long outboxCount = outboxMapper.selectCount(null);
-        assertTrue(outboxCount >= 1, "完工应写 Outbox 事件");
+        // Outbox 事件：要带工单号，M106 对账靠它与 ERP 完工入库流水关联
+        List<OutboxEvent> completed = outboxMapper.selectList(new LambdaQueryWrapper<OutboxEvent>()
+                .eq(OutboxEvent::getTopic, "WO_COMPLETED"));
+        assertFalse(completed.isEmpty(), "完工应写 Outbox 事件");
+        assertEquals(done.getDocNo(), completed.get(0).getDocNo());
 
         orderService.close(id);
         assertEquals("CLOSED", orderService.getById(id).getStatus());

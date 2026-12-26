@@ -122,6 +122,8 @@ class MaterialIssueFlowTest extends PostgresIntegrationTest {
         OutboxEvent event = singleOutbox();
         assertEquals("MATERIAL_ISSUED", event.getTopic());
         assertEquals("NEW", event.getSendStatus());
+        assertEquals(issued.getHeader().getDocNo(), event.getDocNo(),
+                "事件要带业务单号，M106 对账靠它与 ERP 流水 biz_no 关联");
         JsonNode payload = objectMapper.readTree(event.getPayload());
         assertEquals(issued.getHeader().getDocNo(), payload.path("issueDocNo").asText());
         assertEquals(order.getDocNo(), payload.path("workOrderDocNo").asText());
@@ -252,6 +254,8 @@ class MaterialIssueFlowTest extends PostgresIntegrationTest {
 
         OutboxEvent event = outboxByTopic("MATERIAL_RETURNED");
         assertEquals("NEW", event.getSendStatus());
+        assertEquals(reversed.getHeader().getDocNo(), event.getDocNo(),
+                "红冲事件同样要带单号（对账按 doc_no 找回冲行）");
         JsonNode payload = objectMapper.readTree(event.getPayload());
         assertEquals(reversed.getHeader().getDocNo(), payload.path("issueDocNo").asText());
         assertEquals(reversed.getHeader().getDocNo(), payload.path("sourceIssueDocNo").asText(),

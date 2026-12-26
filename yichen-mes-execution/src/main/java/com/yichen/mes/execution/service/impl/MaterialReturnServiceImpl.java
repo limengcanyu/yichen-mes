@@ -240,6 +240,8 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
 
             OutboxEvent event = new OutboxEvent();
             event.setTopic(TOPIC_MATERIAL_RETURNED);
+            // M106：退料单号落 doc_no（ERP 侧 externalNo 传的也是退料单号，不是原领料单号）
+            event.setDocNo(header.getDocNo());
             event.setPayload(objectMapper.writeValueAsString(payload));
             event.setSendStatus("NEW");
             event.setRetryCount(0);

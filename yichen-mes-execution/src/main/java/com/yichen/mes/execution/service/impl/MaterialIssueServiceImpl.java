@@ -462,6 +462,9 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
 
             OutboxEvent event = new OutboxEvent();
             event.setTopic(topic);
+            // M106：领料单号落 doc_no。整单红冲也走这里（topic=MATERIAL_RETURNED），
+            // doc_no 仍是原领料单号——对账据此把「出库 + 回冲」两条事件归到同一张单
+            event.setDocNo(header.getDocNo());
             event.setPayload(objectMapper.writeValueAsString(payload));
             event.setSendStatus("NEW");
             event.setRetryCount(0);

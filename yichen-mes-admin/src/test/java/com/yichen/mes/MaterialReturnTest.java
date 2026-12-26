@@ -114,6 +114,8 @@ class MaterialReturnTest extends PostgresIntegrationTest {
         assertEquals(0, edges.get(0).getQty().compareTo(new BigDecimal("3")));
 
         OutboxEvent event = outboxByTopic("MATERIAL_RETURNED");
+        assertEquals(detail.getHeader().getDocNo(), event.getDocNo(),
+                "退料事件要带退料单号，M106 对账靠它关联 ERP 入库流水");
         JsonNode payload = objectMapper.readTree(event.getPayload());
         assertEquals(detail.getHeader().getDocNo(), payload.path("issueDocNo").asText(),
                 "ERP 幂等键要按退料单号走，避免和整单红冲撞键");

@@ -633,6 +633,9 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
 
             OutboxEvent event = new OutboxEvent();
             event.setTopic(topic);
+            // M106：事件必须带业务单号，否则对账第一层（单据 ↔ 事件）没有可索引的关联键，
+            // Outbox 运维页的 keyword 也只能 payload LIKE，会把 MR...0001 与 MR...0011 一起捞出来
+            event.setDocNo(order.getDocNo());
             event.setPayload(objectMapper.writeValueAsString(payload));
             event.setSendStatus("NEW");
             event.setRetryCount(0);
