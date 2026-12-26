@@ -475,7 +475,7 @@ const signedMoney = (value: number | string | null | undefined) => {
   return (n < 0 ? '-¥' : '¥') + money(Math.abs(n))
 }
 
-interface Row { id: number; docNo: string; status: string; planQty: number; producedQty: number; [key: string]: any }
+interface Row { id: string; docNo: string; status: string; planQty: number; producedQty: number; [key: string]: any }
 
 const statuses = [
   { value: 'CREATED', label: '已创建' }, { value: 'SCHEDULED', label: '已排程' },
@@ -511,7 +511,7 @@ const backflushRetrying = ref<string | null>(null)
 const operations = ref<any[]>([])
 const exceptionForm = reactive({ type: 'EQUIPMENT_DOWN', description: '' })
 const resolution = ref('')
-const currentExceptionId = ref<number | null>(null)
+const currentExceptionId = ref<string | null>(null)
 
 const subVisible = ref(false)
 const subLoading = ref(false)
@@ -547,7 +547,7 @@ const checkData = ref<any>(null)
 const currentCheck = ref<Row | null>(null)
 
 const reportVisible = ref(false)
-const reportTaskId = ref<number | null>(null)
+const reportTaskId = ref<string | null>(null)
 const reportForm = reactive({ qualifiedQty: 0, scrapQty: 0, workMinutes: 0, clientRef: '' })
 
 const currentStatus = computed(() => currentOrder.value?.status || '')

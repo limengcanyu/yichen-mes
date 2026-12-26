@@ -5,7 +5,7 @@ const base = '/v1/execution/outbox'
 /** Outbox 事件投递运维接口 */
 export const outboxApi = {
   list: (params: any) => request.get(base, { params }),
-  detail: (id: number) => request.get(`${base}/${id}`),
-  retry: (id: number) => request.post(`${base}/${id}/retry`),
-  retryBatch: (ids: number[]) => request.post(`${base}/retry`, { ids })
+  detail: (id: string) => request.get(`${base}/${id}`),
+  retry: (id: string) => request.post(`${base}/${id}/retry`),
+  retryBatch: (ids: string[]) => request.post(`${base}/retry`, { ids })
 }

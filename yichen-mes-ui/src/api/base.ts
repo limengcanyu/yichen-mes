@@ -3,10 +3,10 @@ import request from './request'
 function crud(path: string) {
   return {
     list: (params: any) => request.get(`/v1/base/${path}`, { params }),
-    get: (id: number) => request.get(`/v1/base/${path}/${id}`),
+    get: (id: string) => request.get(`/v1/base/${path}/${id}`),
     create: (data: any) => request.post(`/v1/base/${path}`, data),
-    update: (id: number, data: any) => request.put(`/v1/base/${path}/${id}`, data),
-    remove: (id: number) => request.delete(`/v1/base/${path}/${id}`)
+    update: (id: string, data: any) => request.put(`/v1/base/${path}/${id}`, data),
+    remove: (id: string) => request.delete(`/v1/base/${path}/${id}`)
   }
 }
 
@@ -21,15 +21,15 @@ export const stepApi = crud('operation-steps')
 /** 工作日历（APS 排程用）：班次/例外/预览是日历的子资源，权限同 base:calendar */
 export const calendarApi = {
   ...crud('calendars'),
-  shifts: (id: number) => request.get(`/v1/base/calendars/${id}/shifts`),
+  shifts: (id: string) => request.get(`/v1/base/calendars/${id}/shifts`),
   /** 整表替换：空数组 = 回到兜底单班 */
-  saveShifts: (id: number, data: any[]) => request.put(`/v1/base/calendars/${id}/shifts`, data),
-  exceptions: (id: number, params?: any) => request.get(`/v1/base/calendars/${id}/exceptions`, { params }),
+  saveShifts: (id: string, data: any[]) => request.put(`/v1/base/calendars/${id}/shifts`, data),
+  exceptions: (id: string, params?: any) => request.get(`/v1/base/calendars/${id}/exceptions`, { params }),
   /** 按日期 upsert：同一天再存一次就是覆盖 */
-  saveException: (id: number, data: any) => request.post(`/v1/base/calendars/${id}/exceptions`, data),
-  removeException: (id: number, date: string) => request.delete(`/v1/base/calendars/${id}/exceptions/${date}`),
+  saveException: (id: string, data: any) => request.post(`/v1/base/calendars/${id}/exceptions`, data),
+  removeException: (id: string, date: string) => request.delete(`/v1/base/calendars/${id}/exceptions/${date}`),
   /** 引擎真实算出的 14 天区间 */
-  preview: (id: number, params?: any) => request.get(`/v1/base/calendars/${id}/preview`, { params })
+  preview: (id: string, params?: any) => request.get(`/v1/base/calendars/${id}/preview`, { params })
 }
 
 /** 设备保养计划（M38）：到期日是后端算的，列表与看板都带 nextDueDate/remainDays/dueState */
@@ -38,7 +38,7 @@ export const maintPlanApi = {
   /** only: OVERDUE / DUE_SOON，空=全部启用计划 */
   due: (params?: any) => request.get('/v1/base/maint-plans/due', { params }),
   /** 从计划生成任务（幂等：返回 reused=true 表示复用了在途那张） */
-  generate: (id: number) => request.post(`/v1/base/maint-plans/${id}/tasks`),
+  generate: (id: string) => request.post(`/v1/base/maint-plans/${id}/tasks`),
   /** M42 到期批量生成：与定时任务同一条路径，返回统计（生成/复用/未到期/停用/未开启/失败） */
   generateDue: (today?: string) =>
     request.post('/v1/base/maint-plans/generate-due', null, { params: today ? { today } : {} })
@@ -47,39 +47,39 @@ export const maintPlanApi = {
 /** 设备保养任务（M38）：开工置设备保养态并落 PM 计划停机区间 */
 export const maintTaskApi = {
   list: (params: any) => request.get('/v1/base/maint-tasks', { params }),
-  get: (id: number) => request.get(`/v1/base/maint-tasks/${id}`),
+  get: (id: string) => request.get(`/v1/base/maint-tasks/${id}`),
   create: (data: any) => request.post('/v1/base/maint-tasks', data),
-  start: (id: number) => request.post(`/v1/base/maint-tasks/${id}/start`),
-  finish: (id: number, result: string) => request.post(`/v1/base/maint-tasks/${id}/finish`, { result }),
-  cancel: (id: number) => request.post(`/v1/base/maint-tasks/${id}/cancel`)
+  start: (id: string) => request.post(`/v1/base/maint-tasks/${id}/start`),
+  finish: (id: string, result: string) => request.post(`/v1/base/maint-tasks/${id}/finish`, { result }),
+  cancel: (id: string) => request.post(`/v1/base/maint-tasks/${id}/cancel`)
 }
 
 /** 设备点检模板（M39）：模板 + 项目整单维护；从模板生成点检单也走这里 */
 export const checkTemplateApi = {
   ...crud('check-templates'),
   /** 某设备启用中的模板（生成点检单时选模板用） */
-  enabled: (equipmentId: number) => request.get('/v1/base/check-templates/enabled', { params: { equipmentId } }),
+  enabled: (equipmentId: string) => request.get('/v1/base/check-templates/enabled', { params: { equipmentId } }),
   /** 按模板生成点检单；body 可空，日期默认今天、班次默认取模板 */
-  generate: (id: number, data?: any) => request.post(`/v1/base/check-templates/${id}/sheets`, data || {})
+  generate: (id: string, data?: any) => request.post(`/v1/base/check-templates/${id}/sheets`, data || {})
 }
 
 /** 设备点检单（M39）：录结果 → 提交 → 异常项转 M38 维修任务 */
 export const checkSheetApi = {
   list: (params: any) => request.get('/v1/base/check-sheets', { params }),
-  get: (id: number) => request.get(`/v1/base/check-sheets/${id}`),
+  get: (id: string) => request.get(`/v1/base/check-sheets/${id}`),
   /** 只改 result / remark，仅草稿可用 */
-  saveResults: (id: number, rows: any[]) => request.put(`/v1/base/check-sheets/${id}/results`, rows),
-  submit: (id: number) => request.post(`/v1/base/check-sheets/${id}/submit`),
-  delete: (id: number) => request.delete(`/v1/base/check-sheets/${id}`),
+  saveResults: (id: string, rows: any[]) => request.put(`/v1/base/check-sheets/${id}/results`, rows),
+  submit: (id: string) => request.post(`/v1/base/check-sheets/${id}/submit`),
+  delete: (id: string) => request.delete(`/v1/base/check-sheets/${id}`),
   /** 异常项转维修任务（M38 CORRECTIVE），返回任务 id */
-  convertToTask: (id: number, resultId: number) => request.post(`/v1/base/check-sheets/${id}/results/${resultId}/task`)
+  convertToTask: (id: string, resultId: string) => request.post(`/v1/base/check-sheets/${id}/results/${resultId}/task`)
 }
 
 /** 设备备件领用（M40）：草稿 → 出库（逐行打 ERP，部分成功也返回 0）。成本由 ERP 返回，前端只展示 */
 export const spareIssueApi = {
   ...crud('spare-issues'),
   /** 出库：outcome.allIssued=false 表示部分行失败，failures 里是「第 N 行 物料：原因」 */
-  issue: (id: number) => request.post(`/v1/base/spare-issues/${id}/issue`)
+  issue: (id: string) => request.post(`/v1/base/spare-issues/${id}/issue`)
 }
 
 /**

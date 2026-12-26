@@ -138,7 +138,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { batchApi, traceApi } from '@/api/trace'
 
-interface Batch { id: number; batchNo: string; batchType: string; status: string; qty: number; remainingQty: number; [key: string]: any }
+interface Batch { id: string; batchNo: string; batchType: string; status: string; qty: number; remainingQty: number; [key: string]: any }
 
 const records = ref<Batch[]>([])
 const allBatches = ref<Batch[]>([])

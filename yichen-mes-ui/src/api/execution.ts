@@ -5,74 +5,74 @@ const base = '/v1/execution'
 /** 工单接口 */
 export const workOrderApi = {
   list: (params: any) => request.get(`${base}/orders`, { params }),
-  get: (id: number) => request.get(`${base}/orders/${id}`),
+  get: (id: string) => request.get(`${base}/orders/${id}`),
   create: (data: any) => request.post(`${base}/orders`, data),
-  tasks: (id: number) => request.get(`${base}/orders/${id}/tasks`),
+  tasks: (id: string) => request.get(`${base}/orders/${id}/tasks`),
   /** 按工单 BOM 生成领料建议（不落库） */
-  materialSuggest: (id: number | string) => request.get(`${base}/orders/${id}/material-suggest`),
-  schedule: (id: number) => request.post(`${base}/orders/${id}/schedule`),
-  release: (id: number | string, force = false) =>
+  materialSuggest: (id: string) => request.get(`${base}/orders/${id}/material-suggest`),
+  schedule: (id: string) => request.post(`${base}/orders/${id}/schedule`),
+  release: (id: string, force = false) =>
     request.post(`${base}/orders/${id}/release`, null, { params: { force } }),
   /** 齐套检查：按 BOM 需求对比 ERP 领料仓结存 */
-  shortageCheck: (id: number | string) => request.get(`${base}/orders/${id}/shortage-check`),
+  shortageCheck: (id: string) => request.get(`${base}/orders/${id}/shortage-check`),
   /** 工单倒冲流水（末工序报工后自动扣料的结果） */
-  backflush: (id: number | string) => request.get(`${base}/orders/${id}/backflush`),
+  backflush: (id: string) => request.get(`${base}/orders/${id}/backflush`),
   /** 未清倒冲缺口：与完工校验同一个计算器，逐物料列 */
-  backflushGap: (id: number | string) => request.get(`${base}/orders/${id}/backflush/gap`),
+  backflushGap: (id: string) => request.get(`${base}/orders/${id}/backflush/gap`),
   /** 手工补倒冲：只对 FAILED 的报工重试，幂等 */
-  retryBackflush: (reportId: number | string) => request.post(`${base}/reports/${reportId}/backflush`),
+  retryBackflush: (reportId: string) => request.post(`${base}/reports/${reportId}/backflush`),
   /** 用料差异：ACTIVE BOM 标准需求 vs 实耗（已发 − 已退），BOM 外领料单列 */
-  materialVariance: (id: number | string) => request.get(`${base}/orders/${id}/material-variance`),
+  materialVariance: (id: string) => request.get(`${base}/orders/${id}/material-variance`),
   /** 倒冲差异补领：按工单累计缺口补扣，库存不足只补到能补的量 */
-  supplementBackflush: (recordId: number | string) => request.post(`${base}/backflush/${recordId}/supplement`),
-  hold: (id: number, exceptionId: number) =>
+  supplementBackflush: (recordId: string) => request.post(`${base}/backflush/${recordId}/supplement`),
+  hold: (id: string, exceptionId: string) =>
     request.post(`${base}/orders/${id}/hold`, null, { params: { exceptionId } }),
-  resume: (id: number, exceptionId: number) =>
+  resume: (id: string, exceptionId: string) =>
     request.post(`${base}/orders/${id}/resume`, null, { params: { exceptionId } }),
   /**
    * 完工：force=true 跳过倒冲缺口校验（缺口写异常事件 + 备注留痕）。
    * serialNos 只对按序列号管理的产出物料生效，逗号分隔、个数必须等于合格数（M66）。
    */
-  complete: (id: number | string, force = false, serialNos?: string) =>
+  complete: (id: string, force = false, serialNos?: string) =>
     request.post(`${base}/orders/${id}/complete`,
       serialNos ? { serialNos } : null, { params: { force } }),
   /** 序列号汇总：要不要填号 / 填几个 / 已申报的号（M66） */
-  serialSummary: (id: number | string) => request.get(`${base}/orders/${id}/serials`),
-  close: (id: number) => request.post(`${base}/orders/${id}/close`),
-  cancel: (id: number) => request.post(`${base}/orders/${id}/cancel`),
+  serialSummary: (id: string) => request.get(`${base}/orders/${id}/serials`),
+  close: (id: string) => request.post(`${base}/orders/${id}/close`),
+  cancel: (id: string) => request.post(`${base}/orders/${id}/cancel`),
   /** 按 BOM 递归展开生成半成品子工单（同父同件幂等） */
-  explodeSubOrders: (id: number | string, replan = false) =>
+  explodeSubOrders: (id: string, replan = false) =>
     request.post(`${base}/orders/${id}/sub-orders`, null, { params: { replan } }),
   /** 直接下级子工单 */
-  subOrders: (id: number | string) => request.get(`${base}/orders/${id}/sub-orders`),
+  subOrders: (id: string) => request.get(`${base}/orders/${id}/sub-orders`),
   /** 产成品成本重估（M22-B）：把按默认价暂估入库的成品纠正到工单实际材料成本 */
-  revalueCost: (id: number | string) => request.post(`${base}/orders/${id}/revalue-cost`)
+  revalueCost: (id: string) => request.post(`${base}/orders/${id}/revalue-cost`)
 }
 
 /** 工序任务接口 */
 export const taskApi = {
-  get: (id: number) => request.get(`${base}/tasks/${id}`),
-  dispatch: (id: number, data: { assigneeId?: number; stationId?: number; equipmentId?: number }) =>
+  get: (id: string) => request.get(`${base}/tasks/${id}`),
+  dispatch: (id: string, data: { assigneeId?: string; stationId?: string; equipmentId?: string }) =>
     request.post(`${base}/tasks/${id}/dispatch`, null, { params: data }),
-  start: (id: number) => request.post(`${base}/tasks/${id}/start`),
-  pause: (id: number, reason: string) =>
+  start: (id: string) => request.post(`${base}/tasks/${id}/start`),
+  pause: (id: string, reason: string) =>
     request.post(`${base}/tasks/${id}/pause`, null, { params: { reason } }),
-  resume: (id: number) => request.post(`${base}/tasks/${id}/resume`),
-  report: (id: number, data: { qualifiedQty: number; scrapQty?: number; workMinutes?: number; clientRef?: string }) =>
+  resume: (id: string) => request.post(`${base}/tasks/${id}/resume`),
+  report: (id: string, data: { qualifiedQty: number; scrapQty?: number; workMinutes?: number; clientRef?: string }) =>
     request.post(`${base}/tasks/${id}/reports`, data),
-  reports: (id: number) => request.get(`${base}/tasks/${id}/reports`),
-  complete: (id: number) => request.post(`${base}/tasks/${id}/complete`)
+  reports: (id: string) => request.get(`${base}/tasks/${id}/reports`),
+  complete: (id: string) => request.post(`${base}/tasks/${id}/complete`)
 }
 
 /** 异常事件接口 */
 /** 异常事件 / 安灯呼叫（M32）：HTTP 入口一律按人工呼叫（source 由服务端置 MANUAL） */
 export const exceptionApi = {
   create: (data: any) => request.post(`${base}/exceptions`, data),
-  process: (id: number) => request.post(`${base}/exceptions/${id}/process`),
-  close: (id: number, resolution: string) =>
+  process: (id: string) => request.post(`${base}/exceptions/${id}/process`),
+  close: (id: string, resolution: string) =>
     request.post(`${base}/exceptions/${id}/close`, null, { params: { resolution } }),
   /** 安灯看板：未关闭呼叫 + 今日统计（MTTA/MTTR/按类型/按工位），stationId 可选 */
-  andon: (params?: { stationId?: number }) => request.get(`${base}/exceptions/andon`, { params })
+  andon: (params?: { stationId?: string }) => request.get(`${base}/exceptions/andon`, { params })
 }
 
 /** 人工可报的 5 类：码值与后端 AndonTypes.MANUAL 一一对应，label 只是现场大字按钮文案 */
@@ -98,7 +98,7 @@ export const mrpApi = {
    * materialIds 空 = 全部可落单行；releaseNo 传批次号即重试（沿用批次的窗口与围栏）；
    * fenceDays 空 = 沿用批次记录，无批次则 0（不限）。
    */
-  release: (data: { from?: string; to?: string; materialIds?: number[]; releaseNo?: string;
+  release: (data: { from?: string; to?: string; materialIds?: string[]; releaseNo?: string;
     fenceDays?: number; remark?: string }) =>
     request.post(`${base}/mrp/release`, data),
   /** 最近落单批次 */
@@ -118,12 +118,12 @@ export const mrpApi = {
 export const mrpDemandApi = {
   list: (params: any) => request.get(`${base}/demands`, { params }),
   create: (data: any) => request.post(`${base}/demands`, data),
-  update: (id: number | string, data: any) => request.put(`${base}/demands/${id}`, data),
-  activate: (id: number | string) => request.post(`${base}/demands/${id}/activate`),
-  cancel: (id: number | string) => request.post(`${base}/demands/${id}/cancel`),
-  remove: (id: number | string) => request.delete(`${base}/demands/${id}`),
+  update: (id: string, data: any) => request.put(`${base}/demands/${id}`, data),
+  activate: (id: string) => request.post(`${base}/demands/${id}/activate`),
+  cancel: (id: string) => request.post(`${base}/demands/${id}/cancel`),
+  remove: (id: string) => request.delete(`${base}/demands/${id}`),
   /** 冲销预览：被哪些销售单冲掉多少、剩多少（实时算，与 MRP 同口径） */
-  consumption: (id: number | string) => request.get(`${base}/demands/${id}/consumption`)
+  consumption: (id: string) => request.get(`${base}/demands/${id}/consumption`)
 }
 
 /** 计划接口：跨工单净需求汇总（对标 SAP MD04） */
@@ -141,11 +141,11 @@ export const requirementApi = {
 
 /** 交期承诺（M27）：ATP 逐日投影 + CTP 材料齐套/有限产能正排，结果不落库 */
 export const atpApi = {
-  check: (data: { mode?: string; excludeSalesItemId?: number | string; lines: any[] }) =>
+  check: (data: { mode?: string; excludeSalesItemId?: string; lines: any[] }) =>
     request.post(`${base}/atp/check`, data),
   /** 待交销售行（M28）：含已承诺日与 MES 物料映射 */
   openItems: () => request.get(`${base}/atp/open-items`),
   /** 把承诺日写回 ERP 销售订单行（批量，全成功或全失败） */
-  promises: (data: { items: { itemId: number | string; promisedDate: string }[] }) =>
+  promises: (data: { items: { itemId: string; promisedDate: string }[] }) =>
     request.post(`${base}/atp/promises`, data)
 }

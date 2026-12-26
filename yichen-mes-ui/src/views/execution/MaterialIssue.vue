@@ -443,7 +443,7 @@ async function load(page = pageNum.value) {
       keyword: keyword.value || undefined
     })
     records.value = data.records
-    total.value = data.total
+    total.value = Number(data.total || 0)
     pageNum.value = page
   } catch { /* 请求拦截器已统一提示错误，这里只负责复位状态 */ 
   } finally {

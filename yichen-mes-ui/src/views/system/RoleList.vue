@@ -10,7 +10,7 @@
       <el-table-column label="操作" width="140" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-          <el-button link type="danger" :disabled="row.id === 1" @click="handleDelete(row)">删除</el-button>
+          <el-button link type="danger" :disabled="String(row.id) === '1'" @click="handleDelete(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>

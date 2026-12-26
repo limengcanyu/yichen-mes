@@ -282,7 +282,7 @@ const stations = ref<any[]>([])
 const callOrders = ref<any[]>([])
 const calls = ref<any[]>([])
 const calling = ref(false)
-const callForm = reactive<{ stationId: number | null; workOrderId: number | null; description: string }>({
+const callForm = reactive<{ stationId: string | null; workOrderId: string | null; description: string }>({
   stationId: null,
   workOrderId: null,
   description: ''

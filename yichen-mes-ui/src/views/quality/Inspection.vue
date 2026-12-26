@@ -163,8 +163,8 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { inspectionApi, ncrApi } from '@/api/quality'
 
-interface Order { id: number; docNo: string; status: string; result?: string; [key: string]: any }
-interface Ncr { id: number; docNo: string; status: string; disposition?: string; [key: string]: any }
+interface Order { id: string; docNo: string; status: string; result?: string; [key: string]: any }
+interface Ncr { id: string; docNo: string; status: string; disposition?: string; [key: string]: any }
 
 const tab = ref('orders')
 const loading = ref(false)

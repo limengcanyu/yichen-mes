@@ -147,7 +147,7 @@ function statusType(value?: string) {
   return 'info'
 }
 
-function calendarLabel(id?: number) {
+function calendarLabel(id?: string) {
   if (!id) return '默认日历'
   const hit = calendars.value.find((c) => c.id === id)
   return hit ? hit.code + ' ' + hit.name : '默认日历'
@@ -158,7 +158,7 @@ function targetLabel(oee?: number | string | null, availability?: number | strin
   return `${one(oee)} / ${one(availability)}`
 }
 
-function stationLabel(id?: number) {
+function stationLabel(id?: string) {
   if (!id) return '—'
   const hit = stations.value.find((s) => s.id === id)
   return hit ? hit.code + ' ' + hit.name : String(id)

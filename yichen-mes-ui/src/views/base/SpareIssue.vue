@@ -197,7 +197,7 @@ async function loadEquipments() {
   }
 }
 
-async function loadTasks(equipmentId: number) {
+async function loadTasks(equipmentId: string) {
   tasks.value = []
   if (!equipmentId) return
   try {
@@ -274,7 +274,7 @@ function addLine() {
   form.value.lines.push(blankLine())
 }
 
-async function onEquipmentChange(id: number) {
+async function onEquipmentChange(id: string) {
   form.value.maintTaskId = null
   await loadTasks(id)
 }

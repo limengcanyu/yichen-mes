@@ -125,7 +125,7 @@ function stationTypeLabel(value?: string) {
   return hit ? hit.label : value
 }
 
-function calendarLabel(id?: number) {
+function calendarLabel(id?: string) {
   if (!id) return '默认日历'
   const hit = calendars.value.find((c) => c.id === id)
   return hit ? hit.code : '默认日历'

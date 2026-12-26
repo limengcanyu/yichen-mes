@@ -201,7 +201,7 @@ async function reload() {
       to: range.value?.[1] || undefined
     })
     rows.value = data.records || []
-    total.value = data.total || 0
+    total.value = Number(data.total || 0)
   } catch {
     /* 请求拦截器已统一提示 */
   } finally {

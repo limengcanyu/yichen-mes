@@ -112,7 +112,7 @@ const board = ref<any>({
   unresponded: 0, processing: 0, escalated: 0, overdue: 0, closedToday: 0,
   mttaMinutes: null, mttrMinutes: null, slaMinutes: {}, open: [], byType: [], byStation: []
 })
-const stationId = ref<number | undefined>()
+const stationId = ref<string | undefined>()
 const stations = ref<any[]>([])
 const loading = ref(false)
 const autoRefresh = ref(true)

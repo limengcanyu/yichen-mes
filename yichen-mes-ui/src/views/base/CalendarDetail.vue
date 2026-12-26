@@ -179,7 +179,7 @@ function addShift() {
   })
 }
 
-async function loadShifts(id: number) {
+async function loadShifts(id: string) {
   const data = await calendarApi.shifts(id) as any
   shifts.value = (data || []).map((s: any) => ({ ...s }))
 }
@@ -207,7 +207,7 @@ async function saveShifts() {
   }
 }
 
-async function loadExceptions(id: number) {
+async function loadExceptions(id: string) {
   const data = await calendarApi.exceptions(id) as any
   exceptions.value = data || []
 }
@@ -251,7 +251,7 @@ async function removeException(date: string) {
   await loadPreview(id)
 }
 
-async function loadPreview(id: number) {
+async function loadPreview(id: string) {
   preview.value = await calendarApi.preview(id, { days: 14 })
 }
 

@@ -159,7 +159,7 @@ const equipments = ref<any[]>([])
 const reasons = ref<any[]>([])
 /** 默认留空：el-date-picker 挂载会回写 null，初值放在 load() 里算，避免首次请求丢区间 */
 const dates = ref<[string, string] | null>(null)
-const equipmentId = ref<number | string | null>(null)
+const equipmentId = ref<string | null>(null)
 const minStopSeconds = ref(60)
 
 const drawerVisible = ref(false)

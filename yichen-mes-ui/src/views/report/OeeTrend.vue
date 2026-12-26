@@ -119,7 +119,7 @@ const DEFAULT_DAYS = 14
 const loading = ref(false)
 const data = ref<any>(null)
 const equipments = ref<any[]>([])
-const equipmentId = ref<number | string | null>(null)
+const equipmentId = ref<string | null>(null)
 /** 默认留空：el-date-picker 挂载会回写 null，初值只在 load() 里算并显式传下去（踩过坑） */
 const dates = ref<[string, string] | null>(null)
 

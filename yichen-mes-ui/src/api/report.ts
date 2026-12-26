@@ -11,19 +11,19 @@ export const reportApi = {
   /** OEE 三率 */
   oee: (days = 30) => request.get(`${base}/oee`, { params: { days } }),
   /** 设备口径 OEE（采集的真实运行/停机时间） */
-  equipmentOee: (params: { from?: string; to?: string; equipmentId?: number | string }) =>
+  equipmentOee: (params: { from?: string; to?: string; equipmentId?: string }) =>
     request.get(`${base}/equipment-oee`, { params }),
   /** 单设备 OEE 逐日趋势 + 目标达标率（M37） */
-  equipmentOeeTrend: (params: { from?: string; to?: string; equipmentId: number | string }) =>
+  equipmentOeeTrend: (params: { from?: string; to?: string; equipmentId: string }) =>
     request.get(`${base}/equipment-oee-trend`, { params }),
   /** 设备状态区间（OEE 明细抽屉） */
-  equipmentSpans: (params: { equipmentId: number | string; from?: string; to?: string }) =>
+  equipmentSpans: (params: { equipmentId: string; from?: string; to?: string }) =>
     request.get(`${base}/equipment-spans`, { params }),
   /** 设备损失瀑布 + 停机原因帕累托（M35） */
-  equipmentLoss: (params: { from?: string; to?: string; equipmentId?: number | string; minStopSeconds?: number }) =>
+  equipmentLoss: (params: { from?: string; to?: string; equipmentId?: string; minStopSeconds?: number }) =>
     request.get(`${base}/equipment-loss`, { params }),
   /** 设备可靠性报表（M41）：MTBF / MTTR / 维修成本 / 点检异常率 */
-  equipmentReliability: (params: { from?: string; to?: string; equipmentId?: number | string }) =>
+  equipmentReliability: (params: { from?: string; to?: string; equipmentId?: string }) =>
     request.get(`${base}/equipment-reliability`, { params }),
   /** 可做 SPC 分析的检验项 */
   spcItems: () => request.get(`${base}/spc/items`),
