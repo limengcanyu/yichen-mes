@@ -19,6 +19,7 @@ import com.yichen.mes.openapi.dto.ErpSalesPromiseResponse;
 import com.yichen.mes.openapi.dto.ErpSerialDto;
 import com.yichen.mes.openapi.dto.ErpStockDto;
 import com.yichen.mes.openapi.dto.ErpStockSummaryDto;
+import com.yichen.mes.openapi.dto.ErpTransactionDto;
 import com.yichen.mes.openapi.dto.QualityReleaseRequest;
 import com.yichen.mes.openapi.dto.QualityReleaseResponse;
 import com.yichen.mes.openapi.dto.StockWriteRequest;
@@ -101,6 +102,10 @@ public class ErpOpenApiClient {
 
     /** 按物料汇总库存（ERP 读接口，scope inventory:read，M24-B） */
     static final String STOCK_SUMMARY_PATH = "/api/v1/open/v1/inventory/stock-summary";
+
+    /** 按业务单号反查库存流水（ERP 读接口，scope inventory:read，M106 对账用；单批上限 100） */
+    static final String TRANSACTIONS_PATH = "/api/v1/open/v1/inventory/transactions";
+    private static final int TRANSACTIONS_BATCH = 100;
     static final String SERIALS_PATH = "/api/v1/open/v1/inventory/serials";
 
     /** 库存汇总单批上限（与 ERP 契约一致）与最多批数：防止物料爆炸时无限请求 */
@@ -271,6 +276,40 @@ public class ErpOpenApiClient {
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 采购在途响应解析失败：" + e.getMessage(), false);
         }
+    }
+
+    /**
+     * 按业务单号反查库存流水（M106）：ERP 单次最多 100 个单号，这里按 100 分批。
+     *
+     * <p>返回空数组是正常结果（ERP 确实没收到这些单），与「调用失败」必须区分开：
+     * 失败抛 {@link ErpCallException}，对账据此降级为「ERP 不可达」而不是「差异」。
+     */
+    public List<ErpTransactionDto> fetchTransactions(List<String> bizNos) {
+        List<String> wanted = bizNos == null ? List.of() : bizNos.stream()
+                .filter(org.springframework.util.StringUtils::hasText)
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (wanted.isEmpty()) {
+            return List.of();
+        }
+        List<ErpTransactionDto> all = new ArrayList<>(wanted.size());
+        for (int start = 0; start < wanted.size(); start += TRANSACTIONS_BATCH) {
+            List<String> batch = wanted.subList(start, Math.min(start + TRANSACTIONS_BATCH, wanted.size()));
+            Map<String, String> query = new LinkedHashMap<>();
+            query.put("bizNos", String.join(",", batch));
+            JsonNode data = get(TRANSACTIONS_PATH, query);
+            if (data == null || data.isNull()) {
+                continue;
+            }
+            try {
+                all.addAll(objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                        .constructCollectionType(List.class, ErpTransactionDto.class)));
+            } catch (Exception e) {
+                throw new ErpCallException(-1, "ERP 库存流水响应解析失败：" + e.getMessage(), false);
+            }
+        }
+        return all;
     }
 
     /**
