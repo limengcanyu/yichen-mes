@@ -140,6 +140,7 @@ yichen-mes-ui/src/api/outbox.ts       2
 | 反向验证（前端） | 把 `RoleList` 还原成 `row.id === 1` → e2e「内置超管删除按钮禁用」FAIL |
 | 浏览器回归 | `e2e/mes68-id-precision.mjs` **19 OK / 0 FAIL** |
 | 后端回归 | `HttpE2ETest`(8) + `ReportApiTest`/`CollectorAuthTest`/`OutboxOpsTest`/`InspectionDecidedOutboxTest`/`MaterialIssueFlowTest`(31) = **39 例全绿**（全局序列化只影响 JSON 出口，MES 只有 4 个类用 MockMvc） |
+| CI | 新增 `frontend` job（`npm ci` + `npm run build`），门禁在云端真正生效；此前 MES 的 `ci.yml` 只有后端 `build` job |
 | 旁证回归 | `e2e/mes41-reliability.mjs` 23 OK / 0 FAIL；`e2e/mes37-oee-trend.mjs` 17 PASS / 0 FAIL |
 
 本轮发现但**不在范围内**的既有告警：`Andon.vue` 把占位符 `—` 传给 `el-statistic` 的 `value`（Element Plus 期望 `Number | Object`），控制台会打 `Invalid prop`，与本里程碑无关，未修。

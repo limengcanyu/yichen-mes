@@ -27,3 +27,26 @@ jobs:
         with:
           name: yichen-mes-admin
           path: yichen-mes-admin/target/*.jar
+
+  # 前端构建 + 雪花 id 精度门禁（prebuild 跑 scripts/check-id-precision.mjs）。
+  # M68 之前这个仓没有前端 job，门禁只在本地 `npm run build` 生效，等于没人守。
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: yichen-mes-ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: yichen-mes-ui/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Build (含 id 精度门禁)
+        run: npm run build
