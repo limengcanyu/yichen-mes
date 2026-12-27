@@ -49,12 +49,14 @@ cd yichen-mes-ui && npm install && npm run dev
 | `default-issue-warehouse-id` | `YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID` | 领料出库 | 报「未配置 `...default-issue-warehouse-id`，无法出库」 |
 | `default-spare-warehouse-id` | `YICHEN_MES_ERP_SPARE_WAREHOUSE_ID` | 备件出库 | 报对应缺配置提示 |
 | `default-inbound-price` | `YICHEN_MES_ERP_INBOUND_PRICE` | ERP 未回传入库单价时兜底 | 空 → 无单价时入库金额为 0（成本缺口会进台账） |
+| `issue-batch-fallback` | `YICHEN_MES_ERP_ISSUE_BATCH_FALLBACK` | 领料批次与 ERP 对不上时（M111） | 默认 `true`：ERP 说该批可用 0 就改按 FIFO 跨批出库并回写实际批次。设 `false` = 回到「批次对不上就卡在死信」的老行为，只在强制按批次出库的账套里关 |
 | `dispatch-interval-ms` / `batch-size` | `YICHEN_MES_ERP_DISPATCH_INTERVAL_MS` / `..._BATCH_SIZE` | 一般不用改 | 5000ms / 50 条 |
 | `max-retry` / `retry-backoff-ms` / `timeout-ms` | `YICHEN_MES_ERP_MAX_RETRY` / `..._RETRY_BACKOFF_MS` / `..._TIMEOUT_MS` | 一般不用改 | 5 次 / 5000ms / 5000ms |
 
 - 旧变量名 `YICHEN_MES_ERP_DEFAULT_WAREHOUSE_ID`、`..._DEFAULT_ISSUE_WAREHOUSE_ID`、`..._DEFAULT_SPARE_WAREHOUSE_ID` 仍可用（嵌套默认值兼容），新部署请用上表的名字。
 - 死信排查入口：前端「系统 → 事件投递」（`/system/outbox`）。四卡看四态数量、按主题汇总看「哪个主题、挂了多久」，点「一键重推死信」会重置→立即投递一轮→把仍失败的单号与原因回显在结果条上。
 - 一次最多重推 50 条（超过会标 `truncated`，再点一次即可继续）。**没有消费者的主题不会被重置**（重置了也永远推不走），只计入「跳过 N 条」。
+- 领料死信如果原因是「该批可用 0（其它批次尚有可用量…请指定批次出库）」，说明 MES 记的批次在 ERP 里没有库存桶（M111）：`issue-batch-fallback` 打开时会自动改按 FIFO 跨批出库，成功后把 ERP 实际批次写回领料行（重推一次即可看到换一批）。仍失败则说明**全仓可用量也不够**，需要补料或作废重开。
 
 ---
 
