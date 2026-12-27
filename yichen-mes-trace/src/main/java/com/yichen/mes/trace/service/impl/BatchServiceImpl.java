@@ -98,7 +98,13 @@ public class BatchServiceImpl extends ServiceImpl<BatchMapper, Batch> implements
             throw new BusinessException(ErrorCode.PARAM_ERROR, "消耗数量必须大于 0");
         }
         if (batch.getRemainingQty().compareTo(request.getQty()) < 0) {
-            throw new BusinessException(ErrorCode.BATCH_QTY_ERROR, "批次剩余数量不足");
+            // M112：ERP 镜像批次的余量只是「上次同步那一刻」的快照，真实可用量在 ERP。
+            // 这里不拦，拦截交给 ERP 出库校验（不足则 30001，由 M111 降级兜底）。
+            // 若 MES 也拦，就会出现「ERP 明明有货、MES 说不够」的双头校验冲突：
+            // 同步是懒的，别人在 ERP 直接出库、幂等回放都不会更新镜像。
+            if (!Batch.SOURCE_ERP.equals(batch.getSource())) {
+                throw new BusinessException(ErrorCode.BATCH_QTY_ERROR, "批次剩余数量不足");
+            }
         }
         // LOCKED 或 AVAILABLE 均可消耗（AVAILABLE 直接消耗时隐式锁定）
         batch.setRemainingQty(batch.getRemainingQty().subtract(request.getQty()));

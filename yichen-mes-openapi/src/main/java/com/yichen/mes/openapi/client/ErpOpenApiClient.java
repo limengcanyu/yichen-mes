@@ -3,6 +3,7 @@ package com.yichen.mes.openapi.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
+import com.yichen.mes.openapi.dto.ErpBatchDto;
 import com.yichen.mes.openapi.dto.ErpCostAdjustRequest;
 import com.yichen.mes.openapi.dto.ErpCostAdjustResponse;
 import com.yichen.mes.openapi.dto.ErpCostDto;
@@ -107,6 +108,9 @@ public class ErpOpenApiClient {
     static final String TRANSACTIONS_PATH = "/api/v1/open/v1/inventory/transactions";
     private static final int TRANSACTIONS_BATCH = 100;
     static final String SERIALS_PATH = "/api/v1/open/v1/inventory/serials";
+
+    /** 批次级可用库存（ERP 读接口，scope inventory:read，M112 领料选批用；不含 DEFAULT 桶） */
+    static final String BATCHES_PATH = "/api/v1/open/v1/inventory/batches";
 
     /** 库存汇总单批上限（与 ERP 契约一致）与最多批数：防止物料爆炸时无限请求 */
     private static final int STOCK_SUMMARY_BATCH = 50;
@@ -374,8 +378,32 @@ public class ErpOpenApiClient {
         }
     }
 
-    /** 查某物料在某仓的结存；无记录返回 null（不是 0，调用方按“未知”处理） */
-    public ErpStockDto fetchStock(Long materialId, Long warehouseId) {
+    /**
+     * 拉某物料在某仓的<b>真实批次桶</b>（M112）：ERP 已按 FEFO 排序，且不含 {@code DEFAULT}。
+     *
+     * <p>与 {@link #fetchStock} 的区别：那个是台账行（可能只有 {@code DEFAULT}），
+     * 这个是「能按批号选批」的桶。空列表是<b>合法结果</b>，表示该物料不按批次管理或已清零，
+     * 调用方应据此走「不选批次、ERP 自动 FIFO」，而不是报错。
+     */
+    public List<ErpBatchDto> fetchBatches(Long materialId, Long warehouseId) {
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("materialIds", String.valueOf(materialId));
+        if (warehouseId != null) {
+            query.put("warehouseId", String.valueOf(warehouseId));
+        }
+        JsonNode data = get(BATCHES_PATH, query);
+        if (data == null || data.isNull()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, ErpBatchDto.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 批次响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /** 查某物料在某仓的结存；无记录返回 null（不是 0，调用方按“未知”处理） */    public ErpStockDto fetchStock(Long materialId, Long warehouseId) {
         Map<String, String> query = new LinkedHashMap<>();
         query.put("pageNum", "1");
         query.put("pageSize", "50");
