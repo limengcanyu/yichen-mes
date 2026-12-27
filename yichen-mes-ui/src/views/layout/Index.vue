@@ -32,6 +32,7 @@
           <template #title><el-icon><Tickets /></el-icon><span>生产执行</span></template>
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/wo">工单管理</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:material:issue')" index="/execution/issues">领料发料</el-menu-item>
+          <el-menu-item v-if="hasPermission('exe:material:issue')" index="/execution/cost-gaps">成本缺口</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/requirements">需求汇总</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/mrp">MRP 需求</el-menu-item>
           <el-menu-item v-if="hasPermission('exe:workorder')" index="/execution/demands">需求池</el-menu-item>

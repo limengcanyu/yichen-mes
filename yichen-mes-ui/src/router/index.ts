@@ -40,6 +40,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'execution/mrp', component: () => import('@/views/execution/Mrp.vue'), meta: { title: 'MRP 需求', permission: 'exe:workorder' } },
       { path: 'execution/demands', component: () => import('@/views/execution/Demands.vue'), meta: { title: '需求池', permission: 'exe:workorder' } },
       { path: 'execution/issues', component: () => import('@/views/execution/MaterialIssue.vue'), meta: { title: '领料发料', permission: 'exe:material:issue' } },
+      { path: 'execution/cost-gaps', component: () => import('@/views/execution/CostGap.vue'), meta: { title: '成本缺口', permission: 'exe:material:issue' } },
       { path: 'execution/aps', component: () => import('@/views/execution/Schedule.vue'), meta: { title: '生产排程', permission: 'exe:aps' } },
       { path: 'execution/rough-cut', component: () => import('@/views/execution/RoughCut.vue'), meta: { title: '粗能力', permission: 'exe:workorder' } },
       { path: 'execution/atp-check', component: () => import('@/views/execution/AtpCheck.vue'), meta: { title: '交期承诺', permission: 'exe:workorder' } },

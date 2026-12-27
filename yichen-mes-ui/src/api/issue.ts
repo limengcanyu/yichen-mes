@@ -29,6 +29,20 @@ export const materialScrapApi = {
   reverse: (id: string) => request.post(`/v1/execution/scraps/${id}/reverse`)
 }
 
+/**
+ * 领料成本缺口台账与一键补齐（M107）。
+ * 「缺口」= 已发料单里 issue_qty > 0 但 issued_cost_amount 为 0 的行；
+ * 事件状态（eventState）用来分辨「没推成功」和「推成功但成本没回写」。
+ */
+export const costGapApi = {
+  list: (params: { pageNum?: number; pageSize?: number; docNo?: string;
+    workOrderDocNo?: string; materialCode?: string }) =>
+    request.get(`${base}/cost-gaps`, { params }),
+  /** 不传 docNos = 自动取台账里的单号（后端上限 50，超了返回 truncated=true） */
+  backfill: (docNos?: string[]) =>
+    request.post(`${base}/cost-gaps/backfill`, docNos && docNos.length ? { docNos } : {})
+}
+
 /** 退料单列表/详情（跨单据查询用） */
 export const materialReturnApi = {
   list: (params: any) => request.get('/v1/execution/returns', { params }),
