@@ -55,6 +55,7 @@ public class MaterialIssueHandler {
 
         List<String> bizNos = new ArrayList<>();
         int idempotentHits = 0;
+        int fallbackRows = 0;
         for (MaterialIssuedPayload.Line line : payload.getLines()) {
             if (line.getMaterialId() == null || line.getLineNo() == null) {
                 throw new ErpCallException(-1, "领料单 " + payload.getIssueDocNo() + " 存在缺少物料或行号的明细", false);
@@ -65,22 +66,18 @@ public class MaterialIssueHandler {
                         + " 数量必须大于 0", false);
             }
 
-            StockWriteRequest request = new StockWriteRequest();
-            request.setIdempotencyKey("MR:" + payload.getIssueDocNo() + ":" + line.getLineNo());
-            request.setMaterialId(line.getMaterialId());
-            request.setWarehouseId(warehouseId);
-            request.setQuantity(quantity);
-            // M67：批次与号都要带——不带批次 ERP 会按 FIFO 自挑，MES 页面写着 B-01、ERP 记着 B-02；
-            // 不带号则序列号物料必被 10001 拒（既有缺陷，本里程碑一并修）
-            request.setBatchNo(line.getBatchNo());
-            request.setSerialNos(line.getSerialNos());
-            request.setExternalNo(payload.getIssueDocNo());
-            request.setRemark("MES 领料出库，工单 " + defaultString(payload.getWorkOrderDocNo())
-                    + (StringUtils.hasText(line.getBatchNo()) ? "，批次 " + line.getBatchNo() : "")
-                    + (StringUtils.hasText(line.getSerialNos())
-                        ? "，序列号 " + line.getSerialNos() : ""));
-
-            StockWriteResponse response = client.outbound(request);
+            StockWriteResponse response;
+            try {
+                response = client.outbound(buildRequest(payload, line, warehouseId, line.getBatchNo()));
+            } catch (ErpCallException e) {
+                if (!shouldFallback(line, e)) {
+                    throw e;
+                }
+                fallbackRows++;
+                response = outboundWithBatchFallback(payload, line, warehouseId, e);
+                // 回写 ERP 实际批次（失败只记日志：库存已经出库，不能因此让事件重试到 DEAD）
+                recordBatch(payload.getIssueDocNo(), line, response);
+            }
             bizNos.add(response.getBizNo());
             if (response.isIdempotent()) {
                 idempotentHits++;
@@ -89,14 +86,114 @@ public class MaterialIssueHandler {
             // 库存已经出库了，这里抛异常会让事件重试到 DEAD，金额还能用回填接口补
             recordCost(payload.getIssueDocNo(), line, response);
         }
-        log.info("领料单 {} 出库成功：{} 行，bizNos={}，幂等命中 {} 行",
-                payload.getIssueDocNo(), payload.getLines().size(), bizNos, idempotentHits);
+        log.info("领料单 {} 出库成功：{} 行，bizNos={}，幂等命中 {} 行{}",
+                payload.getIssueDocNo(), payload.getLines().size(), bizNos, idempotentHits,
+                fallbackRows > 0 ? "，批次降级 " + fallbackRows + " 行" : "");
         // M22-B：成本补齐后，若该工单的成品是按默认价暂估入库的，顺手纠正一次。
         // 内部已 try/catch 且只在「已完工 + 未归集 + 净额完整」时才真正发请求
         if (payload.getWorkOrderDocNo() != null) {
             costRevaluator.tryAutoRevalue(payload.getWorkOrderDocNo());
         }
-        return "bizNos=" + bizNos + (idempotentHits > 0 ? "（幂等命中 " + idempotentHits + " 行）" : "");
+        return "bizNos=" + bizNos
+                + (idempotentHits > 0 ? "（幂等命中 " + idempotentHits + " 行）" : "")
+                + (fallbackRows > 0 ? "，批次降级 " + fallbackRows + " 行（MES 自造批次在 ERP 无可用量，"
+                        + "已按 FIFO 跨批出库并回写 ERP 实际批次）" : "");
+    }
+
+    /**
+     * M111 降级判据：五个条件全满足才换方式重试一次，缺一条就把原错误抛回去。
+     *
+     * <ul>
+     *   <li>开关开着——关掉即回到「批次对不上就卡死」的老行为；</li>
+     *   <li>本次确实带了批次——本来没带批次时 ERP 已经按 FIFO 跨批了，再试一次没有意义；</li>
+     *   <li>没有序列号——序列号物料必须整件指定，跨批分配会破坏「哪几件出库」的事实；</li>
+     *   <li>错误码是 30001——用错误码而不是 {@code retryable} 判定：30001 在客户端被归为可重试
+     *       （质量放行场景的并发抢库存），但「可重试」和「换个方式能成功」是两件事；</li>
+     *   <li>本行只降一次——降级请求自己失败时不会再降级（见 {@link #outboundWithBatchFallback}）。</li>
+     * </ul>
+     */
+    private boolean shouldFallback(MaterialIssuedPayload.Line line, ErpCallException e) {
+        return properties.isIssueBatchFallback()
+                && StringUtils.hasText(line.getBatchNo())
+                && !StringUtils.hasText(line.getSerialNos())
+                && e.getCode() == ErpOpenApiClient.ERP_STOCK_NOT_ENOUGH;
+    }
+
+    /**
+     * 不带批次再试一次：ERP 侧 {@code batchNo} 为空即跨批扣减（{@code InventoryService.issue}），
+     * 返回的 {@code batchNos} 是这条明细真实动到的批次串。
+     *
+     * <p>幂等键保持不变（{@code MR:单号:行号}）——首次已被 ERP 以 30001 拒掉、库存未动；
+     * 若上一轮其实是「超时但成功」，同键会被 ERP 幂等拦下并回放结果，不会重复扣减。
+     */
+    private StockWriteResponse outboundWithBatchFallback(MaterialIssuedPayload payload,
+                                                         MaterialIssuedPayload.Line line,
+                                                         Long warehouseId,
+                                                         ErpCallException original) {
+        StockWriteRequest request = buildRequest(payload, line, warehouseId, null);
+        request.setStrategy("FIFO");
+        request.setRemark("MES 领料出库（M111 批次降级），工单 " + defaultString(payload.getWorkOrderDocNo())
+                + "，原批次 " + line.getBatchNo() + " 在 ERP 无可用量，按 FIFO 跨批分配");
+        try {
+            return client.outbound(request);
+        } catch (ErpCallException again) {
+            // 降级也失败：把两个事实都写进消息，否则运维只看到「库存不足」分不清是没货还是又选错批次
+            throw new ErpCallException(again.getCode(),
+                    "[M111] 批次降级后仍失败（原批次 " + line.getBatchNo()
+                            + " 为 MES 自造、ERP 无此批次桶）：" + again.getMessage()
+                            + "；降级前错误：" + original.getMessage(),
+                    again.isRetryable());
+        }
+    }
+
+    /** 组一次出库请求；batchNo 为空表示由 ERP 跨批分配 */
+    private StockWriteRequest buildRequest(MaterialIssuedPayload payload, MaterialIssuedPayload.Line line,
+                                           Long warehouseId, String batchNo) {
+        BigDecimal quantity = line.getQuantity() == null ? BigDecimal.ZERO : line.getQuantity();
+        StockWriteRequest request = new StockWriteRequest();
+        request.setIdempotencyKey("MR:" + payload.getIssueDocNo() + ":" + line.getLineNo());
+        request.setMaterialId(line.getMaterialId());
+        request.setWarehouseId(warehouseId);
+        request.setQuantity(quantity);
+        // M67：批次与号都要带——不带批次 ERP 会按 FIFO 自挑，MES 页面写着 B-01、ERP 记着 B-02；
+        // 不带号则序列号物料必被 10001 拒（既有缺陷，本里程碑一并修）
+        request.setBatchNo(batchNo);
+        request.setSerialNos(line.getSerialNos());
+        request.setExternalNo(payload.getIssueDocNo());
+        request.setRemark("MES 领料出库，工单 " + defaultString(payload.getWorkOrderDocNo())
+                + (StringUtils.hasText(batchNo) ? "，批次 " + batchNo : "")
+                + (StringUtils.hasText(line.getSerialNos()) ? "，序列号 " + line.getSerialNos() : ""));
+        return request;
+    }
+
+    /**
+     * 批次回写（M111）：把 ERP 实际动到的批次写回领料行并留痕。
+     * 与成本回写同一定位——库存已经动了，回写失败只能记日志，不能把事件打回重试，
+     * 否则下次重试幂等命中、批次反而永远补不上（只能靠 psql 或 M112 的同步补）。
+     */
+    private void recordBatch(String issueDocNo, MaterialIssuedPayload.Line line, StockWriteResponse response) {
+        try {
+            Long lineId = line.getIssueLineId() != null
+                    ? line.getIssueLineId() : costRecorder.resolveIssueLineId(issueDocNo, line.getLineNo());
+            if (lineId == null) {
+                log.warn("领料单 {} 行 {} 找不到领料行，ERP 批次未回写：batchNos={}",
+                        issueDocNo, line.getLineNo(), response.getBatchNos());
+                return;
+            }
+            // 空批次不回写：ERP 幂等命中回放的是缓存响应（正常带批次），这条只是防御——
+            // 拿空值覆盖会把已经校准好的批次抹掉
+            if (!StringUtils.hasText(response.getBatchNos())) {
+                log.warn("领料单 {} 行 {} ERP 未返回批次，跳过回写（原批次 {}）",
+                        issueDocNo, line.getLineNo(), line.getBatchNo());
+                return;
+            }
+            costRecorder.recordIssuedBatch(lineId, response.getBatchNos(), line.getBatchNo());
+            log.info("领料单 {} 行 {} 批次已按 ERP 校准：{} → {}",
+                    issueDocNo, line.getLineNo(), line.getBatchNo(), response.getBatchNos());
+        } catch (Exception e) {
+            log.warn("领料单 {} 行 {} 批次回写失败（可用 psql 或 M112 同步补）：batchNos={}",
+                    issueDocNo, line.getLineNo(), response.getBatchNos(), e);
+        }
     }
 
     /** 记已发成本：优先用载荷里的 issueLineId，老载荷按「单号 + 行号」反查 */

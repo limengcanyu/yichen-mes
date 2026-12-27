@@ -36,6 +36,12 @@ public class MaterialCostRecorder {
     private final MaterialReturnMapper returnMapper;
     private final MaterialReturnLineMapper returnLineMapper;
 
+    /** wo_material_issue_line.batch_no 的列宽 */
+    private static final int BATCH_NO_MAX = 64;
+
+    /** 单段备注的上限：remark 是 varchar(500)，留出原有内容的余量 */
+    private static final int REMARK_NOTE_MAX = 300;
+
     /** 记已发成本：覆盖写，amount 为空按 0 处理 */
     public void recordIssuedCost(Long issueLineId, BigDecimal amount) {
         if (issueLineId == null) {
@@ -45,8 +51,31 @@ public class MaterialCostRecorder {
         issueLineMapper.setIssuedCost(issueLineId, amount == null ? BigDecimal.ZERO : amount);
     }
 
-    /** 累加已退成本：amount 为空或 ≤0 时跳过（退料金额正常为正） */
-    public void addReturnedCost(Long issueLineId, BigDecimal amount) {
+    /**
+     * 批次按 ERP 实际出库校准回写（M111）。
+     *
+     * <p>MES 领料时自造的批次（如 {@code MAT-001-20261216-9001}）在 ERP 里往往没有对应的批次桶，
+     * 出库被 30001 拒后降级为 FIFO 跨批，ERP 会返回真实动到的批次串——这里把它写回领料行，
+     * 并在 {@code remark} 留痕「原批次 → ERP 批次」，供仓库事后对齐实物与 M112 的批次主数据同步。
+     *
+     * <p>两个长度防线都是必需的：{@code batch_no} 是 varchar(64)，{@code remark} 是 varchar(500)，
+     * 跨批出库可能涉及十几个批次，直接拼会超长 → update 报错 → 整个事件重试到 DEAD。
+     */
+    public void recordIssuedBatch(Long issueLineId, String erpBatchNos, String mesBatchNo) {
+        if (issueLineId == null || !StringUtils.hasText(erpBatchNos)) {
+            return;
+        }
+        String batches = erpBatchNos.trim();
+        issueLineMapper.setBatch(issueLineId, truncate(batches, BATCH_NO_MAX));
+        issueLineMapper.appendRemark(issueLineId,
+                truncate("[M111] 批次按 ERP 校准：" + mesBatchNo + " → " + batches, REMARK_NOTE_MAX));
+    }
+
+    private String truncate(String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max);
+    }
+
+    /** 累加已退成本：amount 为空或 ≤0 时跳过（退料金额正常为正） */    public void addReturnedCost(Long issueLineId, BigDecimal amount) {
         if (issueLineId == null || amount == null || amount.signum() <= 0) {
             log.warn("记录已退成本参数无效，已跳过：issueLineId={}, amount={}", issueLineId, amount);
             return;

@@ -600,18 +600,19 @@ public class ErpOpenApiClient {
     }
 
     /**
-     * 业务码可重试判定（HTTP 状态码另行判断）：
-     * - 40002：相同幂等键正在处理中，稍后重试即可；
-     * - 10005：ERP 系统内部错误，通常是瞬时问题。
-     * 其余（10001 参数错误、30001 库存不足、40001 幂等冲突等）重试无意义。
-     * 注意：业务码是五位数字，不能与 HTTP 状态码比较大小。
+     * ERP 业务码：库存不足（{@code ErrorCode.STOCK_NOT_ENOUGH}）。
+     *
+     * <p>出库时它的含义是「这个批次桶可发量不够」，既可能真没货，也可能只是批次号不对——
+     * M111 靠它判断「要不要换成 FIFO 跨批再试一次」。业务码是五位数字，不能与 HTTP 状态码混比。
      */
+    public static final int ERP_STOCK_NOT_ENOUGH = 30001;
+
     /**
      * 可重试的业务码。30001 库存不足在质量放行场景就是「两张判定抢同一批库存」，
      * 退避后按最新余量重算即可成功；入库/出库原本不会撞到它，扩大口径对它们无影响。
      */
     private boolean retryableCode(int code) {
-        return code == 40002 || code == 10005 || code == 30001;
+        return code == 40002 || code == 10005 || code == ERP_STOCK_NOT_ENOUGH;
     }
 
     private String baseUrl() {

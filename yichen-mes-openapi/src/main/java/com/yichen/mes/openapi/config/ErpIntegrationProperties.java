@@ -42,6 +42,14 @@ public class ErpIntegrationProperties {
     /** 成品入库成本单价；为空时由 ERP 按 0 成本记账 */
     private BigDecimal defaultInboundPrice;
 
+    /**
+     * 领料出库批次降级（M111）：MES 自造批次在 ERP 无可用量时，改按 FIFO 跨批出库并回写实际批次。
+     *
+     * <p>默认开启。关闭后行为回到 M111 之前——带一个 ERP 不认识的批次号，事件会一路重试到 DEAD，
+     * 成本永远回不来。只在「必须严格按批次出库、宁可卡单也不许跨批」的账套里才关。
+     */
+    private boolean issueBatchFallback = true;
+
     /** 是否开启物料主数据同步 */
     private boolean materialSyncEnabled = true;
 

@@ -53,6 +53,29 @@ public interface MaterialIssueLineMapper extends BaseMapper<MaterialIssueLine> {
     @Update("UPDATE wo_material_issue_line SET scrapped_qty = COALESCE(scrapped_qty, 0) - #{qty} " +
             "WHERE id = #{lineId} AND COALESCE(scrapped_qty, 0) >= #{qty}")
     int subtractScrappedQty(@Param("lineId") Long lineId, @Param("qty") BigDecimal qty);
+
+    /**
+     * 批次按 ERP 实际出库校准回写（M111）。
+     *
+     * <p>`batch_id` 必须显式置 NULL：MES 自造批次在本地 {@code tr_batch} 里可能有 id，
+     * 但 ERP 是按另几个批次出的，留着旧 id 会指向一个根本没出库的批次（AGENTS 坑 16：
+     * MyBatis-Plus 的 updateById 跳 null，所以这里直接走 SQL set NULL）。
+     *
+     * <p>`batch_no` 存 ERP 返回的批次串（跨批时逗号分隔），长度由调用方按 varchar(64) 截断。
+     */
+    @Update("UPDATE wo_material_issue_line SET batch_no = #{batchNo}, batch_id = NULL WHERE id = #{lineId}")
+    int setBatch(@Param("lineId") Long lineId, @Param("batchNo") String batchNo);
+
+    /**
+     * 追加一行备注（M111 批次校准留痕）。**幂等**：已含 {@code [M111]} 就不再追加，
+     * 否则事件每重试一次就会多攒一段重复文本，把 varchar(500) 撑满后 insert 报错、
+     * 整个事件永久失败。SQL 里 `[` 不是 LIKE 通配符（只有 % 和 _），可安全做子串判断。
+     */
+    @Update("UPDATE wo_material_issue_line SET remark = " +
+            "CASE WHEN COALESCE(remark, '') LIKE '%[M111]%' THEN remark " +
+            "ELSE CONCAT(COALESCE(remark || ' ', ''), #{note}) END " +
+            "WHERE id = #{lineId}")
+    int appendRemark(@Param("lineId") Long lineId, @Param("note") String note);
     /**
      * 工单材料成本净额（M22-A）：Σ已发 − Σ已退，取该工单下全部已发料行（含倒冲与计划外）。
      * **报废不冲减**：报废的料已经消耗，其成本是这张工单的损失，要从成品成本里体现。

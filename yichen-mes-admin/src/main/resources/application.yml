@@ -73,6 +73,9 @@ yichen:
       default-issue-warehouse-id: ${YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID:${YICHEN_MES_ERP_DEFAULT_ISSUE_WAREHOUSE_ID:}}
       default-spare-warehouse-id: ${YICHEN_MES_ERP_SPARE_WAREHOUSE_ID:${YICHEN_MES_ERP_DEFAULT_SPARE_WAREHOUSE_ID:}}
       default-inbound-price: ${YICHEN_MES_ERP_INBOUND_PRICE:}
+      # M111：领料批次降级。MES 自造批次在 ERP 无可用量时改按 FIFO 跨批出库，成功后回写 ERP 实际批次。
+      # 关闭 = 回到「批次对不上就永远卡死」的老行为，只在强制按批次出库的账套里关。
+      issue-batch-fallback: ${YICHEN_MES_ERP_ISSUE_BATCH_FALLBACK:true}
       dispatch-interval-ms: ${YICHEN_MES_ERP_DISPATCH_INTERVAL_MS:5000}
       batch-size: ${YICHEN_MES_ERP_BATCH_SIZE:50}
       material-sync-enabled: ${YICHEN_MES_ERP_MATERIAL_SYNC_ENABLED:true}

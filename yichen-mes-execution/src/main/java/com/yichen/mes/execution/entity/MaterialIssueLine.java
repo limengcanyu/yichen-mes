@@ -57,6 +57,12 @@ public class MaterialIssueLine extends BaseEntity {
     private Long operationTaskId;
 
     /**
+     * 行备注（M111 起启用）：M67 建表时就有这一列，但实体一直没映射，等于只写不读。
+     * <p>M111 的批次降级把「原批次 → ERP 实际批次」留在这里，运维查单时能直接看到校正痕迹。
+     */
+    private String remark;
+
+    /**
      * 展示字段（M67）：物料追踪方式 NONE / LOT / SERIAL。
      * <p>前端要靠它决定「这一行是选号还是选批次」——让页面自己猜（比如「有号就是 SERIAL」）
      * 会让未选号的行看起来像普通物料。出口只有 detail 一处，回填在 {@code detail()}。
