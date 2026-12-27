@@ -528,3 +528,25 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 161. **`OutboxDispatcher.dispatch` 的 `finally` 不能无条件 `TenantContext.clear()`——同步调用会把调用方的租户一起清掉**：M108 让 `dispatchOnce()` 在 HTTP 请求线程里同步执行，`finally` 清空租户后，紧接着的「回查缺口行数」落到 tenant 0 上，接口返回 `gapLinesAfter=0`，而库里明明还有 7 行缺口（`issued_cost_amount` 全是 0）。表现是「接口说清零了、页面刷新还是 7 行」。修法是进来保存 `previousTenant`、`finally` 恢复原值。**判据：任何 `ThreadLocal` 上下文（租户、数据权限、traceId、Locale）在「会被同步复用的组件」里都必须 save/restore 而不是无条件 clear**；`clear()` 只适用于「这个线程从头到尾归我」的独占线程（如定时任务线程）。**次生教训：这类缺陷单测抓不到，因为 MES 集成测试的数据默认 `tenant_id = 0`，清空后仍是 0、查询照旧命中——凡是租户/权限相关的逻辑，至少要有一条用例把数据造在非 0 租户上**。
 162. **「重推/重试」类按钮必须能显示对面系统的拒绝原因，否则用户只能反复点**：M108 第一版只返回 `eventsReset/dispatched/gapLinesAfter`，真机上投递全部被 ERP 拒（批次库存不足），但页面只显示「剩余缺口 7 行」，用户不知道是没重推、还是重推被拒、还是拒在哪里——与 M107 第一次验收「点了没反应也不报缺」是同一种坑。修法是台账行带 `eventError`（取「最差那条事件」的 `last_error`，与 `eventState` 同源同口径）并在标签上做悬停提示，结果条在 `dispatched=0` 时写明「本轮投递全部失败，悬停死信标签看原因」。**判据：凡「动作会调用外部系统」的能力，返回体里必须能区分三种结局——可重试失败 / 不可恢复失败 / 对方明确拒绝，并把对方的原文带出来**（截断到 500 字符即可，坑 152 的 `last_error` 已经在存）。
 
+## 15. M109 退料成本缺口与偏差纠正（2026-12-27）
+
+M107 §12 把退料侧留成单独一期，理由是 `returned_cost_amount` 是累加语义、回填「已有金额就跳过」，判断不了分次退。真机核实后是三个缺陷：
+
+| | 现象 | 真因 |
+|---|---|---|
+| A | 有退量的 7 行里 6 行 `returned_cost_amount` 全 0 | 退料回填那条路径**从来没被触发过**（只管 `issued_cost_amount`） |
+| B | 同领料行两次退料各 1 件（原 2 件 6.4）只写 3.2 | 累加 + 「已有值就跳过」→ 第一次退写一半、第二次被跳过 |
+| C | `RT202612160001` 退 3 件算出 81.282（正确 30） | ERP 侧该单有 5 条 `COST_ADJ`（`quantity=0`），`transactionCosts` 用 `qty.signum() < 0` 判方向，`qty=0` 被判成入库 → 3×10=30 被聚成 81.282 |
+
+本期把它并进既有台账（不新开页面、不建表）：
+
+- **判据扩成双口径**：`ISSUE`（`issued_cost_amount=0`）**或** `RETURN`（`returned_qty>0 AND issued_cost_amount>0 AND returned_cost_amount != ROUND(issued_cost_amount/issue_qty*returned_qty,4)`）。两型靠 `issued_cost_amount` 是否 >0 天然互斥，不用去重。
+- **判据与重算同源**：应回写值抽成 SQL 常量 `EXPECTED_RETURN_COST`，列表/汇总/重算三条 SQL 拼同一份文本（坑 159 的延伸）。Java 侧不重算——除法精度差一位就会「写完还判缺」。
+- **覆盖写替代累加**：新增 `MaterialIssueLineMapper.setReturnedCost`，`addReturnedCost` 保留但业务侧不再调用。配上「只挑不一致的行」，幂等由「值相等即不入选」天然成立，**不需要 `cost_synced` 标记列**（坑 158 的反面用法：结果幂等就够，别加状态列）。
+- **C 类污染两层处置**：主——退料成本不走 ERP 金额（只认原领料单价）；加固——聚合前 `quantity > 0` 才算行（`isAdjustmentRow`）。
+
+真机：13 行台账（7 ISSUE + 6 RETURN，退料应回写合计 136.4、实际 3.2）→ 一键补齐 `returnCorrectedLines=6 / gapLinesAfter=7`，psql 核对 `SUM(returned_cost_amount)=136.4`、偏差归零；再点一次 `returnCorrectedLines=0`（幂等）。剩 7 行全是 `ISSUE + DEAD`（ERP 指定批次可用 0，M108 已记录）。测试 9 例 + 两条反向验证 + 与 M107/M108 合计 32 例全绿；e2e `m109-return-cost-gap.mjs` 10 项全绿（反向：`gapTypeOf` 恒 `ISSUE` → 2 项红）。详见 `docs/return-cost-gap-design.md`。
+
+163. **注解 SQL 里的 `<>` 会让 MyBatis 按 XML 解析失败，整个 Spring 上下文起不来**：`@Select` 的 `<script>...</script>` 是 XML，`<>`（不等于）里的 `<` 非法 → `SAXParseException: 元素内容必须由格式正确的字符数据或标记组成`。表现极难定位：9 个用例全 ERROR，外层只有 `Failed to load ApplicationContext` / `ApplicationContext failure threshold (1) exceeded`，根因在第 2 层 `Caused by`（`Error creating bean with name 'xxxMapper'`）。**PostgreSQL 支持 `!=`，SQL 片段里判不等一律写 `!=`**；`<`、`<=` 只能靠 `<![CDATA[ ]]>`。凡「Mapper SQL 写对了、编译通过、上下文就是起不来」，先 grep 该 Mapper 里的 `<` 与 `<>`。
+164. **text block 拼接 SQL 片段，接缝两侧必须各留一个换行，否则粘成一个 token**：`ELSE """ + EXPECTED_RETURN_COST + """` 拼出来是 `ELSEROUND(...)`，`END AS xxx` 往前同理。javac 完全不管（它只是字符串拼接），运行时 MyBatis 报 SAX 错、JSqlParser 报 `Encountered unexpected token: "ELSEROUND"` —— **看到这种「两个关键词粘在一起」的 token 名，就是接缝换行丢了**，别去查 SQL 语法。写法约定：片段常量自身以换行收尾、拼接处单独占一行（`"""` 后立刻换行）；实在挤不开就把整条 SQL 改成普通字符串 `+` 拼接（坑 163 修过一次同款）。
+
