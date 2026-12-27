@@ -516,3 +516,15 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 158. **「补齐/重算」类接口的幂等是「结果幂等」，不是「计数幂等」**：`MaterialCostBackfillService.backfillIssue` 对「已有金额且等于目标值」的行记 `skipped` 而不是跳过整单，所以第二次补齐 `priced=0 / skipped>0`、行金额不变。写设计或测试时别把话说成「第二次什么都不做」——正确的是「第二次不写数据，但会报 skipped」。**判据：凡是「拿外部系统的值覆盖写自己」的补数（成本、汇率、价格、余额），幂等要靠「值相等就跳过」，并在返回里把 skipped 与 priced 分开报**，否则运维看不出「跑了但没变」和「跑了并且变了」。
 159. **列表 SQL 与汇总 SQL 必须共用同一段 WHERE，用常量拼而不是各写一遍**：`MaterialCostGapQueryMapper` 把口径写成 `String GAP_WHERE`，`selectGapRows` / `selectGapSummary` / `selectGapDocNos` 三条 SQL 都拼它。否则「加了个筛选条件只改列表」会让卡片数字与表格行数对不上（用户第一反应是系统算错了）。**判据：只要页面同时显示「列表 + 由同一筛选决定的合计」，这两条 SQL 的 WHERE 就必须是同一份文本**；PR 里看到两份几乎相同的 WHERE，直接要求合并。配套一条：注解 SQL 用 `"""...""" + 常量 + """..."""` 拼接需要该常量是编译期常量（接口里的 `static final String` 正好满足）。
 160. **「按 (物料, 批次) 匹配对面系统」在真机上基本匹配不上——必须做物料级兜底，并把兜底单独计数**：M21-B 的成本回填按 `(materialId, batchNo)` 建键，M107 真机验收时一键补齐返回 `pricedLines=0 / skippedLines=0 / missingDocs=[]`——**什么都没干也不报缺**。真因是 ERP `inv_transaction` 的 `MES_OUT` 流水 **37/45 条 `batch_no = 'DEFAULT'`**（MES 推送时批次没落库），而 MES 行带着 `MAT-001-20261216-0002` 这种真实批次：精确键永远取不到金额，而单号确实查到了流水所以也进不了 `missing`。修法是「精确优先 → 退化为物料级加权单价 × 本行数量」，并且 `Result.fallback` 要单独计数一路透到前端（「其中 N 行按估算补的，请到 ERP 核对」）。**判据：凡跨系统按「维度键」对数的（批次、库位、序列号、供应商批次），先查对面系统这一列的实际取值分布**（`GROUP BY batch_no` 一行 SQL 就能看出来）；只要对面大面积是默认值，就必须准备兜底路径，否则功能「跑通但不生效」，比报错更难查。同批的次生坑：兜底算出的金额 `signum()==0` 要跳过不写（坑 45），且「同键多行只给第一行」的原逻辑**不能**套到兜底路径上（兜底按数量分摊，每行都该有值）。
+
+## 14. M108 成本缺口一键重推 DEAD 事件（2026-12-27）
+
+承接 M107 的「剩下 7 行全是 DEAD、补也补不了」：`POST /execution/issues/cost-gaps/repush` 把台账里 `MATERIAL_ISSUED` 的 `FAILED/DEAD` 事件重置为 `NEW` 并同步触发一轮投递，返回 `eventsReset / dispatched / docsWithoutEvent / gapLinesAfter`。
+
+**不新造重投机制**：复用 `OutboxOpsService.retryBatch`（清 `retry_count`/`next_retry_at`、保留 `last_error`）与 `OutboxDispatcher.dispatchOnce()`。重推安全的依据是 ERP 写接口按「单号 + 行号」幂等（`MR:{issueDocNo}:{lineNo}`），重投用落库的 `payload`、请求指纹不变 → ERP 幂等回放，不重复扣库存。
+
+真机验收的价值在于**把失败原因的性质分开了**：重推前 6 条里 2 条是「连不上 ERP」、2 条是「未配置仓库」、2 条是「跨批可用 4」，重推后全部变成「指定批次可用 0，其它批次尚有可用量」——前者是环境性失败（修好环境一推就过），后者是数据性问题（该去补库存/改批次）。因此台账新增 `eventError`（悬停死信标签可看原因），结果条在 `dispatched=0` 时明示「本轮投递全部失败」。详见 `docs/cost-gap-repush-design.md`。
+
+161. **`OutboxDispatcher.dispatch` 的 `finally` 不能无条件 `TenantContext.clear()`——同步调用会把调用方的租户一起清掉**：M108 让 `dispatchOnce()` 在 HTTP 请求线程里同步执行，`finally` 清空租户后，紧接着的「回查缺口行数」落到 tenant 0 上，接口返回 `gapLinesAfter=0`，而库里明明还有 7 行缺口（`issued_cost_amount` 全是 0）。表现是「接口说清零了、页面刷新还是 7 行」。修法是进来保存 `previousTenant`、`finally` 恢复原值。**判据：任何 `ThreadLocal` 上下文（租户、数据权限、traceId、Locale）在「会被同步复用的组件」里都必须 save/restore 而不是无条件 clear**；`clear()` 只适用于「这个线程从头到尾归我」的独占线程（如定时任务线程）。**次生教训：这类缺陷单测抓不到，因为 MES 集成测试的数据默认 `tenant_id = 0`，清空后仍是 0、查询照旧命中——凡是租户/权限相关的逻辑，至少要有一条用例把数据造在非 0 租户上**。
+162. **「重推/重试」类按钮必须能显示对面系统的拒绝原因，否则用户只能反复点**：M108 第一版只返回 `eventsReset/dispatched/gapLinesAfter`，真机上投递全部被 ERP 拒（批次库存不足），但页面只显示「剩余缺口 7 行」，用户不知道是没重推、还是重推被拒、还是拒在哪里——与 M107 第一次验收「点了没反应也不报缺」是同一种坑。修法是台账行带 `eventError`（取「最差那条事件」的 `last_error`，与 `eventState` 同源同口径）并在标签上做悬停提示，结果条在 `dispatched=0` 时写明「本轮投递全部失败，悬停死信标签看原因」。**判据：凡「动作会调用外部系统」的能力，返回体里必须能区分三种结局——可重试失败 / 不可恢复失败 / 对方明确拒绝，并把对方的原文带出来**（截断到 500 字符即可，坑 152 的 `last_error` 已经在存）。
+
