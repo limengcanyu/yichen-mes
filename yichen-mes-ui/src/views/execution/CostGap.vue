@@ -4,15 +4,19 @@
       <div class="head">
         <div class="cards">
           <div class="metric">
-            <div class="label">缺口行数</div>
-            <div class="v">{{ summary.gapLines }}</div>
+            <div class="label">领料缺口</div>
+            <div class="v danger">{{ summary.issueGapLines }}</div>
           </div>
           <div class="metric">
-            <div class="label">涉及单据</div>
+            <div class="label">退料偏差</div>
+            <div class="v warning">{{ summary.returnGapLines }}</div>
+          </div>
+          <div class="metric">
+            <div class="label">在册单据</div>
             <div class="v">{{ summary.gapDocs }}</div>
           </div>
           <div class="metric">
-            <div class="label">缺口数量</div>
+            <div class="label">数量合计</div>
             <div class="v">{{ summary.gapQty }}</div>
           </div>
         </div>
@@ -26,11 +30,14 @@
         </div>
       </div>
       <div class="tip">
-        缺口 = 已发料但 <b>已发成本仍为 0</b> 的领料行（M21-B 的成本回写是尽力而为，失败只留日志）。
+        本台账两类行（M109 起合并）：
+        <b>领料缺口</b> = 已发料但<b>已发成本仍为 0</b>（M21-B 的成本回写是尽力而为，失败只留日志）；
+        <b>退料偏差</b> = 退过料、但<b>退料成本 ≠ 原领料单价 × 累计退量</b>（分次退曾只写一半）。
         「事件状态」决定怎么处理：<el-tag size="small" type="success">已投递</el-tag> 直接补齐；
         <el-tag size="small" type="warning">待投递</el-tag> 等调度器自动重试（每 5 秒一轮）；
         <el-tag size="small" type="danger">死信</el-tag> 点「重推死信」重投一次（悬停标签看失败原因）；
         <el-tag size="small" type="info">无事件</el-tag> 多半是历史单，补齐会落到「查不到成本」。
+        一键补齐对两类行都会处理：领料行按 ERP 出库成本补，退料行按本地单价覆盖重算。
       </div>
 
       <el-alert v-if="repushResult" :type="repushResult.eventsReset > 0 ? 'success' : 'info'"
@@ -74,15 +81,20 @@
       <el-alert v-if="lastResult" :type="lastResult.gapLinesAfter > 0 ? 'warning' : 'success'"
         :closable="true" show-icon style="margin-bottom: 12px" @close="lastResult = null">
         <template #title>
-          补齐完成：请求 {{ lastResult.requestedDocs }} 张单，处理 {{ lastResult.pricedLines }} 行，
-          跳过 {{ lastResult.skippedLines }} 行，剩余缺口 <b>{{ lastResult.gapLinesAfter }}</b> 行
+          补齐完成：请求 {{ lastResult.requestedDocs }} 张单，补齐领料 <b>{{ lastResult.issuePricedLines }}</b> 行，
+          纠正退料 <b>{{ lastResult.returnCorrectedLines }}</b> 行，
+          跳过 {{ lastResult.skippedLines }} 行，剩余台账 <b>{{ lastResult.gapLinesAfter }}</b> 行
         </template>
         <div v-if="lastResult.truncated" class="alert-line">
-          缺口单号超过 50 张，本次只补了前 50 张，请缩小筛选范围后继续。
+          台账单号超过 50 张，本次只补了前 50 张，请缩小筛选范围后继续。
         </div>
         <div v-if="lastResult.fallbackLines > 0" class="alert-line">
-          其中 {{ lastResult.fallbackLines }} 行是<b>批次对不上</b>（MES 有批次、ERP 记 DEFAULT），
+          领料行里有 {{ lastResult.fallbackLines }} 行是<b>批次对不上</b>（MES 有批次、ERP 记 DEFAULT），
           按物料级单价 × 本行数量估算补的，建议到 ERP 核对这几行的出库成本。
+        </div>
+        <div v-if="lastResult.returnCorrectedLines > 0" class="alert-line">
+          退料行的成本按「<b>原领料单价 × 累计退量</b>」覆盖重算，不取 ERP 侧的退料回库金额
+          （退料库位上会有成本调整流水，取它会算成几倍）。
         </div>
         <div v-if="lastResult.missingDocs && lastResult.missingDocs.length" class="alert-line">
           ERP 查不到成本的单号（{{ lastResult.missingDocs.length }} 张）：{{ missingPreview }}
@@ -90,22 +102,39 @@
       </el-alert>
 
       <el-table :data="records" v-loading="loading" border>
+        <el-table-column label="类型" width="100">
+          <template #default="{ row }">
+            <el-tag :type="gapTypeOf(row) === 'RETURN' ? 'warning' : 'danger'" size="small">
+              {{ gapTypeOf(row) === 'RETURN' ? '退料偏差' : '领料缺口' }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="issueDocNo" label="领料单号" min-width="170" />
         <el-table-column prop="lineNo" label="行号" width="70" />
-        <el-table-column prop="workOrderDocNo" label="工单号" min-width="170" />
-        <el-table-column prop="materialCode" label="物料编码" min-width="150" show-overflow-tooltip />
-        <el-table-column label="发料数量" width="110" align="right">
+        <el-table-column prop="workOrderDocNo" label="工单号" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="materialCode" label="物料编码" min-width="130" show-overflow-tooltip />
+        <el-table-column label="发料数量" width="100" align="right">
           <template #default="{ row }">{{ num(row.issueQty) }}</template>
         </el-table-column>
-        <el-table-column label="已退" width="90" align="right">
+        <el-table-column label="已退" width="80" align="right">
           <template #default="{ row }">{{ num(row.returnedQty) }}</template>
         </el-table-column>
         <el-table-column label="已发成本" width="110" align="right">
           <template #default="{ row }">
-            <span class="gap-amount">{{ num(row.issuedCostAmount) }}</span>
+            <span :class="gapTypeOf(row) === 'RETURN' ? '' : 'gap-amount'">{{ num(row.issuedCostAmount) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="发料时间" min-width="160">
+        <el-table-column label="退料成本（已回写 → 应回写）" width="200" align="right">
+          <template #default="{ row }">
+            <template v-if="gapTypeOf(row) === 'RETURN'">
+              <span class="gap-amount">{{ num(row.returnedCostAmount) }}</span>
+              <span class="arrow">→</span>
+              <span class="expect">{{ num(row.expectedReturnedCost) }}</span>
+            </template>
+            <span v-else class="muted">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="发料时间" min-width="150">
           <template #default="{ row }">{{ fmtTime(row.issueTime) }}</template>
         </el-table-column>
         <el-table-column label="事件状态" width="110">
@@ -139,12 +168,17 @@ const backfilling = ref(false)
 const repushing = ref(false)
 const records = ref<any[]>([])
 const total = ref(0)
-const summary = reactive({ gapLines: 0, gapDocs: 0, gapQty: 0 })
+const summary = reactive({ gapLines: 0, gapDocs: 0, gapQty: 0, issueGapLines: 0, returnGapLines: 0 })
 const lastResult = ref<any>(null)
 const repushResult = ref<any>(null)
 
-/** 只按当前页判断：整单是否存在死信由后端决定（不传 docNos 时它自己从台账取） */
-const hasDead = computed(() => records.value.some((r) => r.eventState === 'DEAD'))
+/** 只按当前页判断：整单是否存在死信由后端决定（不传 docNos 时它自己从台账取）。
+ *  退料偏差行不吃重推——退料成本是本地重算的，与出库事件无关（M109）。 */
+const hasDead = computed(() =>
+  records.value.some((r) => gapTypeOf(r) === 'ISSUE' && r.eventState === 'DEAD')
+)
+
+const gapTypeOf = (row: any) => (row?.gapType === 'RETURN' ? 'RETURN' : 'ISSUE')
 
 const query = reactive({
   pageNum: 1,
@@ -200,6 +234,8 @@ async function load(page = query.pageNum) {
     summary.gapLines = data?.summary?.gapLines || 0
     summary.gapDocs = data?.summary?.gapDocs || 0
     summary.gapQty = data?.summary?.gapQty || 0
+    summary.issueGapLines = data?.summary?.issueGapLines || 0
+    summary.returnGapLines = data?.summary?.returnGapLines || 0
   } finally {
     loading.value = false
   }
@@ -219,7 +255,7 @@ function reset() {
 
 async function backfillAll() {
   if (!summary.gapLines) {
-    ElMessage.info('当前没有成本缺口')
+    ElMessage.info('当前没有需要处理的台账行')
     return
   }
   backfilling.value = true
@@ -292,6 +328,12 @@ onMounted(() => load(1))
   font-weight: 600;
   margin-top: 4px;
 }
+.metric .v.danger {
+  color: var(--el-color-danger);
+}
+.metric .v.warning {
+  color: var(--el-color-warning);
+}
 .tip {
   font-size: 12px;
   line-height: 22px;
@@ -313,6 +355,17 @@ onMounted(() => load(1))
 .gap-amount {
   color: var(--el-color-danger);
   font-weight: 600;
+}
+.expect {
+  color: var(--el-color-success);
+  font-weight: 600;
+}
+.arrow {
+  margin: 0 6px;
+  color: var(--el-text-color-secondary);
+}
+.muted {
+  color: var(--el-text-color-placeholder);
 }
 /* 有失败原因时给个悬停下划线的暗示，否则用户不知道标签能悬停 */
 .err-tag {

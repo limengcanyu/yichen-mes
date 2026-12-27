@@ -31,8 +31,9 @@ export const materialScrapApi = {
 
 /**
  * 领料成本缺口台账与一键补齐（M107）。
- * 「缺口」= 已发料单里 issue_qty > 0 但 issued_cost_amount 为 0 的行；
- * 事件状态（eventState）用来分辨「没推成功」和「推成功但成本没回写」。
+ * M109 起台账是双口径：gapType=ISSUE（已发料但 issued_cost_amount=0）
+ * 或 gapType=RETURN（退过料但 returned_cost_amount ≠ 原领料单价 × 累计退量）。
+ * 事件状态（eventState）只对 ISSUE 行有意义——退料成本是本地重算的，与出库事件无关。
  */
 export const costGapApi = {
   list: (params: { pageNum?: number; pageSize?: number; docNo?: string;
