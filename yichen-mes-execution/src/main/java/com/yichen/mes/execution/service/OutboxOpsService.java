@@ -2,7 +2,10 @@ package com.yichen.mes.execution.service;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.yichen.mes.execution.dto.OutboxEventView;
+import com.yichen.mes.execution.dto.OutboxRepushRequest;
+import com.yichen.mes.execution.dto.OutboxRepushResult;
 import com.yichen.mes.execution.dto.OutboxRetryResult;
+import com.yichen.mes.execution.dto.OutboxSummaryView;
 
 import java.util.List;
 
@@ -18,4 +21,15 @@ public interface OutboxOpsService {
 
     /** 批量重投：逐条判定 */
     OutboxRetryResult retryBatch(List<Long> ids);
+
+    /** 四态总数 + 按主题透视（M110），兼作主题下拉字典 */
+    OutboxSummaryView summary();
+
+    /**
+     * 一键重推死信（M110）：按主题/单号筛出 DEAD（可选含 FAILED）→ 重置 → **同步投递一轮** → 回查结果。
+     *
+     * <p>不加事务：重置与投递必须分开，否则投递失败会把「已重置」一起回滚，
+     * 而重置本身是该留下的（调度器下一轮还要接着推）。
+     */
+    OutboxRepushResult repush(OutboxRepushRequest request);
 }

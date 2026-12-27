@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.plugins.IgnoreStrategy;
 import com.baomidou.mybatisplus.core.plugins.InterceptorIgnoreHelper;
+import com.yichen.mes.common.spi.OutboxDispatchTrigger;
 import com.yichen.mes.execution.entity.OutboxEvent;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.framework.config.TenantContext;
@@ -31,7 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class OutboxDispatcher {
+public class OutboxDispatcher implements OutboxDispatchTrigger {
 
     public static final String TOPIC_WO_COMPLETED = "WO_COMPLETED";
     public static final String TOPIC_MATERIAL_ISSUED = "MATERIAL_ISSUED";
@@ -105,16 +106,26 @@ public class OutboxDispatcher {
         }
     }
 
+    @Override
+    public int triggerOnce() {
+        return dispatchOnce();
+    }
+
+    @Override
+    public boolean supports(String topic) {
+        return TOPIC_WO_COMPLETED.equals(topic)
+                || TOPIC_MATERIAL_ISSUED.equals(topic)
+                || TOPIC_MATERIAL_RETURNED.equals(topic)
+                || TOPIC_INSPECTION_DECIDED.equals(topic);
+    }
+
     private int dispatch(OutboxEvent event) {
         LocalDateTime now = LocalDateTime.now();
         if (event.getNextRetryAt() != null && event.getNextRetryAt().isAfter(now)) {
             return 0;
         }
         // 其它主题留给后续消费者，避免被误标 SENT
-        if (!TOPIC_WO_COMPLETED.equals(event.getTopic())
-                && !TOPIC_MATERIAL_ISSUED.equals(event.getTopic())
-                && !TOPIC_MATERIAL_RETURNED.equals(event.getTopic())
-                && !TOPIC_INSPECTION_DECIDED.equals(event.getTopic())) {
+        if (!supports(event.getTopic())) {
             return 0;
         }
         // 保存调用方的租户再切换：dispatch 既会被调度线程调用（无上下文），也会被

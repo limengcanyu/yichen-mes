@@ -14,6 +14,9 @@ public class OutboxEventView {
 
     private String topic;
 
+    /** 业务单号（M107 起由 payload 回填）；历史事件可能为空 */
+    private String docNo;
+
     /** NEW / SENT / FAILED / DEAD */
     private String sendStatus;
 

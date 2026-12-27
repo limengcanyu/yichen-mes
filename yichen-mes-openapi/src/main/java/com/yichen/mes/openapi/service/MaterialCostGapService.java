@@ -2,7 +2,8 @@ package com.yichen.mes.openapi.service;
 
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
-import com.yichen.mes.execution.dto.OutboxRetryResult;
+import com.yichen.mes.execution.dto.OutboxRepushRequest;
+import com.yichen.mes.execution.dto.OutboxRepushResult;
 import com.yichen.mes.execution.service.OutboxOpsService;
 import com.yichen.mes.openapi.dto.CostGapBackfillResult;
 import com.yichen.mes.openapi.dto.CostGapPage;
@@ -10,7 +11,6 @@ import com.yichen.mes.openapi.dto.CostGapRepushResult;
 import com.yichen.mes.openapi.dto.CostGapRow;
 import com.yichen.mes.openapi.dto.GapEventRow;
 import com.yichen.mes.openapi.mapper.MaterialCostGapQueryMapper;
-import com.yichen.mes.openapi.outbox.OutboxDispatcher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import static com.yichen.mes.openapi.outbox.OutboxDispatcher.TOPIC_MATERIAL_ISSUED;
 
 /**
  * 领料成本缺口台账与一键补齐（M107）。设计见 docs/material-cost-gap-design.md。
@@ -45,7 +46,6 @@ public class MaterialCostGapService {
     private final MaterialCostGapQueryMapper gapMapper;
     private final MaterialCostBackfillService backfillService;
     private final OutboxOpsService outboxOpsService;
-    private final OutboxDispatcher outboxDispatcher;
 
     public CostGapPage page(long pageNum, long pageSize, String docNo,
                            String workOrderDocNo, String materialCode) {
@@ -155,22 +155,19 @@ public class MaterialCostGapService {
         java.util.Set<String> withAnyEvent = new java.util.HashSet<>(gapMapper.selectDocNosWithAnyEvent(wanted));
         result.setDocsWithoutEvent(wanted.stream().filter(d -> !withAnyEvent.contains(d)).toList());
 
-        List<Long> ids = gapMapper.selectRetryableEventIds(wanted);
-        if (ids.size() > MAX_DOCS) {
-            ids = new ArrayList<>(ids.subList(0, MAX_DOCS));
-        }
-        if (!ids.isEmpty()) {
-            OutboxRetryResult retry = outboxOpsService.retryBatch(ids);
-            result.setEventsReset(retry.getRetried());
-            result.setEventsSkipped(retry.getSkipped());
-        }
-
-        try {
-            result.setDispatched(outboxDispatcher.dispatchOnce());
-        } catch (Exception e) {
-            // 投递异常不影响「已重置」这个事实：事件仍会在调度器下一轮被捡起
-            log.warn("重推后同步投递异常：{}", e.getMessage());
-        }
+        // M110：重推收敛到通用实现（重置 + 同步投递一轮 + 回查现状），这里只做「缺口语义」的映射。
+        // includeFailed=true 与 M108 的 selectRetryableEventIds（取 FAILED/DEAD）等价，不能只推 DEAD，
+        // 否则「上次失败还在退避」的事件会从重推范围里消失。
+        OutboxRepushRequest repushRequest = new OutboxRepushRequest();
+        repushRequest.setTopic(TOPIC_MATERIAL_ISSUED);
+        repushRequest.setDocNos(wanted);
+        repushRequest.setIncludeFailed(true);
+        repushRequest.setLimit(MAX_DOCS);
+        OutboxRepushResult repush = outboxOpsService.repush(repushRequest);
+        result.setEventsReset(repush.getReset());
+        result.setEventsSkipped(repush.getSkipped());
+        // -1 = 没装配投递器（切片测试）：对外仍按 0 报，语义是「本轮没投出去」
+        result.setDispatched(Math.max(repush.getDispatched(), 0));
         result.setGapLinesAfter(currentGapLines());
         log.info("成本缺口重推 DEAD：请求 {} 张，重置 {} 条（跳过 {}），本轮投递成功 {} 条，无事件单号 {}，剩余缺口 {} 行{}",
                 wanted.size(), result.getEventsReset(), result.getEventsSkipped(), result.getDispatched(),

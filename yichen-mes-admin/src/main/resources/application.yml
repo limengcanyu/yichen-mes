@@ -66,14 +66,22 @@ yichen:
       base-url: ${YICHEN_MES_ERP_BASE_URL:http://127.0.0.1:18080}
       app-key: ${YICHEN_MES_ERP_APP_KEY:}
       app-secret: ${YICHEN_MES_ERP_APP_SECRET:}
-      default-issue-warehouse-id: ${YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID:}
-      dispatch-interval-ms: 5000
+      # 四个仓库/价格配置（M110 起全部有占位符，不再靠「记得环境变量名」）：
+      # 完工入库仓、领料出库仓、备件出库仓、默认入库单价。前三个为空时对应动作会明确报错并点名缺哪个配置。
+      # 兼容旧名：嵌套默认值里保留早期的 YICHEN_MES_ERP_DEFAULT_* 写法。
+      default-warehouse-id: ${YICHEN_MES_ERP_IN_WAREHOUSE_ID:${YICHEN_MES_ERP_DEFAULT_WAREHOUSE_ID:}}
+      default-issue-warehouse-id: ${YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID:${YICHEN_MES_ERP_DEFAULT_ISSUE_WAREHOUSE_ID:}}
+      default-spare-warehouse-id: ${YICHEN_MES_ERP_SPARE_WAREHOUSE_ID:${YICHEN_MES_ERP_DEFAULT_SPARE_WAREHOUSE_ID:}}
+      default-inbound-price: ${YICHEN_MES_ERP_INBOUND_PRICE:}
+      dispatch-interval-ms: ${YICHEN_MES_ERP_DISPATCH_INTERVAL_MS:5000}
+      batch-size: ${YICHEN_MES_ERP_BATCH_SIZE:50}
       material-sync-enabled: ${YICHEN_MES_ERP_MATERIAL_SYNC_ENABLED:true}
       material-sync-interval-ms: 600000
       material-sync-initial-delay-ms: 20000
       sync-tenant-id: 1
-      max-retry: 5
-      timeout-ms: 5000
+      max-retry: ${YICHEN_MES_ERP_MAX_RETRY:5}
+      timeout-ms: ${YICHEN_MES_ERP_TIMEOUT_MS:5000}
+      retry-backoff-ms: ${YICHEN_MES_ERP_RETRY_BACKOFF_MS:5000}
 
 knife4j:
   enable: true
