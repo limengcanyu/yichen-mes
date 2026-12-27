@@ -547,6 +547,24 @@ M107 §12 把退料侧留成单独一期，理由是 `returned_cost_amount` 是�
 
 真机：13 行台账（7 ISSUE + 6 RETURN，退料应回写合计 136.4、实际 3.2）→ 一键补齐 `returnCorrectedLines=6 / gapLinesAfter=7`，psql 核对 `SUM(returned_cost_amount)=136.4`、偏差归零；再点一次 `returnCorrectedLines=0`（幂等）。剩 7 行全是 `ISSUE + DEAD`（ERP 指定批次可用 0，M108 已记录）。测试 9 例 + 两条反向验证 + 与 M107/M108 合计 32 例全绿；e2e `m109-return-cost-gap.mjs` 10 项全绿（反向：`gapTypeOf` 恒 `ISSUE` → 2 项红）。详见 `docs/return-cost-gap-design.md`。
 
+## 16. M110 Outbox 死信台账与一键收敛（2026-12-27）
+
+把「事件投递」页从「只能勾选重投、不知道推没推成」升级成死信运维台，并把 M108 的 `MATERIAL_ISSUED` 专用重推收敛成通用能力。
+
+- **改既有页面，不开新页**（沿用 `sys:outbox` 权限与侧栏项，见坑 62）：四卡（死信/失败/待投/已投）+ 按主题汇总表（点行即筛选，死信多的排前面）+「一键重推死信（N）」+ 结果条 + 明细表加「单号」列 + 详情抽屉加单号 + 主题下拉改为「已知四个 ∪ summary 动态带出」。
+- **模块边界靠 common 的 SPI**：`execution` 看不到 `openapi` 的 `OutboxDispatcher`（依赖方向 `openapi → execution`），所以新建 `common.spi.OutboxDispatchTrigger`（`triggerOnce()` + `supports(topic)`），`OutboxDispatcher implements` 它，`execution` 用 `ObjectProvider` 取（见坑 167）。
+- **`repush` 五步**：取候选（多取 1 条探测 `truncated`）→ 过滤无消费者主题计 `skipped`（重置了也永远推不走）→ 逐条私有 `reset`（不调自身 `retryBatch`，同类内部调用绕过代理）→ 同步投递一轮（**不在事务里**，否则投递失败会把「已重置」一起回滚）→ `listByIds` 回查填 `stillDead/stillFailed/samples`（不信任投递器返回值）。
+- **配置可发现性**：`application.yml` 补齐 4 个仓库/价格占位符（`default-warehouse-id` 用嵌套默认值兼容旧名 `YICHEN_MES_ERP_DEFAULT_WAREHOUSE_ID`），`docs/DEPLOYMENT.md` 新增 §0.2 配置清单（含「缺省时什么表现」），`.env.example` 补三项。
+- 真机（tenant 1）：补上 `YICHEN_MES_ERP_IN_WAREHOUSE_ID` 后一次重推 `matched/reset 8/8`、`dispatched 2`（`WO_COMPLETED` 两条真的入库成功，此前永远是死信）、`stillFailed 6`（领料批次可用 0）+ 样本带 ERP 原文；e2e 13 项全绿，反向（死信卡写死 0）红 2 项。测试 `OutboxDeadLetterTest` 9 例 + `CostGapRepushTest`(10) / `OutboxOpsTest`(5) / `OutboxDispatchTest`(9) 合计 33 例全绿。详见 `docs/outbox-deadletter-ops-design.md`（§11 实测）。
+
+
 163. **注解 SQL 里的 `<>` 会让 MyBatis 按 XML 解析失败，整个 Spring 上下文起不来**：`@Select` 的 `<script>...</script>` 是 XML，`<>`（不等于）里的 `<` 非法 → `SAXParseException: 元素内容必须由格式正确的字符数据或标记组成`。表现极难定位：9 个用例全 ERROR，外层只有 `Failed to load ApplicationContext` / `ApplicationContext failure threshold (1) exceeded`，根因在第 2 层 `Caused by`（`Error creating bean with name 'xxxMapper'`）。**PostgreSQL 支持 `!=`，SQL 片段里判不等一律写 `!=`**；`<`、`<=` 只能靠 `<![CDATA[ ]]>`。凡「Mapper SQL 写对了、编译通过、上下文就是起不来」，先 grep 该 Mapper 里的 `<` 与 `<>`。
 164. **text block 拼接 SQL 片段，接缝两侧必须各留一个换行，否则粘成一个 token**：`ELSE """ + EXPECTED_RETURN_COST + """` 拼出来是 `ELSEROUND(...)`，`END AS xxx` 往前同理。javac 完全不管（它只是字符串拼接），运行时 MyBatis 报 SAX 错、JSqlParser 报 `Encountered unexpected token: "ELSEROUND"` —— **看到这种「两个关键词粘在一起」的 token 名，就是接缝换行丢了**，别去查 SQL 语法。写法约定：片段常量自身以换行收尾、拼接处单独占一行（`"""` 后立刻换行）；实在挤不开就把整条 SQL 改成普通字符串 `+` 拼接（坑 163 修过一次同款）。
+
+165. **项目全局把 `Long` / `long` 序列化成字符串，所以「计数」字段一律用 `int`**：M68 的 id 精度治理给 Jackson 配了 Long → String，`OutboxSummaryView` 顺手用了 `long dead`，接口就返回 `"dead": "8"`。前端三种崩法：① `if (!dead)` 判「有没有死信」永远为真（`"0"` 是 truthy）；② `stillDead + stillFailed` 变成字符串拼接 `"00"`；③ `dead > 0` 靠隐式转换勉强对，但 `=== 0` 永远 false。修法是**计数字段用 `int`**（条数、行数、分页数本来就够），只有 id/金额/时间戳才需要 Long→String。前端仍补一层 `Number(v ?? 0)` 归一化，防止将来有人改回 `long`。**判据：凡是「页面要拿它做真假判断或加减」的数字，都不能是 `long`**；只有「要原样显示、绝不参与计算」的标识才配 Long→String。
+
+166. **`jdbc` 直插造数 + Mapper/Service 断言，必须先把 `TenantContext` 设好，否则「造数成功、查询 0 条」**：MP 的租户拦截器会给 `list()` / `updateById()` / `getById()` 自动拼 `tenant_id = ?`，而 `jdbc.update("INSERT ... tenant_id=1 ...")` 完全绕过拦截器。M110 的 `OutboxDeadLetterTest` 第一版没设租户，9 个用例全挂在「expected: <2> but was: <0>」——看着像造数失败，其实数据好端端在库里（`tenant_id=1`），只是查询拼了另一个租户。修法：`@BeforeEach` 里 `TenantContext.setTenantId(1L)` + `@AfterEach` `clear()`（`CostGapRepushTest` 早有先例，只是没写成通则）。**判据：只要一个测试类同时用了 `jdbc`（造数）和 `Mapper`/`Service`（断言），就必须显式设租户**；纯 jdbc 断言的用例不需要。
+
+167. **多个 SPI 实现时 `ObjectProvider.getIfAvailable()` 会按 `@Primary` 选，这是「测试里替换真实实现」的正规做法；但「一个实现都没有」这个分支在整套 Spring 上下文里测不出来**：M110 的 `OutboxDispatchTrigger` 有真实实现（openapi 的 `OutboxDispatcher`），测试用 `@Bean @Primary` 的记录型替身即可让 `getIfAvailable()` 选中它（注意不是 `getIfUnique()` 的多候选异常，`primary` 会被优先返回）。代价是 `dispatched = -1`（没装配投递器）这条分支永远走不到——它只在切片上下文里出现，为了它单开一个 Spring 上下文不值得。**结论：`-1` 这种「缺少可选依赖」的兜底语义写进注释即可，别为它造专用上下文；反面是坑 53 的教训——`getIfAvailable()` 只在「至多一个实现」时安全，多实现必须自己遍历或用 `@Primary` 收口。**
+
 

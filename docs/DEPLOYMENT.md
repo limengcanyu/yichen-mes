@@ -36,6 +36,26 @@ cd yichen-mes-ui && npm install && npm run dev
 
 打开 `http://localhost:5174`，用 `admin` / 你设置的密码登录，即可看到带 demo 数据的三大闭环。
 
+## 0.2 ERP 集成配置清单（M110）
+
+连 ERP 的连接信息之外，**四个仓库/价格项必须配齐对应动作才能落地**；缺哪一项，对应动作会明确报错并点名配置名（不是静默跳过）。
+
+| 配置项（`yichen.mes.erp.*`） | 环境变量 | 必填场景 | 缺省时的表现 |
+|---|---|---|---|
+| `enabled` | `YICHEN_MES_ERP_ENABLED` | 连 ERP 时为 `true` | `false`：事件只落库不投递（`dispatched` 报 0/-1） |
+| `base-url` | `YICHEN_MES_ERP_BASE_URL` | 连 ERP | 默认 `http://127.0.0.1:18080`（容器内用 `host.docker.internal:18080`） |
+| `app-key` / `app-secret` | `YICHEN_MES_ERP_APP_KEY` / `..._APP_SECRET` | 连 ERP | 空 → 调用被 ERP 拒（401） |
+| `default-warehouse-id` | `YICHEN_MES_ERP_IN_WAREHOUSE_ID` | 工单完工入库 | 报「未配置 `yichen.mes.erp.default-warehouse-id`，无法入库」 |
+| `default-issue-warehouse-id` | `YICHEN_MES_ERP_ISSUE_WAREHOUSE_ID` | 领料出库 | 报「未配置 `...default-issue-warehouse-id`，无法出库」 |
+| `default-spare-warehouse-id` | `YICHEN_MES_ERP_SPARE_WAREHOUSE_ID` | 备件出库 | 报对应缺配置提示 |
+| `default-inbound-price` | `YICHEN_MES_ERP_INBOUND_PRICE` | ERP 未回传入库单价时兜底 | 空 → 无单价时入库金额为 0（成本缺口会进台账） |
+| `dispatch-interval-ms` / `batch-size` | `YICHEN_MES_ERP_DISPATCH_INTERVAL_MS` / `..._BATCH_SIZE` | 一般不用改 | 5000ms / 50 条 |
+| `max-retry` / `retry-backoff-ms` / `timeout-ms` | `YICHEN_MES_ERP_MAX_RETRY` / `..._RETRY_BACKOFF_MS` / `..._TIMEOUT_MS` | 一般不用改 | 5 次 / 5000ms / 5000ms |
+
+- 旧变量名 `YICHEN_MES_ERP_DEFAULT_WAREHOUSE_ID`、`..._DEFAULT_ISSUE_WAREHOUSE_ID`、`..._DEFAULT_SPARE_WAREHOUSE_ID` 仍可用（嵌套默认值兼容），新部署请用上表的名字。
+- 死信排查入口：前端「系统 → 事件投递」（`/system/outbox`）。四卡看四态数量、按主题汇总看「哪个主题、挂了多久」，点「一键重推死信」会重置→立即投递一轮→把仍失败的单号与原因回显在结果条上。
+- 一次最多重推 50 条（超过会标 `truncated`，再点一次即可继续）。**没有消费者的主题不会被重置**（重置了也永远推不走），只计入「跳过 N 条」。
+
 ---
 
 ## 1. 环境要求
