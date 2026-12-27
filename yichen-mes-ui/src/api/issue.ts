@@ -40,7 +40,13 @@ export const costGapApi = {
     request.get(`${base}/cost-gaps`, { params }),
   /** 不传 docNos = 自动取台账里的单号（后端上限 50，超了返回 truncated=true） */
   backfill: (docNos?: string[]) =>
-    request.post(`${base}/cost-gaps/backfill`, docNos && docNos.length ? { docNos } : {})
+    request.post(`${base}/cost-gaps/backfill`, docNos && docNos.length ? { docNos } : {}),
+  /**
+   * 一键重推 DEAD 事件（M108）：只重投 MATERIAL_ISSUED，ERP 侧按「单号 + 行号」幂等，
+   * 不会重复扣库存。不传 docNos = 台账里所有 DEAD 单号。
+   */
+  repush: (docNos?: string[]) =>
+    request.post(`${base}/cost-gaps/repush`, docNos && docNos.length ? { docNos } : {})
 }
 
 /** 退料单列表/详情（跨单据查询用） */

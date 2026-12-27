@@ -16,15 +16,49 @@
             <div class="v">{{ summary.gapQty }}</div>
           </div>
         </div>
-        <el-button type="primary" :loading="backfilling" @click="backfillAll">一键补齐</el-button>
+        <div class="actions">
+          <el-tooltip :disabled="hasDead" content="当前页没有死信行：ERP 侧没收到出库请求的才需要重推" placement="top">
+            <span>
+              <el-button :disabled="!hasDead" :loading="repushing" @click="repushDead">重推死信</el-button>
+            </span>
+          </el-tooltip>
+          <el-button type="primary" :loading="backfilling" @click="backfillAll">一键补齐</el-button>
+        </div>
       </div>
       <div class="tip">
         缺口 = 已发料但 <b>已发成本仍为 0</b> 的领料行（M21-B 的成本回写是尽力而为，失败只留日志）。
         「事件状态」决定怎么处理：<el-tag size="small" type="success">已投递</el-tag> 直接补齐；
-        <el-tag size="small" type="warning">待投递</el-tag> 先去「事件投递」页重投；
-        <el-tag size="small" type="danger">死信</el-tag> 先查原因；
+        <el-tag size="small" type="warning">待投递</el-tag> 等调度器自动重试（每 5 秒一轮）；
+        <el-tag size="small" type="danger">死信</el-tag> 点「重推死信」重投一次（悬停标签看失败原因）；
         <el-tag size="small" type="info">无事件</el-tag> 多半是历史单，补齐会落到「查不到成本」。
       </div>
+
+      <el-alert v-if="repushResult" :type="repushResult.eventsReset > 0 ? 'success' : 'info'"
+        :closable="true" show-icon style="margin-bottom: 12px" @close="repushResult = null">
+        <template #title>
+          重推完成：请求 {{ repushResult.requestedDocs }} 张单，重置 <b>{{ repushResult.eventsReset }}</b> 条事件，
+          本轮投递成功 {{ repushResult.dispatched }} 条，剩余缺口 <b>{{ repushResult.gapLinesAfter }}</b> 行
+        </template>
+        <div v-if="repushResult.eventsReset === 0 && repushResult.requestedDocs === 0" class="alert-line">
+          台账里没有死信事件，无需重推。
+        </div>
+        <div v-if="repushResult.truncated" class="alert-line">
+          死信单号超过 50 张，本次只重推了前 50 张，请缩小筛选范围后继续。
+        </div>
+        <div v-if="repushResult.docsWithoutEvent && repushResult.docsWithoutEvent.length" class="alert-line">
+          没有出库事件的单号（{{ repushResult.docsWithoutEvent.length }} 张，重推也无从下手，需人工处理）：
+          {{ noEventPreview }}
+        </div>
+        <div v-if="repushResult.eventsReset > 0 && repushResult.dispatched === 0" class="alert-line">
+          本轮投递<b>全部失败</b>：事件状态未变成「已投递」，剩余缺口不会自动减少。
+          把鼠标移到表格里红色的「死信」标签上可以看到 ERP 的拒绝原因（常见是批次库存不足 / 主数据缺失），
+          处理完再点一次重推即可。
+        </div>
+        <div v-if="repushResult.eventsReset > 0 && repushResult.dispatched > 0" class="alert-line">
+          已投递成功的事件状态会变成「已投递」，随后点「一键补齐」把成本补上；
+          ERP 按「单号 + 行号」幂等，重推不会重复扣库存。
+        </div>
+      </el-alert>
 
       <div class="toolbar">
         <el-input v-model="query.docNo" placeholder="领料单号" clearable style="width: 180px"
@@ -76,7 +110,12 @@
         </el-table-column>
         <el-table-column label="事件状态" width="110">
           <template #default="{ row }">
-            <el-tag :type="stateType(row.eventState)" size="small">{{ stateLabel(row.eventState) }}</el-tag>
+            <el-tooltip v-if="row.eventError && row.eventState !== 'SENT'" :content="row.eventError" placement="left">
+              <el-tag :type="stateType(row.eventState)" size="small" class="err-tag">
+                {{ stateLabel(row.eventState) }}
+              </el-tag>
+            </el-tooltip>
+            <el-tag v-else :type="stateType(row.eventState)" size="small">{{ stateLabel(row.eventState) }}</el-tag>
           </template>
         </el-table-column>
       </el-table>
@@ -92,15 +131,20 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { costGapApi } from '@/api/issue'
 
 const loading = ref(false)
 const backfilling = ref(false)
+const repushing = ref(false)
 const records = ref<any[]>([])
 const total = ref(0)
 const summary = reactive({ gapLines: 0, gapDocs: 0, gapQty: 0 })
 const lastResult = ref<any>(null)
+const repushResult = ref<any>(null)
+
+/** 只按当前页判断：整单是否存在死信由后端决定（不传 docNos 时它自己从台账取） */
+const hasDead = computed(() => records.value.some((r) => r.eventState === 'DEAD'))
 
 const query = reactive({
   pageNum: 1,
@@ -112,6 +156,12 @@ const query = reactive({
 
 const missingPreview = computed(() => {
   const list = lastResult.value?.missingDocs || []
+  if (list.length <= 5) return list.join('、')
+  return list.slice(0, 5).join('、') + ` 等 ${list.length} 张`
+})
+
+const noEventPreview = computed(() => {
+  const list = repushResult.value?.docsWithoutEvent || []
   if (list.length <= 5) return list.join('、')
   return list.slice(0, 5).join('、') + ` 等 ${list.length} 张`
 })
@@ -187,6 +237,34 @@ async function backfillAll() {
   }
 }
 
+async function repushDead() {
+  try {
+    await ElMessageBox.confirm(
+      '只重投「领料出库」事件（MATERIAL_ISSUED），ERP 侧按「单号 + 行号」幂等，不会重复扣库存。'
+      + '台账里所有死信单号都会被重推一次，确定继续？',
+      '重推死信事件',
+      { type: 'warning', confirmButtonText: '重推', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  repushing.value = true
+  try {
+    const data: any = await costGapApi.repush()
+    repushResult.value = data
+    if (data?.eventsReset > 0) {
+      ElMessage.success(`已重推 ${data.eventsReset} 条事件`)
+    } else if (data?.docsWithoutEvent?.length) {
+      ElMessage.warning('没有可重推的事件，请看上方提示人工处理')
+    } else {
+      ElMessage.info('台账里没有死信事件')
+    }
+    await load(1)
+  } finally {
+    repushing.value = false
+  }
+}
+
 onMounted(() => load(1))
 </script>
 
@@ -200,6 +278,10 @@ onMounted(() => load(1))
 .cards {
   display: flex;
   gap: 32px;
+}
+.actions {
+  display: flex;
+  gap: 8px;
 }
 .metric .label {
   font-size: 12px;
@@ -231,6 +313,11 @@ onMounted(() => load(1))
 .gap-amount {
   color: var(--el-color-danger);
   font-weight: 600;
+}
+/* 有失败原因时给个悬停下划线的暗示，否则用户不知道标签能悬停 */
+.err-tag {
+  cursor: help;
+  text-decoration: underline dotted;
 }
 .alert-line {
   margin-top: 4px;
