@@ -102,11 +102,27 @@
               :type="row.serialNos ? 'primary' : 'default'" @click="openSerialPicker(row)">
               {{ row.serialNos ? `已选 ${serialCountOf(row)} 件` : '选序列号' }}
             </el-button>
-            <el-select v-else v-model="row.batchId" clearable filterable placeholder="不做批次管理可留空"
-              style="width: 100%" @change="(id: string) => onBatchChange(row, id)">
-              <el-option v-for="b in batchOptions(row)" :key="b.id"
-                :label="`${b.batchNo}（剩 ${b.remainingQty}）`" :value="b.id" />
-            </el-select>
+            <template v-else>
+              <el-select v-model="row.batchId" clearable filterable
+                :loading="!!availLoading[String(row.materialId)]"
+                :placeholder="row.materialId ? '不做批次管理可留空' : '先选物料'"
+                :disabled="!row.materialId" style="width: 100%"
+                @change="(id: string) => onBatchChange(row, id)">
+                <el-option v-for="b in batchOptions(row)" :key="b.batchId"
+                  :label="batchLabel(b)" :value="String(b.batchId)">
+                  <span>{{ batchLabel(b) }}</span>
+                  <span v-if="b.source === 'ERP'" class="batch-src src-erp">ERP</span>
+                  <span v-else class="batch-src src-manual">手工</span>
+                </el-option>
+              </el-select>
+              <div v-if="row.materialId" class="batch-foot">
+                <span class="batch-hint">{{ batchHint(row) }}</span>
+                <el-button v-if="pickedCandidate(row)?.conflict" link type="warning" size="small"
+                  @click="adoptErp(row)">认领为 ERP 批次</el-button>
+                <el-button link size="small" :loading="!!availLoading[String(row.materialId)]"
+                  @click="refreshCandidates(row)">从 ERP 刷新</el-button>
+              </div>
+            </template>
           </template>
         </el-table-column>
         <el-table-column label="" width="60">
@@ -384,6 +400,9 @@ const actingId = ref<string | null>(null)
 
 const workOrders = ref<any[]>([])
 const batches = ref<any[]>([])
+/** 选批候选缓存（M112）：materialId → BatchCandidateView；随物料选择按需拉取，不是一次性把全量批次灌进来 */
+const availMap = ref<Record<string, any>>({})
+const availLoading = ref<Record<string, boolean>>({})
 const materialOptions = ref<any[]>([])
 const matLoading = ref(false)
 const syncLoading = ref(false)
@@ -572,6 +591,25 @@ function onMaterialChange(line: any, id: string) {
   // 换成别的物料：号与批次都作废，否则会把上一个物料的号带到新行上
   line.serialNos = null
   line.batchId = null
+  void loadCandidates(line)
+}
+
+/**
+ * 按需从 ERP 同步该物料的真实批次（M112）。
+ * 失败不阻断发料：后端已降级为「返回本地存量 + stale 标记」，这里只需把提示显示出来。
+ */
+async function loadCandidates(line: any) {
+  const mid = line.materialId ? String(line.materialId) : ''
+  if (!mid) return
+  if (availMap.value[mid]) return // 同一物料多行复用，别为每行都打一次 ERP
+  availLoading.value[mid] = true
+  try {
+    availMap.value[mid] = await batchApi.available({ materialId: mid })
+  } catch {
+    /* 请求拦截器已统一提示；保留 undefined 让 batchOptions 走本地回退 */
+  } finally {
+    availLoading.value[mid] = false
+  }
 }
 
 async function syncMaterials() {
@@ -625,6 +663,8 @@ async function openEdit(row: any) {
   }))
   formVisible.value = true
   loadRefs()
+  // 已选好的批次要显示成「批次号」而不是裸 id，逐行补拉候选（同一物料只打一次 ERP）
+  form.lines.forEach((l: any) => void loadCandidates(l))
 }
 
 async function openDetail(row: any) {
@@ -868,16 +908,80 @@ async function fillFromBom() {
   }
 }
 
-function batchOptions(line: any) {
-  if (!line.materialCode) return batches.value
-  return batches.value.filter((b: any) => b.materialCode === line.materialCode)
+function batchOptions(line: any): any[] {
+  const mid = line.materialId ? String(line.materialId) : ''
+  const view = mid ? availMap.value[mid] : null
+  if (view && Array.isArray(view.candidates)) return view.candidates
+  // 回退：还没拉到候选（或 ERP 未启用）时用批次列表页的数据，避免下拉一片空白
+  const fallback = !line.materialCode
+    ? batches.value
+    : batches.value.filter((b: any) => b.materialCode === line.materialCode)
+  return fallback.map((b: any) => ({
+    batchId: b.id, batchNo: b.batchNo, remainingQty: b.remainingQty,
+    source: b.source, stale: false, conflict: false
+  }))
+}
+
+/** 下拉文案：来源前缀 + 余量 + 快照/冲突标记；冲突与过期要一眼能看出来 */
+function batchLabel(b: any): string {
+  const prefix = b.source === 'ERP' ? 'ERP · ' : ''
+  const stale = b.stale ? '（上次同步值）' : ''
+  const conflict = b.conflict ? ' ⚠与本地手工批次同名' : ''
+  return `${prefix}${b.batchNo}（剩 ${b.remainingQty ?? '-'}）${stale}${conflict}`
+}
+
+/** 选批下拉下方的一行提示：三种空态各说一句话，别让用户以为「没批次＝不能发料」 */
+function batchHint(line: any): string {
+  const mid = line.materialId ? String(line.materialId) : ''
+  const view = mid ? availMap.value[mid] : null
+  if (!view) return ''
+  if (view.stale) {
+    return `ERP 暂不可达（${view.syncError || '连接失败'}），以下为上次同步结果，实际可用量以 ERP 为准`
+  }
+  if (view.noBatchManaged) {
+    return '该物料在 ERP 没有真实批次（不按批次管理），可直接发料，ERP 按先进先出自动分配'
+  }
+  if (Array.isArray(view.candidates) && view.candidates.length === 0) {
+    return '该物料在此仓没有可用批次'
+  }
+  return ''
+}
+
+/** 手动重拉：清掉该物料的候选缓存再打一次 ERP（页面上的「从 ERP 刷新」） */
+async function refreshCandidates(line: any) {
+  const mid = line.materialId ? String(line.materialId) : ''
+  if (!mid) return
+  delete availMap.value[mid]
+  await loadCandidates(line)
+}
+
+/** 当前行选中的候选（用于判断要不要显示「认领」入口） */
+function pickedCandidate(line: any): any {
+  if (!line.batchId) return null
+  return batchOptions(line).find((b: any) => String(b.batchId) === String(line.batchId)) || null
+}
+
+/**
+ * 认领为 ERP 批次：M111 降级回写造的手工行批号正好是 ERP 批号，真机里同名冲突是常态，
+ * 由人确认后把来源语义改过来，之后这个批次才走「余量不拦、以 ERP 为准」的路径。
+ */
+async function adoptErp(line: any) {
+  const picked = pickedCandidate(line)
+  if (!picked) return
+  try {
+    await batchApi.adoptErp(String(picked.batchId))
+    ElMessage.success('已认领为 ERP 批次，可用量按 ERP 刷新')
+    const mid = String(line.materialId)
+    delete availMap.value[mid]
+    await loadCandidates(line)
+  } catch {
+    /* 请求拦截器已统一提示 */
+  }
 }
 
 function onBatchChange(line: any, id: string) {
-  const batch = batches.value.find((b: any) => String(b.id) === String(id))
-  if (batch) {
-    if (!line.materialCode) line.materialCode = batch.materialCode
-  }
+  const hit = batchOptions(line).find((b: any) => String(b.batchId) === String(id))
+  if (hit && !line.materialCode && hit.materialCode) line.materialCode = hit.materialCode
 }
 
 async function save() {
@@ -960,6 +1064,36 @@ onMounted(() => {
 </script>
 
 <style scoped>
+/* 选批候选的三种提示（M112）：来源标签、快照/冲突警示、空态说明 */
+.batch-src {
+  float: right;
+  margin-left: 8px;
+  padding: 0 4px;
+  border-radius: 2px;
+  font-size: 11px;
+  line-height: 16px;
+}
+.src-erp {
+  color: var(--el-color-success);
+  border: 1px solid var(--el-color-success-light-5);
+}
+.src-manual {
+  color: var(--el-color-warning);
+  border: 1px solid var(--el-color-warning-light-5);
+}
+.batch-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.batch-hint {
+  flex: 1;
+  color: var(--el-color-warning);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .cost-cell {
   line-height: 1.5;
 }

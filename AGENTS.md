@@ -585,3 +585,21 @@ M107 §12 把退料侧留成单独一期，理由是 `returned_cost_amount` 是�
 
 
 
+
+## 18. M112 ERP 批次按需镜像（2026-12-27）
+
+M111 只兜住了症状（出库报 30001 就降级），本期从源头让 MES 选得到 ERP 的真实批次桶：ERP 加一个只读开放端点 `GET /api/v1/open/v1/inventory/batches`（复用 `SCOPE_inventory:read`，零迁移零授权改动），MES 侧 `ErpBatchMirrorService.listForIssue` 按需拉取、把结果 upsert 成 `tr_batch` 的 `source=ERP` 行，再与本地手工批次合并成选批候选。
+
+- **不变量（最重要一条）**：ERP 镜像批次的 `remaining_qty` 是**快照**，不参与充足性拦截（真实量在 ERP，拦截交给 ERP 的 30001 → M111 兜底）；手工批次照旧拦。`BatchServiceImpl.consume` 里只对 `Batch.SOURCE_ERP` 跳过 `BATCH_QTY_ERROR`。
+- **镜像只覆写快照值**：`remaining_qty` / `status` / `expire_date` / `warehouse_id` / `erp_synced_time`；`qty` 是「累计入库量」这个事实，**永不覆写**（同坑 51 的累计量原则）。
+- **`status` 映射不能一概按 ERP**：`FROZEN→LOCKED`、`EXPIRED→EXPIRED`，其余只在 `current==null||CONSUMED` 时回 `AVAILABLE`——`LOCKED` 是 MES 自己的齐套锁，ERP 不知道它，每轮同步都改回 AVAILABLE 等于把用户的锁悄悄解掉。
+- **`DEFAULT` 永远不是批次**：ERP 端点 `ne(batch_no,'DEFAULT')` + 只返回 `quantity>0`，MES 侧不会凭空建 `DEFAULT` 行。
+- **认领（`POST /trace/batches/{id}/adopt-erp`）**：M111 的降级回写会用 **ERP 批号**建本地手工行，真机「同名冲突」是常态而不是例外，保守策略会让 `source=ERP` 的行永远建不出来。认领先向 ERP 核实该批号确实存在于该物料该仓，再只换来源语义 + 刷快照值（`qty` 与谱系不动）。真机 MAT-002 认领后余量 99（M111 造）→ 19（ERP 真值），`qty=100` 未动。
+- **端口落 `execution` 不落 `trace`**：`ErpBatchSource` 放 `com.yichen.mes.execution.trace`（与 `MaterialConsumePort` 同处），`openapi` 的 `ErpBatchSourceAdapter` 实现它；初版写 `trace/port` 编译期即失败（`openapi` 里不存在该包）。择一用 `orderedStream().findFirst()`，`warehouseId` 为空时用 `defaultIssueWarehouseId` 补齐（ERP 批次桶是「仓 + 物料 + 批号」四维）。
+- 真机（tenant 1）：ERP 端点与 `inv_stock` 逐行一致、`DEFAULT` 93 未带出；`MR202612270001` 绑 ERP 批次发料 → 行 `batch_no=C-…-20261226-0001`、outbox 一次 `SENT`（`retry_count=0`）、ERP `MES_OUT` −2 件 / 成本 16.0000（2×8.0）、该批次 19→17 且 `DEFAULT` 未动，**无 30001 无降级**；停 ERP 后候选 `stale=true` 且手工行照常可选；e2e 11 项全绿。详见 `docs/erp-batch-mirror-design.md`（§10 实测）。
+
+171. **「同名冲突」在候选清单里只能收一次，两处都收会让同一个 `batchId` 出现两行、一行 conflict 一行不 conflict**：M112 的 `upsert` 命中同名手工批次时原样返回那一行，调用方无条件 `candidates.add(...)`，随后「本地手工批次」那一步又把它以 `conflict=true` 收一次。真机表现是选批下拉里两条一模一样的批号、一条带 `⚠与本地手工批次同名` 一条不带——用户根本没法判断该选哪个，而且两行指向同一个 `tr_batch.id`，选哪条提交上去都一样。修法：**只在真拿到 ERP 镜像行（`source=ERP`）时收录**，手工冲突行统一由 `manualCandidates` 收。**判据：一个「合并两个来源」的清单，每个来源必须负责自己的行——同一个对象不要被两条路径各收一次；发现页面出现「看起来像两个但打开一样」的行，先查是不是主键重复。**
+
+172. **写操作不能套用「查询类查不到就放行」的原则；反过来，降级返回本地存量时不能连本地手工数据一起丢掉**：M112 有两处对称的错误。① `adopt`（认领）最初照抄查询路径的容错，ERP 不可达时也返回成功——这等于让人在没有真值的情况下把手工批次标成 ERP，`source` 字段立刻失去意义；修法是写操作**必须先拿到 ERP 真值，拿不到就报错不改数据**。② `stale`（ERP 不可达）分支最初只查 `source=ERP` 的本地镜像行，把手工批次一起丢了——ERP 一次抖动就让车间连手工料都领不了；修法是补上 `manualCandidates`，且手工行 `stale=false`（它的数字是本地实时值）。**判据：同一条「查不到怎么办」的策略，读路径与写路径要给相反答案；降级路径要想清楚「本地还有哪些数据是不依赖那个外部系统的」。**
+
+173. **`tr_batch` 的唯一约束在真机上不叫你以为的那个名字，删索引前先 `\d` 或查 `pg_indexes`**：M112 的 V57 最初写 `DROP CONSTRAINT IF EXISTS tr_batch_batch_no_key`，实际约束是 V6 建的 `uk_tr_batch_no`、键为 `(tenant_id, batch_no)`，且 V9 之后已换成独立唯一**索引**（不是列级约束），所以 `DROP CONSTRAINT` 静默无效、迁移照样「成功」，到建新索引才报重名。修法：显式 `DROP INDEX IF EXISTS uk_tr_batch_batch_no / uk_tr_batch_no` + 一个 DO 块动态删「索引列含 `batch_no` 但不含 `material_id`」的唯一索引，再建 `uk_tr_batch_material_no (tenant_id, material_id, batch_no) WHERE deleted = FALSE`。**判据：改唯一约束前先读真实结构（`\d 表名` 或 `select indexdef from pg_indexes where tablename=...`），别照早期迁移脚本推断；`DROP ... IF EXISTS` 在名字猜错时是静默的，最危险。** 同批还踩到 `tr_genealogy_edge` 的消耗边列名是 `input_batch_id`（不是 `batch_id`）。
