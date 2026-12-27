@@ -503,3 +503,16 @@ mvn test    # Testcontainers 起库 + Flyway 建表，跑完自动销毁
 
 155. **`@MapperScan("com.yichen.mes.**.mapper")` 只扫 `mapper` 包，新 Mapper 放业务包里上下文直接起不来**：M106 的 `ErpReconcileQueryMapper` 第一版放在 `openapi/reconcile/`，20 个用例集体 error，根因只有一句 `NoSuchBeanDefinitionException`（找不到 mapper Bean），看不出跟包路径有关。**新增 Mapper 一律放 `com.yichen.mes.<模块>.mapper`**；报「注入 Mapper 失败」时先看包名，别去查 SQL 或数据源。
 156. **MES 推给 ERP 的生产流水 `biz_type` 是「入库一种、出库一种」，按单查流水只认一个会漏一半**：设计文档假设恒为 `MES_WORK_ORDER`，真机实证 `OpenApiWriteService` 出库领料写的是 **`MES_ISSUE`**、入库/退料才是 `MES_WORK_ORDER`。第一版对账把已成功推送的领料单全报成 `ERP_TX_MISSING`。凡「按 `biz_type` 反查对方系统单据」的地方，白名单要按**业务方向**分别列全（`List.of("MES_WORK_ORDER","MES_ISSUE")`），并写一条「出库方向也能查到」的用例锁住。
+
+## 13. M107 领料成本缺口台账与一键补齐（2026-12-27）
+
+「缺成本」不再靠猜单号：`/execution/issues/cost-gaps` 把「已发料、`issued_cost_amount` 仍为 0」的领料行连单据/工单/物料/事件状态一起列出来，`/cost-gaps/backfill` 不给单号也能按台账批量问 ERP 补。核心取舍是**不建表**——缺口是「金额=0 且有实发量」的派生事实，落表就会与源数据不一致；事件状态（`SENT/PENDING/DEAD/NONE`）只在读取时批量补一次，用来分辨「没推成功」和「推成功但成本没回写」。
+
+配套把 M106 的历史遗留一并修了：`V56` 用 `DO` 块逐行把 `sys_outbox.payload` 里的 `issueDocNo/docNo/workOrderDocNo` 回填到 `doc_no`（`payload` 是 `TEXT`，`::jsonb` 遇到非法 JSON 会炸整个迁移，必须逐行 `EXCEPTION`；`doc_no` 是 `VARCHAR(32)`，超长要跳过）。真机 74 条事件全部补上，空 `doc_no` 从 72 条降到 0。
+
+真机验收又逼出一次实质修复（详见 `docs/material-cost-gap-design.md` §11）：**批次对不上时回填静默无操作**，加了「物料级加权单价 × 本行数量」兜底与 `fallbackLines` 计数（坑 160）。真机实测 23 行缺口 → 一键补齐后 7 行，剩下的 7 行 `eventState` 全是 `DEAD`（事件根本没推到 ERP），这正是台账并排列出事件状态的价值。
+
+157. **「派生事实」不要新建表去留痕，否则必然与源数据不同步**：M21-B 的成本回写失败只 `log.warn`，很容易想「加一张 `cost_write_failure` 表记下来」。但「金额为 0 且有实发量」本身就是失败留痕，加了表就有两份口径（表里有、后来补齐了表没删；或表里没有、金额却是 0）。**判据：这个新表能不能由既有列的条件查询完全推导出来？能推导就别建**（同 AGENTS 坑 62：口径错的两套报表不要并存）。同一批的另一个取舍：`recordCost` 的 `try/catch` 降级不要改——库存已经出库，金额失败不能把事件重试到 DEAD。
+158. **「补齐/重算」类接口的幂等是「结果幂等」，不是「计数幂等」**：`MaterialCostBackfillService.backfillIssue` 对「已有金额且等于目标值」的行记 `skipped` 而不是跳过整单，所以第二次补齐 `priced=0 / skipped>0`、行金额不变。写设计或测试时别把话说成「第二次什么都不做」——正确的是「第二次不写数据，但会报 skipped」。**判据：凡是「拿外部系统的值覆盖写自己」的补数（成本、汇率、价格、余额），幂等要靠「值相等就跳过」，并在返回里把 skipped 与 priced 分开报**，否则运维看不出「跑了但没变」和「跑了并且变了」。
+159. **列表 SQL 与汇总 SQL 必须共用同一段 WHERE，用常量拼而不是各写一遍**：`MaterialCostGapQueryMapper` 把口径写成 `String GAP_WHERE`，`selectGapRows` / `selectGapSummary` / `selectGapDocNos` 三条 SQL 都拼它。否则「加了个筛选条件只改列表」会让卡片数字与表格行数对不上（用户第一反应是系统算错了）。**判据：只要页面同时显示「列表 + 由同一筛选决定的合计」，这两条 SQL 的 WHERE 就必须是同一份文本**；PR 里看到两份几乎相同的 WHERE，直接要求合并。配套一条：注解 SQL 用 `"""...""" + 常量 + """..."""` 拼接需要该常量是编译期常量（接口里的 `static final String` 正好满足）。
+160. **「按 (物料, 批次) 匹配对面系统」在真机上基本匹配不上——必须做物料级兜底，并把兜底单独计数**：M21-B 的成本回填按 `(materialId, batchNo)` 建键，M107 真机验收时一键补齐返回 `pricedLines=0 / skippedLines=0 / missingDocs=[]`——**什么都没干也不报缺**。真因是 ERP `inv_transaction` 的 `MES_OUT` 流水 **37/45 条 `batch_no = 'DEFAULT'`**（MES 推送时批次没落库），而 MES 行带着 `MAT-001-20261216-0002` 这种真实批次：精确键永远取不到金额，而单号确实查到了流水所以也进不了 `missing`。修法是「精确优先 → 退化为物料级加权单价 × 本行数量」，并且 `Result.fallback` 要单独计数一路透到前端（「其中 N 行按估算补的，请到 ERP 核对」）。**判据：凡跨系统按「维度键」对数的（批次、库位、序列号、供应商批次），先查对面系统这一列的实际取值分布**（`GROUP BY batch_no` 一行 SQL 就能看出来）；只要对面大面积是默认值，就必须准备兜底路径，否则功能「跑通但不生效」，比报错更难查。同批的次生坑：兜底算出的金额 `signum()==0` 要跳过不写（坑 45），且「同键多行只给第一行」的原逻辑**不能**套到兜底路径上（兜底按数量分摊，每行都该有值）。
