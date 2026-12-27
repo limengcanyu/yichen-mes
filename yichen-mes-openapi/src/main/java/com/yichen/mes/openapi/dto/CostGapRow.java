@@ -37,4 +37,10 @@ public class CostGapRow {
 
     /** 事件状态，由 service 回填：SENT / PENDING / DEAD / NONE */
     private String eventState;
+
+    /**
+     * 该单号「最差那条事件」的失败原因（M108）：重推后仍失败时，用户靠它判断该补库存还是改主数据。
+     * 无事件或从未失败时为空。
+     */
+    private String eventError;
 }

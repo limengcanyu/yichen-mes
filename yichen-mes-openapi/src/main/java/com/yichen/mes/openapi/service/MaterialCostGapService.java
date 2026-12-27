@@ -2,11 +2,15 @@ package com.yichen.mes.openapi.service;
 
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
+import com.yichen.mes.execution.dto.OutboxRetryResult;
+import com.yichen.mes.execution.service.OutboxOpsService;
 import com.yichen.mes.openapi.dto.CostGapBackfillResult;
 import com.yichen.mes.openapi.dto.CostGapPage;
+import com.yichen.mes.openapi.dto.CostGapRepushResult;
 import com.yichen.mes.openapi.dto.CostGapRow;
 import com.yichen.mes.openapi.dto.GapEventRow;
 import com.yichen.mes.openapi.mapper.MaterialCostGapQueryMapper;
+import com.yichen.mes.openapi.outbox.OutboxDispatcher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -40,6 +44,8 @@ public class MaterialCostGapService {
 
     private final MaterialCostGapQueryMapper gapMapper;
     private final MaterialCostBackfillService backfillService;
+    private final OutboxOpsService outboxOpsService;
+    private final OutboxDispatcher outboxDispatcher;
 
     public CostGapPage page(long pageNum, long pageSize, String docNo,
                            String workOrderDocNo, String materialCode) {
@@ -109,11 +115,70 @@ public class MaterialCostGapService {
         return result;
     }
 
+    /**
+     * 一键重推 DEAD 事件（M108）。设计见 docs/cost-gap-repush-design.md。
+     *
+     * <p>不新造重投机制：挑出可重投的事件 id，交给 {@link OutboxOpsService#retryBatch} 把
+     * FAILED/DEAD 重置为 NEW，再同步触发一轮投递，最后回查缺口行数。
+     * 重推安全的前提是 ERP 写接口按「单号 + 行号」幂等（重投用落库 payload，请求指纹不变）。
+     */
+    public CostGapRepushResult repush(List<String> docNos) {
+        CostGapRepushResult result = new CostGapRepushResult();
+        List<String> wanted;
+        if (docNos == null || docNos.stream().noneMatch(StringUtils::hasText)) {
+            List<String> fromLedger = gapMapper.selectDeadGapDocNos(MAX_DOCS + 1);
+            if (fromLedger.size() > MAX_DOCS) {
+                result.setTruncated(true);
+                wanted = new ArrayList<>(fromLedger.subList(0, MAX_DOCS));
+            } else {
+                wanted = fromLedger;
+            }
+        } else {
+            wanted = docNos.stream().filter(StringUtils::hasText)
+                    .map(String::trim).distinct().toList();
+            if (wanted.size() > MAX_DOCS) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR,
+                        "单号最多 " + MAX_DOCS + " 个，本次 " + wanted.size() + " 个");
+            }
+        }
+        result.setRequestedDocs(wanted.size());
+        if (wanted.isEmpty()) {
+            result.setGapLinesAfter(currentGapLines());
+            return result;
+        }
+
+        // 「一条事件都没有」必须单独报出来：这些单重推也无从下手，只能人工处理
+        java.util.Set<String> withAnyEvent = new java.util.HashSet<>(gapMapper.selectDocNosWithAnyEvent(wanted));
+        result.setDocsWithoutEvent(wanted.stream().filter(d -> !withAnyEvent.contains(d)).toList());
+
+        List<Long> ids = gapMapper.selectRetryableEventIds(wanted);
+        if (ids.size() > MAX_DOCS) {
+            ids = new ArrayList<>(ids.subList(0, MAX_DOCS));
+        }
+        if (!ids.isEmpty()) {
+            OutboxRetryResult retry = outboxOpsService.retryBatch(ids);
+            result.setEventsReset(retry.getRetried());
+            result.setEventsSkipped(retry.getSkipped());
+        }
+
+        try {
+            result.setDispatched(outboxDispatcher.dispatchOnce());
+        } catch (Exception e) {
+            // 投递异常不影响「已重置」这个事实：事件仍会在调度器下一轮被捡起
+            log.warn("重推后同步投递异常：{}", e.getMessage());
+        }
+        result.setGapLinesAfter(currentGapLines());
+        log.info("成本缺口重推 DEAD：请求 {} 张，重置 {} 条（跳过 {}），本轮投递成功 {} 条，无事件单号 {}，剩余缺口 {} 行{}",
+                wanted.size(), result.getEventsReset(), result.getEventsSkipped(), result.getDispatched(),
+                result.getDocsWithoutEvent().size(), result.getGapLinesAfter(),
+                result.isTruncated() ? "（单号已截断到 50）" : "");
+        return result;
+    }
+
     private long currentGapLines() {
         CostGapPage.Summary s = gapMapper.selectGapSummary(null, null, null);
         return s == null ? 0 : s.getGapLines();
     }
-
     /** 批量补事件状态：同一单号多事件取「最差」，DEAD > PENDING(NEW/FAILED) > SENT（设计 §5） */
     private void fillEventStates(List<CostGapRow> rows) {
         if (rows == null || rows.isEmpty()) {
@@ -126,14 +191,22 @@ public class MaterialCostGapService {
             }
         }
         Map<String, String> stateByDoc = new HashMap<>();
+        // 错误原因跟随「最差那条事件」一起取：重推后仍失败时，用户靠它判断该补库存还是改主数据
+        Map<String, String> errorByDoc = new HashMap<>();
         if (!docNos.isEmpty()) {
             for (GapEventRow e : gapMapper.selectIssueEvents(docNos)) {
                 String state = toState(e.getSendStatus());
-                stateByDoc.merge(e.getDocNo(), state, MaterialCostGapService::worse);
+                String prev = stateByDoc.get(e.getDocNo());
+                // 平手保留先出现的那条（与原来 merge(worse) 的语义一致）
+                if (prev == null || rank(state) > rank(prev)) {
+                    stateByDoc.put(e.getDocNo(), state);
+                    errorByDoc.put(e.getDocNo(), e.getLastError());
+                }
             }
         }
         for (CostGapRow row : rows) {
             row.setEventState(stateByDoc.getOrDefault(row.getIssueDocNo(), STATE_NONE));
+            row.setEventError(errorByDoc.get(row.getIssueDocNo()));
         }
     }
 
@@ -146,11 +219,6 @@ public class MaterialCostGapService {
             case "DEAD" -> STATE_DEAD;
             default -> STATE_PENDING; // NEW / FAILED / 重试中
         };
-    }
-
-    /** 取更需要处理的那一个 */
-    private static String worse(String a, String b) {
-        return rank(a) >= rank(b) ? a : b;
     }
 
     private static int rank(String state) {

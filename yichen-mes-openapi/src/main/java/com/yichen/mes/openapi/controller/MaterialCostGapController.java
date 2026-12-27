@@ -3,6 +3,7 @@ package com.yichen.mes.openapi.controller;
 import com.yichen.mes.common.Result;
 import com.yichen.mes.openapi.dto.CostGapBackfillResult;
 import com.yichen.mes.openapi.dto.CostGapPage;
+import com.yichen.mes.openapi.dto.CostGapRepushResult;
 import com.yichen.mes.openapi.service.MaterialCostGapService;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -49,5 +50,15 @@ public class MaterialCostGapController {
     @PreAuthorize("hasAuthority('exe:material:issue')")
     public Result<CostGapBackfillResult> backfill(@RequestBody(required = false) BackfillRequest request) {
         return Result.ok(gapService.backfill(request == null ? null : request.getDocNos()));
+    }
+
+    /**
+     * 一键重推 DEAD 事件（M108）。设计见 docs/cost-gap-repush-design.md。
+     * 只重投 MATERIAL_ISSUED，ERP 侧按「单号 + 行号」幂等，不会重复扣库存。
+     */
+    @PostMapping("/cost-gaps/repush")
+    @PreAuthorize("hasAuthority('exe:material:issue')")
+    public Result<CostGapRepushResult> repush(@RequestBody(required = false) BackfillRequest request) {
+        return Result.ok(gapService.repush(request == null ? null : request.getDocNos()));
     }
 }

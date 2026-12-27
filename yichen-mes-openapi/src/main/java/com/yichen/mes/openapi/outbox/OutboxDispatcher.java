@@ -117,6 +117,11 @@ public class OutboxDispatcher {
                 && !TOPIC_INSPECTION_DECIDED.equals(event.getTopic())) {
             return 0;
         }
+        // 保存调用方的租户再切换：dispatch 既会被调度线程调用（无上下文），也会被
+        // OutboxOpsService 之外的同步路径调用（M108 的「一键重推」在 HTTP 请求线程里调 dispatchOnce）。
+        // 老实现无条件 clear() 会把请求线程的租户一起清掉，之后同一请求里的查询就落到 tenant 0 上
+        // ——M108 真机表现：重推接口返回 gapLinesAfter=0，而库里明明还有 7 行缺口。
+        Long previousTenant = TenantContext.getTenantId();
         TenantContext.setTenantId(event.getTenantId() == null ? 0L : event.getTenantId());
         try {
             String note;
@@ -138,7 +143,12 @@ public class OutboxDispatcher {
             markFailed(event, e.getClass().getSimpleName() + ": " + e.getMessage(), true);
             return 0;
         } finally {
-            TenantContext.clear();
+            // 恢复而不是清空：清空会让同步调用方的后续查询丢掉租户
+            if (previousTenant == null) {
+                TenantContext.clear();
+            } else {
+                TenantContext.setTenantId(previousTenant);
+            }
         }
     }
 

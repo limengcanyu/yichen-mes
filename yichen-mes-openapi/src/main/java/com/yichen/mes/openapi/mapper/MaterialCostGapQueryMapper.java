@@ -79,11 +79,54 @@ public interface MaterialCostGapQueryMapper {
     /** 这些单号的 MATERIAL_ISSUED 事件状态（同一单号可能有多条：重投会复用同一行，红冲另有事件） */
     @Select("""
             <script>
-            SELECT doc_no AS docNo, send_status AS sendStatus
+            SELECT doc_no AS docNo, send_status AS sendStatus, last_error AS lastError
             FROM sys_outbox
             WHERE deleted = FALSE AND topic = 'MATERIAL_ISSUED' AND doc_no IN
               <foreach collection="docNos" item="d" open="(" separator="," close=")">#{d}</foreach>
             </script>
             """)
     List<GapEventRow> selectIssueEvents(@Param("docNos") Collection<String> docNos);
+
+    /**
+     * 缺口里事件状态为 DEAD 的领料单号（M108 重推用）。多取 1 条用来探测截断。
+     * 与 {@link #GAP_WHERE} 同口径，保证「页面上看到的 DEAD 行」= 「重推的目标」。
+     */
+    @Select("""
+            <script>
+            SELECT DISTINCT h.doc_no
+            """ + GAP_WHERE + """
+              AND EXISTS (SELECT 1 FROM sys_outbox o
+                          WHERE o.doc_no = h.doc_no AND o.deleted = FALSE
+                            AND o.topic = 'MATERIAL_ISSUED' AND o.send_status = 'DEAD')
+            ORDER BY h.doc_no
+            LIMIT #{limit}
+            </script>
+            """)
+    List<String> selectDeadGapDocNos(@Param("limit") int limit);
+
+    /** 指定单号里 FAILED/DEAD 的 MATERIAL_ISSUED 事件 id（只取 id，状态机交给 OutboxOpsService） */
+    @Select("""
+            <script>
+            SELECT id
+            FROM sys_outbox
+            WHERE deleted = FALSE AND topic = 'MATERIAL_ISSUED'
+              AND send_status IN ('FAILED', 'DEAD')
+              AND doc_no IN
+              <foreach collection="docNos" item="d" open="(" separator="," close=")">#{d}</foreach>
+            ORDER BY id
+            </script>
+            """)
+    List<Long> selectRetryableEventIds(@Param("docNos") Collection<String> docNos);
+
+    /** 指定单号里存在 ANY 状态 MATERIAL_ISSUED 事件的单号（用来区分「没有事件」与「事件状态正常」） */
+    @Select("""
+            <script>
+            SELECT DISTINCT doc_no
+            FROM sys_outbox
+            WHERE deleted = FALSE AND topic = 'MATERIAL_ISSUED'
+              AND doc_no IN
+              <foreach collection="docNos" item="d" open="(" separator="," close=")">#{d}</foreach>
+            </script>
+            """)
+    List<String> selectDocNosWithAnyEvent(@Param("docNos") Collection<String> docNos);
 }
