@@ -34,10 +34,20 @@ public interface MaterialIssueLineMapper extends BaseMapper<MaterialIssueLine> {
     /**
      * 累加已退成本（M21-B）：同一原领料行可能被多张退料单分次退，必须累加。
      * 退料是「按原出库价回冲」，各次金额独立正确，加起来就是该行已退总额。
+     *
+     * <p><b>M109 起业务侧不再调用</b>：分次退时「已写就跳过」会把第二张吞掉（真机 RT…003/004 少 3.2），
+     * 改为 {@link #setReturnedCost} 覆盖写。保留本方法只为「逐次累加」场景将来真要时可直接用。
      */
     @Update("UPDATE wo_material_issue_line SET returned_cost_amount = COALESCE(returned_cost_amount, 0) + #{amount} " +
             "WHERE id = #{lineId}")
     int addReturnedCost(@Param("lineId") Long lineId, @Param("amount") BigDecimal amount);
+
+    /**
+     * 覆盖写已退成本（M109）：值 = 原领料单价 × **累计**退量，与「点过几次」无关，重复执行结果不变。
+     * 口径见 docs/return-cost-gap-design.md §4。
+     */
+    @Update("UPDATE wo_material_issue_line SET returned_cost_amount = #{amount} WHERE id = #{lineId}")
+    int setReturnedCost(@Param("lineId") Long lineId, @Param("amount") BigDecimal amount);
 
     /** 报废冲销：减回已报废数量（不能减成负数） */
     @Update("UPDATE wo_material_issue_line SET scrapped_qty = COALESCE(scrapped_qty, 0) - #{qty} " +

@@ -104,12 +104,16 @@ public class MaterialCostGapService {
 
         MaterialCostBackfillService.Result priced = backfillService.backfill(wanted);
         result.setPricedLines(priced.getPriced());
+        // M109：priced 现在是「领料补齐 + 退料纠正」之和，两个分量单列，前端文案才说得清
+        result.setReturnCorrectedLines(priced.getReturnCorrected());
+        result.setIssuePricedLines(priced.getPriced() - priced.getReturnCorrected());
         result.setSkippedLines(priced.getSkipped());
         result.setFallbackLines(priced.getFallback());
         result.setMissingDocs(priced.getMissing() == null ? new ArrayList<>() : priced.getMissing());
         result.setGapLinesAfter(currentGapLines());
-        log.info("成本缺口一键补齐：请求 {} 张，priced={}（其中批次兜底 {}），skipped={}，missing={}，剩余缺口 {} 行{}",
-                wanted.size(), priced.getPriced(), priced.getFallback(), priced.getSkipped(),
+        log.info("成本缺口一键补齐：请求 {} 张，priced={}（领料 {} + 退料纠正 {}，其中批次兜底 {}），skipped={}，missing={}，剩余缺口 {} 行{}",
+                wanted.size(), priced.getPriced(), result.getIssuePricedLines(), priced.getReturnCorrected(),
+                priced.getFallback(), priced.getSkipped(),
                 priced.getMissing() == null ? 0 : priced.getMissing().size(),
                 result.getGapLinesAfter(), result.isTruncated() ? "（单号已截断到 50）" : "");
         return result;

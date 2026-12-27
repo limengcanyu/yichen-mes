@@ -12,7 +12,9 @@ import com.yichen.mes.execution.mapper.MaterialIssueMapper;
 import com.yichen.mes.execution.mapper.MaterialReturnLineMapper;
 import com.yichen.mes.execution.mapper.MaterialReturnMapper;
 import com.yichen.mes.openapi.client.ErpOpenApiClient;
+import com.yichen.mes.openapi.dto.CostGapRow;
 import com.yichen.mes.openapi.dto.ErpCostDto;
+import com.yichen.mes.openapi.mapper.MaterialCostGapQueryMapper;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -29,16 +31,19 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 领料成本历史回填（M21-B）：M21-B 之前发料/退料的单据没有金额，
- * 用 ERP 的成本回读接口按单号补齐。
+ * 成本历史回填：领料侧按 ERP 流水取成本（M21-B），退料侧按「原领料单价 × 累计退量」重算（M109）。
  *
- * 规则：
- *   - 领料单（MB/MR）：ERP `OUT` 流水按 (物料, 批次) 聚合 → **覆盖**写 `issued_cost_amount`；
- *   - 退料单（RT）：ERP `IN` 流水按原领料行（`wo_material_return_line.issue_line_id`）→ **累加** `returned_cost_amount`；
- *   - 查不到流水的单号进 `missing`（多半是从未推送成功），不写 0、不报错。
+ * <p>两侧口径不同、必须不同的原因见 docs/return-cost-gap-design.md §4：
+ * <ul>
+ *   <li>领料：ERP {@code OUT} 流水按 (物料, 批次) 聚合 → <b>覆盖</b>写 {@code issued_cost_amount}；
+ *       批次对不上时退化为「物料级加权单价 × 本行数量」（M107 §11 真机兜底）；</li>
+ *   <li>退料：<b>覆盖</b>写 {@code returned_cost_amount = 原领料单价 × 累计退量}，
+ *       纯本地算、不取 ERP 金额——累加语义 + 「已写就跳过」会把分次退的第二张吞掉（M109 真机 RT…003/004 少 3.2），
+ *       而 ERP 的 {@code IN} 聚合会把 {@code COST_ADJ}（数量 0）算进退货成本（真机 81.2820 vs 30）。</li>
+ * </ul>
  *
- * 覆盖 + 累加混用是刻意的：重跑回填对领料单幂等（同值覆盖），对退料单会重复累加——
- * 所以退料单回填前先看该行已有金额，**已大于 0 就跳过**（宁可漏补也不刷错）。
+ * <p>退料的应回写值由 {@code MaterialCostGapQueryMapper.selectReturnMissRows} 用与台账判据
+ * <b>同一个 SQL 表达式</b>算出，Java 侧不重算——判据与写值同源，才不会「写完还判缺」。
  */
 @Slf4j
 @Service
@@ -53,6 +58,7 @@ public class MaterialCostBackfillService {
     private final MaterialIssueLineMapper issueLineMapper;
     private final MaterialReturnMapper returnMapper;
     private final MaterialReturnLineMapper returnLineMapper;
+    private final MaterialCostGapQueryMapper gapMapper;
 
     @Data
     public static class Result {
@@ -61,6 +67,8 @@ public class MaterialCostBackfillService {
         private int skipped;
         /** 按「物料级 DEFAULT 单价 × 本行数量」兜底补上的行数（MES 有批次、ERP 记 DEFAULT） */
         private int fallback;
+        /** 被纠正的退料成本行数（M109）：写偏的改对、没写的补上 */
+        private int returnCorrected;
         private List<String> missing = new ArrayList<>();
     }
 
@@ -77,23 +85,44 @@ public class MaterialCostBackfillService {
                     "单号最多 " + MAX_DOC_NOS + " 个，本次 " + wanted.size() + " 个");
         }
 
-        List<ErpCostDto> costs = client.fetchCosts(wanted);
-        Map<String, List<ErpCostDto>> byBizNo = new HashMap<>();
-        for (ErpCostDto c : costs) {
-            byBizNo.computeIfAbsent(c.getBizNo(), k -> new ArrayList<>()).add(c);
+        // 领料单号直接补；RT 单号解析成它的原领料单号（退料成本由原领料行推导，不再需要 RT 单号本身）
+        List<String> issueDocs = new ArrayList<>();
+        LinkedHashSet<String> resyncDocs = new LinkedHashSet<>();
+        for (String docNo : wanted) {
+            if (isReturnDoc(docNo)) {
+                String issueDocNo = resolveIssueDocNo(docNo);
+                if (issueDocNo == null) {
+                    result.getMissing().add(docNo);
+                } else {
+                    resyncDocs.add(issueDocNo);
+                }
+            } else {
+                issueDocs.add(docNo);
+                resyncDocs.add(docNo);
+            }
         }
 
-        for (String docNo : wanted) {
-            List<ErpCostDto> rows = byBizNo.get(docNo);
-            if (rows == null || rows.isEmpty()) {
-                result.getMissing().add(docNo);
-                continue;
+        if (!issueDocs.isEmpty()) {
+            List<ErpCostDto> costs = client.fetchCosts(issueDocs);
+            Map<String, List<ErpCostDto>> byBizNo = new HashMap<>();
+            for (ErpCostDto c : costs) {
+                byBizNo.computeIfAbsent(c.getBizNo(), k -> new ArrayList<>()).add(c);
             }
-            if (isReturnDoc(docNo)) {
-                result.setPriced(result.getPriced() + backfillReturn(docNo, rows, result));
-            } else {
+            for (String docNo : issueDocs) {
+                List<ErpCostDto> rows = byBizNo.get(docNo);
+                if (rows == null || rows.isEmpty()) {
+                    result.getMissing().add(docNo);
+                    continue;
+                }
                 result.setPriced(result.getPriced() + backfillIssue(docNo, rows, result));
             }
+        }
+
+        // 纠退料必须放在补领料之后：刚补上 issued_cost_amount 的行，其退料偏差要在同一轮一起纠掉
+        if (!resyncDocs.isEmpty()) {
+            int corrected = resyncReturnCosts(new ArrayList<>(resyncDocs));
+            result.setReturnCorrected(corrected);
+            result.setPriced(result.getPriced() + corrected);
         }
         return result;
     }
@@ -115,6 +144,10 @@ public class MaterialCostBackfillService {
         Map<Long, BigDecimal> defaultQty = new LinkedHashMap<>();
         for (ErpCostDto row : rows) {
             if (!"OUT".equals(row.getDirection())) {
+                continue;
+            }
+            if (isAdjustmentRow(row)) {
+                // 数量 0 的调整流水（COST_ADJ 等）只改金额不改数量，不是这次业务的成本（M109 §5）
                 continue;
             }
             BigDecimal amount = row.getCostAmount() == null ? BigDecimal.ZERO : row.getCostAmount();
@@ -162,67 +195,56 @@ public class MaterialCostBackfillService {
         return priced;
     }
 
-    /** 退料单：按 issueLineId 累加 IN 金额；该行已有金额则跳过（避免重复累加）。批次对不上时同款兜底。 */
-    private int backfillReturn(String docNo, List<ErpCostDto> rows, Result result) {
-        MaterialReturn header = returnMapper.selectOne(Wrappers.<MaterialReturn>lambdaQuery()
-                .eq(MaterialReturn::getDocNo, docNo).last("LIMIT 1"));
-        if (header == null) {
-            return 0;
-        }
-        Map<String, BigDecimal> amountByKey = new LinkedHashMap<>();
-        Map<Long, BigDecimal> defaultAmount = new LinkedHashMap<>();
-        Map<Long, BigDecimal> defaultQty = new LinkedHashMap<>();
-        for (ErpCostDto row : rows) {
-            if (!"IN".equals(row.getDirection())) {
+    /**
+     * 退料成本纠偏（M109）：对这批领料单里「退料成本 ≠ 应回写」的行覆盖写。
+     *
+     * <p>应回写值由 SQL 算出（与台账判据同源），这里只做写入，<b>不重算</b>——
+     * Java 侧再算一遍除法就有机会与 PG 的 {@code ROUND(...)} 差一位，写完仍判偏差。
+     */
+    private int resyncReturnCosts(List<String> issueDocNos) {
+        List<CostGapRow> rows = gapMapper.selectReturnMissRows(issueDocNos);
+        int corrected = 0;
+        for (CostGapRow row : rows) {
+            BigDecimal expected = row.getExpectedReturnedCost();
+            if (expected == null || expected.signum() <= 0) {
+                // 0 金额不往下游写（AGENTS 坑 45）；expected 为 0 只可能来自极小金额四舍五入
                 continue;
             }
-            BigDecimal amount = row.getCostAmount() == null ? BigDecimal.ZERO : row.getCostAmount();
-            amountByKey.merge(key(row.getMaterialId(), row.getBatchNo()), amount, BigDecimal::add);
-            if (isDefaultBatch(row.getBatchNo())) {
-                defaultAmount.merge(row.getMaterialId(), amount, BigDecimal::add);
-                defaultQty.merge(row.getMaterialId(),
-                        row.getQuantity() == null ? BigDecimal.ZERO : row.getQuantity(), BigDecimal::add);
-            }
+            issueLineMapper.setReturnedCost(row.getLineId(), expected);
+            corrected++;
         }
-        if (amountByKey.isEmpty()) {
-            return 0;
+        return corrected;
+    }
+
+    /** RT 单号 → 原领料单号；找不到（退料行没挂原领料行）返回 null，由调用方落 missing */
+    private String resolveIssueDocNo(String returnDocNo) {
+        MaterialReturn header = returnMapper.selectOne(Wrappers.<MaterialReturn>lambdaQuery()
+                .eq(MaterialReturn::getDocNo, returnDocNo).last("LIMIT 1"));
+        if (header == null) {
+            return null;
         }
         List<MaterialReturnLine> lines = returnLineMapper.selectList(Wrappers.<MaterialReturnLine>lambdaQuery()
                 .eq(MaterialReturnLine::getReturnId, header.getId())
                 .orderByAsc(MaterialReturnLine::getLineNo));
-        int priced = 0;
-        LinkedHashSet<String> used = new LinkedHashSet<>();
         for (MaterialReturnLine line : lines) {
             if (line.getIssueLineId() == null) {
                 continue;
             }
-            String key = key(line.getMaterialId(), line.getBatchNo());
-            BigDecimal amount = amountByKey.get(key);
-            boolean fallback = false;
-            if (amount == null) {
-                amount = unitCostTimesQty(defaultAmount, defaultQty, line.getMaterialId(), line.getQty());
-                fallback = amount != null;
-            } else if (!used.add(key)) {
-                continue;
-            }
-            if (amount == null || amount.signum() == 0) {
-                continue;
-            }
             MaterialIssueLine issueLine = issueLineMapper.selectById(line.getIssueLineId());
-            if (issueLine == null) {
+            if (issueLine == null || issueLine.getIssueId() == null) {
                 continue;
             }
-            if (issueLine.getReturnedCostAmount() != null && issueLine.getReturnedCostAmount().signum() > 0) {
-                result.setSkipped(result.getSkipped() + 1);
-                continue;
-            }
-            issueLineMapper.addReturnedCost(line.getIssueLineId(), amount);
-            priced++;
-            if (fallback) {
-                result.setFallback(result.getFallback() + 1);
+            MaterialIssue issue = issueMapper.selectById(issueLine.getIssueId());
+            if (issue != null && StringUtils.hasText(issue.getDocNo())) {
+                return issue.getDocNo();
             }
         }
-        return priced;
+        return null;
+    }
+
+    /** 调整流水：数量为 0（或空），只带金额。这类行不能参与「本次收发成本」的聚合 */
+    private boolean isAdjustmentRow(ErpCostDto row) {
+        return row.getQuantity() == null || row.getQuantity().signum() <= 0;
     }
 
     /**

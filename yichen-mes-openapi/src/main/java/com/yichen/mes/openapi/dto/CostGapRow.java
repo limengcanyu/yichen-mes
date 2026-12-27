@@ -6,8 +6,8 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
- * 成本缺口台账的一行（M107）：有实发量、金额仍为 0 的领料行。
- * 口径见 docs/material-cost-gap-design.md §3。
+ * 成本缺口台账的一行（M107 领料缺口 / M109 退料偏差）。
+ * 口径见 docs/material-cost-gap-design.md §3 与 docs/return-cost-gap-design.md §3。
  */
 @Data
 public class CostGapRow {
@@ -34,6 +34,18 @@ public class CostGapRow {
     private BigDecimal issuedCostAmount;
 
     private LocalDateTime issueTime;
+
+    /**
+     * 缺口类型（M109）：{@code ISSUE} = 领料没成本；{@code RETURN} = 退料成本写偏（含写了但金额不对）。
+     * 两型互斥（靠 issued_cost_amount 是否 > 0 区分），前端用它决定展示与可用动作。
+     */
+    private String gapType;
+
+    /** 已回写的退料成本（M109，只有 RETURN 行有意义） */
+    private BigDecimal returnedCostAmount;
+
+    /** 应回写的退料成本 = 原领料单价 × 累计退量（M109，ISSUE 行为 null） */
+    private BigDecimal expectedReturnedCost;
 
     /** 事件状态，由 service 回填：SENT / PENDING / DEAD / NONE */
     private String eventState;
