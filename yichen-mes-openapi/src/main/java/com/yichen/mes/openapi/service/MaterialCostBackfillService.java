@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -58,6 +59,8 @@ public class MaterialCostBackfillService {
         private int requested;
         private int priced;
         private int skipped;
+        /** 按「物料级 DEFAULT 单价 × 本行数量」兜底补上的行数（MES 有批次、ERP 记 DEFAULT） */
+        private int fallback;
         private List<String> missing = new ArrayList<>();
     }
 
@@ -95,7 +98,12 @@ public class MaterialCostBackfillService {
         return result;
     }
 
-    /** 领料单：按 (物料, 批次) 聚合 OUT 金额后覆盖写 */
+    /**
+     * 领料单：按 (物料, 批次) 聚合 OUT 金额后覆盖写。
+     *
+     * <p>批次对不上时（真机 37/45 条 MES_OUT 流水落的是 {@code DEFAULT}，而 MES 行带真实批次）
+     * 退化为「物料级加权单价 × 本行实发数量」——否则一键补齐在真机上静默无操作（M107 真机验收发现）。
+     */
     private int backfillIssue(String docNo, List<ErpCostDto> rows, Result result) {
         MaterialIssue issue = issueMapper.selectOne(Wrappers.<MaterialIssue>lambdaQuery()
                 .eq(MaterialIssue::getDocNo, docNo).last("LIMIT 1"));
@@ -103,12 +111,19 @@ public class MaterialCostBackfillService {
             return 0;
         }
         Map<String, BigDecimal> amountByKey = new LinkedHashMap<>();
+        Map<Long, BigDecimal> defaultAmount = new LinkedHashMap<>();
+        Map<Long, BigDecimal> defaultQty = new LinkedHashMap<>();
         for (ErpCostDto row : rows) {
             if (!"OUT".equals(row.getDirection())) {
                 continue;
             }
-            amountByKey.merge(key(row.getMaterialId(), row.getBatchNo()),
-                    row.getCostAmount() == null ? BigDecimal.ZERO : row.getCostAmount(), BigDecimal::add);
+            BigDecimal amount = row.getCostAmount() == null ? BigDecimal.ZERO : row.getCostAmount();
+            amountByKey.merge(key(row.getMaterialId(), row.getBatchNo()), amount, BigDecimal::add);
+            if (isDefaultBatch(row.getBatchNo())) {
+                defaultAmount.merge(row.getMaterialId(), amount, BigDecimal::add);
+                defaultQty.merge(row.getMaterialId(),
+                        row.getQuantity() == null ? BigDecimal.ZERO : row.getQuantity(), BigDecimal::add);
+            }
         }
         if (amountByKey.isEmpty()) {
             return 0;
@@ -121,8 +136,16 @@ public class MaterialCostBackfillService {
         for (MaterialIssueLine line : lines) {
             String key = key(line.getMaterialId(), line.getBatchNo());
             BigDecimal amount = amountByKey.get(key);
-            if (amount == null || !used.add(key)) {
+            boolean fallback = false;
+            if (amount == null) {
+                // 批次对不上：按物料级单价 × 本行数量估算，多行可各自分摊（不再受 used 限制）
+                amount = unitCostTimesQty(defaultAmount, defaultQty, line.getMaterialId(), line.getIssueQty());
+                fallback = amount != null;
+            } else if (!used.add(key)) {
                 // 同键多行：金额只给第一行（ERP 流水无法再细分），其余跳过并在日志点名
+                continue;
+            }
+            if (amount == null || amount.signum() == 0) {
                 continue;
             }
             if (line.getIssuedCostAmount() != null && line.getIssuedCostAmount().signum() > 0
@@ -132,11 +155,14 @@ public class MaterialCostBackfillService {
             }
             issueLineMapper.setIssuedCost(line.getId(), amount);
             priced++;
+            if (fallback) {
+                result.setFallback(result.getFallback() + 1);
+            }
         }
         return priced;
     }
 
-    /** 退料单：按 issueLineId 累加 IN 金额；该行已有金额则跳过（避免重复累加） */
+    /** 退料单：按 issueLineId 累加 IN 金额；该行已有金额则跳过（避免重复累加）。批次对不上时同款兜底。 */
     private int backfillReturn(String docNo, List<ErpCostDto> rows, Result result) {
         MaterialReturn header = returnMapper.selectOne(Wrappers.<MaterialReturn>lambdaQuery()
                 .eq(MaterialReturn::getDocNo, docNo).last("LIMIT 1"));
@@ -144,12 +170,19 @@ public class MaterialCostBackfillService {
             return 0;
         }
         Map<String, BigDecimal> amountByKey = new LinkedHashMap<>();
+        Map<Long, BigDecimal> defaultAmount = new LinkedHashMap<>();
+        Map<Long, BigDecimal> defaultQty = new LinkedHashMap<>();
         for (ErpCostDto row : rows) {
             if (!"IN".equals(row.getDirection())) {
                 continue;
             }
-            amountByKey.merge(key(row.getMaterialId(), row.getBatchNo()),
-                    row.getCostAmount() == null ? BigDecimal.ZERO : row.getCostAmount(), BigDecimal::add);
+            BigDecimal amount = row.getCostAmount() == null ? BigDecimal.ZERO : row.getCostAmount();
+            amountByKey.merge(key(row.getMaterialId(), row.getBatchNo()), amount, BigDecimal::add);
+            if (isDefaultBatch(row.getBatchNo())) {
+                defaultAmount.merge(row.getMaterialId(), amount, BigDecimal::add);
+                defaultQty.merge(row.getMaterialId(),
+                        row.getQuantity() == null ? BigDecimal.ZERO : row.getQuantity(), BigDecimal::add);
+            }
         }
         if (amountByKey.isEmpty()) {
             return 0;
@@ -160,9 +193,19 @@ public class MaterialCostBackfillService {
         int priced = 0;
         LinkedHashSet<String> used = new LinkedHashSet<>();
         for (MaterialReturnLine line : lines) {
+            if (line.getIssueLineId() == null) {
+                continue;
+            }
             String key = key(line.getMaterialId(), line.getBatchNo());
             BigDecimal amount = amountByKey.get(key);
-            if (amount == null || !used.add(key) || line.getIssueLineId() == null) {
+            boolean fallback = false;
+            if (amount == null) {
+                amount = unitCostTimesQty(defaultAmount, defaultQty, line.getMaterialId(), line.getQty());
+                fallback = amount != null;
+            } else if (!used.add(key)) {
+                continue;
+            }
+            if (amount == null || amount.signum() == 0) {
                 continue;
             }
             MaterialIssueLine issueLine = issueLineMapper.selectById(line.getIssueLineId());
@@ -175,8 +218,31 @@ public class MaterialCostBackfillService {
             }
             issueLineMapper.addReturnedCost(line.getIssueLineId(), amount);
             priced++;
+            if (fallback) {
+                result.setFallback(result.getFallback() + 1);
+            }
         }
         return priced;
+    }
+
+    /**
+     * 物料级单价 × 数量。单价用「金额 ÷ 数量」现算（保留 6 位中间精度），结果保留 4 位。
+     * 任一为空或数量为 0 都返回 null（无法估算，宁可漏补也不写错）。
+     */
+    private BigDecimal unitCostTimesQty(Map<Long, BigDecimal> defaultAmount,
+                                        Map<Long, BigDecimal> defaultQty,
+                                        Long materialId, BigDecimal qty) {
+        BigDecimal amount = defaultAmount.get(materialId);
+        BigDecimal totalQty = defaultQty.get(materialId);
+        if (amount == null || totalQty == null || totalQty.signum() == 0 || qty == null || qty.signum() == 0) {
+            return null;
+        }
+        BigDecimal unitCost = amount.divide(totalQty, 6, RoundingMode.HALF_UP);
+        return unitCost.multiply(qty).setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private boolean isDefaultBatch(String batchNo) {
+        return !StringUtils.hasText(batchNo) || DEFAULT_BATCH.equals(batchNo);
     }
 
     private boolean isReturnDoc(String docNo) {
