@@ -117,6 +117,22 @@ public class MrpResult {
      */
     private Integer leadTimeMissingCount = 0;
 
+    // ---------------- 批量取整（M115） ----------------
+
+    /**
+     * 被批量参数（起订量 / 整箱倍数）取整过的采购行数。
+     *
+     * <p>页面统计卡与行内「取整」标签都读它，保证「有标签的行数 = 卡片上的数字」。
+     */
+    private Integer lotRoundedCount = 0;
+
+    /**
+     * 取整多下的数量合计 = Σ({@code lotSizingQty − netQty})。
+     *
+     * <p>让计划员能一眼看出「这批单为凑整多下 N，不是需求涨了」；不设时为 0。
+     */
+    private BigDecimal lotExcessTotal = BigDecimal.ZERO;
+
     // ---------------- 需求池（M25） ----------------
 
     /** 窗口内生效的预测行数（不冲销前） */

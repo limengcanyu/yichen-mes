@@ -34,6 +34,12 @@ public class ErpMaterialDto {
     /** 采购提前期天数（ERP base_material.lead_time_days）：0 = 未维护，原样透传 */
     private Integer leadTimeDays;
 
+    /** 最小起订量（ERP base_material.min_order_qty，M115）：0 = 不设；MRP 取整用 */
+    private BigDecimal minOrderQty;
+
+    /** 整箱倍数（ERP base_material.order_multiple，M115）：0 = 不取整；先取整再抬 MOQ */
+    private BigDecimal orderMultiple;
+
     /** 追踪方式（ERP base_material.tracking，M65 起）：NONE / LOT / SERIAL，M66 用来判断完工要不要逐台给号 */
     private String tracking;
 

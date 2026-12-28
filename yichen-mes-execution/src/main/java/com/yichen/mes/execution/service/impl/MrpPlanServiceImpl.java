@@ -32,6 +32,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -399,6 +400,9 @@ public class MrpPlanServiceImpl implements MrpPlanService {
 
         // 0.1) 采购提前期（M24-G）：物料同步镜像，0 = 未维护（不推算建议下单日）
         Map<Long, Integer> leadTimes = queryLeadTimes(materialIds);
+
+        // 0.2) 批量参数（M115）：最小起订量 / 整箱倍数，同样是物料同步镜像，0 = 不设
+        Map<Long, LotParam> lotParams = queryLotParams(materialIds);
         LocalDate today = LocalDate.now();
 
         // 1) 现库存（跨仓汇总）：null = 未知。库存是「无日期供给」，抵减所有行
@@ -500,6 +504,8 @@ public class MrpPlanServiceImpl implements MrpPlanService {
                 BigDecimal safetyAdd = i == 0 ? safe : BigDecimal.ZERO;
                 row.setSafetyStockQty(safetyAdd);
                 fillRow(row, pool, safetyAdd, false, false);
+                // 自制件不参与采购批量取整（M115）：建议量 = 净需求
+                applyLotSizing(row, null);
                 if (row.getNetQty().signum() > 0) {
                     shortage++;
                 } else {
@@ -534,11 +540,14 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             BigDecimal safe = nz(safety.get(materialId));
             // 采购提前期（M24-G）：只认 > 0；0 / 空 / 负数 = 未维护，回 null 让页面显示「—」
             Integer lead = leadTimes.get(materialId);
+            // 批量参数（M115）：只对采购件生效
+            LotParam lot = lotParams.get(materialId);
             for (int i = 0; i < rows.size(); i++) {
                 MrpLine row = rows.get(i);
                 BigDecimal safetyAdd = i == 0 ? safe : BigDecimal.ZERO;
                 row.setSafetyStockQty(safetyAdd);
                 fillRow(row, pool, safetyAdd, true, result.isInTransitDated());
+                applyLotSizing(row, lot);
 
                 row.setLeadTimeDays(lead);
                 // 建议下单日照算照显示；三态只在「真的有缺口」时才判定（已满足的行标红没有行动意义）
@@ -573,6 +582,20 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         result.setPlannedCount(plannedMaterials.size());
         result.setLateOrderCount(lateOrder);
         result.setLeadTimeMissingCount(leadTimeMissing);
+        // 批量取整（M115）：只统计「真的被取整」的采购行，多下量给页面做提示
+        int lotRounded = 0;
+        BigDecimal lotExcess = BigDecimal.ZERO;
+        for (MrpLine line : concat(makes, buys)) {
+            if (!Boolean.TRUE.equals(line.getLotSizeRounded())) {
+                continue;
+            }
+            lotRounded++;
+            if (line.getLotExcessQty() != null) {
+                lotExcess = lotExcess.add(line.getLotExcessQty());
+            }
+        }
+        result.setLotRoundedCount(lotRounded);
+        result.setLotExcessTotal(lotExcess);
         // 围栏只做统计：净需求数值不受影响（远期缺口照常显示），围栏在落单入口生效
         LocalDate fenceEnd = fenceDays > 0 ? LocalDate.now().plusDays(fenceDays) : null;
         int fenced = 0;
@@ -614,6 +637,43 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         BigDecimal need = row.getDemandQty().add(safetyAdd);
         row.setNetQty(nonNegative(need.subtract(supply)));
         pool.consume(row.getEarliestDate(), need.min(supply));
+    }
+
+    /**
+     * 批量取整（M115）：算建议下单量 {@code lotSizingQty}，<b>不动</b> {@code netQty}。
+     *
+     * <p>取整顺序：<b>先按倍数向上取整，再抬到最小起订量</b>——
+     * 需求 37、MOQ 500、倍数 300 → 300 → 500；反序会得 600（比供应商要求的还多）。
+     *
+     * <p>三条边界：① {@code netQty=null}（供给未知）不给建议；② 净需求 0 时建议量也是 0，
+     * <b>不能因为 MOQ 500 就把「已满足」的行报成 500</b>；③ {@code param=null}（自制件）建议量 = 净需求。
+     */
+    private void applyLotSizing(MrpLine row, LotParam param) {
+        BigDecimal net = row.getNetQty();
+        if (net == null) {
+            return;
+        }
+        if (param == null || net.signum() <= 0) {
+            row.setLotSizingQty(net);
+            row.setLotSizeRounded(false);
+            row.setLotExcessQty(BigDecimal.ZERO);
+            return;
+        }
+        BigDecimal qty = net;
+        BigDecimal multiple = param.orderMultiple();
+        if (multiple != null && multiple.signum() > 0) {
+            qty = qty.divide(multiple, 0, RoundingMode.CEILING).multiply(multiple);
+        }
+        BigDecimal moq = param.minOrderQty();
+        if (moq != null && moq.signum() > 0 && qty.compareTo(moq) < 0) {
+            qty = moq;
+        }
+        // 原样回显：0 视为未设置，回 null 让页面显示「—」而不是「起订 0」
+        row.setMinOrderQty(moq != null && moq.signum() > 0 ? moq : null);
+        row.setOrderMultiple(multiple != null && multiple.signum() > 0 ? multiple : null);
+        row.setLotSizingQty(qty);
+        row.setLotSizeRounded(qty.compareTo(net) != 0);
+        row.setLotExcessQty(qty.subtract(net));
     }
 
     /** 同一物料的多行按需求日升序（null 最后）：池子只能从早往晚扣 */
@@ -836,6 +896,35 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             }
         }
         return map;
+    }
+
+    /**
+     * 批量参数（M115）：最小起订量 / 整箱倍数的同步镜像，<b>0 表示不设</b>（不回 null 进 map，
+     * 否则「0 与未同步」分不清；两者都不设时 map 里没有该物料，取整直接跳过）。
+     */
+    private Map<Long, LotParam> queryLotParams(List<Long> materialIds) {
+        if (materialIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Material> rows = materialMapper.selectList(Wrappers.<Material>lambdaQuery()
+                .in(Material::getErpMaterialId, materialIds)
+                .select(Material::getErpMaterialId, Material::getMinOrderQty, Material::getOrderMultiple));
+        Map<Long, LotParam> map = new HashMap<>();
+        for (Material m : rows) {
+            if (m.getErpMaterialId() == null) {
+                continue;
+            }
+            BigDecimal moq = m.getMinOrderQty() == null ? BigDecimal.ZERO : m.getMinOrderQty();
+            BigDecimal multiple = m.getOrderMultiple() == null ? BigDecimal.ZERO : m.getOrderMultiple();
+            if (moq.signum() > 0 || multiple.signum() > 0) {
+                map.put(m.getErpMaterialId(), new LotParam(moq, multiple));
+            }
+        }
+        return map;
+    }
+
+    /** 批量参数（M115）：{@code 0} = 不设；{@code null} 只出现在「该物料没有任何批量参数」时（map 里直接没有） */
+    private record LotParam(BigDecimal minOrderQty, BigDecimal orderMultiple) {
     }
 
     /**

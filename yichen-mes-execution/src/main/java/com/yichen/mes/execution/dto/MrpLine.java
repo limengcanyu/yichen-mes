@@ -144,4 +144,35 @@ public class MrpLine {
      * 与 ERP 采购订单的 {@code deliveryStatus}（M12-D）同构，同一套阈值与同一个「今天」。
      */
     private String orderDateState;
+
+    // ---------------- 批量取整（M115） ----------------
+
+    /**
+     * 最小起订量（ERP {@code base_material.min_order_qty} 的同步镜像，原样回显）：0 = 不设。
+     *
+     * <p>只对采购件有值；自制件恒为 null（生产批量是另一套字段，M115 不做）。
+     */
+    private BigDecimal minOrderQty;
+
+    /** 整箱倍数（ERP {@code base_material.order_multiple} 的同步镜像，原样回显）：0 = 不取整 */
+    private BigDecimal orderMultiple;
+
+    /**
+     * 建议下单量 = 净需求按批量参数取整后的量。
+     *
+     * <p>取整顺序：<b>先按倍数向上取整，再抬到最小起订量</b>——
+     * 需求 37、MOQ 500、倍数 300 → 300 → 500；顺序反了会得 600（比供应商要求的还多）。
+     *
+     * <p><b>不写回 {@link #netQty}</b>：净需求是「缺口事实」，取整是「下单建议」，
+     * 合并成一个数会让页面出现「净需求 500 而实际只缺 37」，也会让缺口行数统计失真。
+     *
+     * <p>null = 本行没有下单建议（供给未知 / 没缺口 / 自制件）。
+     */
+    private BigDecimal lotSizingQty;
+
+    /** 是否被批量参数取整过（false = 未配置或正好整除，页面不显示「取整」标签） */
+    private Boolean lotSizeRounded;
+
+    /** 多下的量 = {@code lotSizingQty − netQty}（用户要能看出「这单是为凑整箱，不是需求涨了」） */
+    private BigDecimal lotExcessQty;
 }

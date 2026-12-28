@@ -337,15 +337,16 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
             for (MrpLine line : buyTargets) {
                 RequisitionPushLine pushLine = new RequisitionPushLine();
                 pushLine.setMaterialId(line.getMaterialId());
-                pushLine.setQuantity(line.getNetQty());
+                // M115：采购件按批量取整后的建议量下单（净需求仍原样保留在行上，两者不合并）
+                BigDecimal qty = orderQty(line);
+                pushLine.setQuantity(qty);
                 // M24-F：带上 MRP 需求日，ERP 落 pur_requisition_item.delivery_date，
                 // 下次 MRP 回读在途时就能按时间分档（不传 = 这份在途永远抵所有行）
                 pushLine.setDeliveryDate(line.getEarliestDate());
                 // 单价不传：由 ERP 转单时回退物料采购价，避免两套定价口径
-                pushLine.setRemark("MRP 净需求 " + num(line.getNetQty())
-                        + "，需求日 " + line.getEarliestDate());
+                pushLine.setRemark(lotRemark(line, qty));
                 command.getLines().add(pushLine);
-                buyQty = buyQty.add(line.getNetQty());
+                buyQty = buyQty.add(qty);
             }
             RequisitionPushResult pushed = purchaseRequisitionPort.push(command);
             result.setRequisitionNo(pushed.getBizNo());
@@ -437,14 +438,57 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
         return head + String.format("%04d", count + 1);
     }
 
-    /** 快照指纹：按物料排序的 materialId|netQty|earliestDate，SHA256 前 32 位 */
+    /**
+     * 快照指纹：按物料排序的 {@code materialId|下单量|earliestDate}，SHA256 前 32 位。
+     *
+     * <p>M115 起用 {@link #orderQty} 而不是 {@code netQty}：批量参数（起订/整箱）改了会让下单量变，
+     * 指纹若只看净需求，同一份计划会被判成「没变化」而拒绝二次落单，改参数要等需求变化才生效。
+     */
     private String snapshotHash(List<MrpLine> lines) {
         List<String> parts = new ArrayList<>(lines.size());
         for (MrpLine line : lines) {
-            parts.add(line.getMaterialId() + "|" + num(line.getNetQty()) + "|" + line.getEarliestDate());
+            parts.add(line.getMaterialId() + "|" + num(orderQty(line)) + "|" + line.getEarliestDate());
         }
         parts.sort(Comparator.naturalOrder());
         return sha256(String.join(";", parts)).substring(0, 32);
+    }
+
+    /**
+     * 实际下单量（M115）：采购件用批量取整后的 {@code lotSizingQty}，自制件 / 无建议时回退净需求。
+     *
+     * <p>回退是给「旧快照 / 供给未知」留的兜底：{@code lotSizingQty} 为 null 时不能凭空造一个量。
+     */
+    private static BigDecimal orderQty(MrpLine line) {
+        BigDecimal lot = line.getLotSizingQty();
+        if (lot != null && lot.signum() > 0) {
+            return lot;
+        }
+        return line.getNetQty();
+    }
+
+    /**
+     * 采购请购行的备注（M115）：取整过就写明「净需求 37，按起订 500 / 倍数 300 取整为 500」。
+     *
+     * <p>为什么必须写：采购员看到请购 500、而 MRP 页面净需求 37，不去说明会被当成重复下单，
+     * 反过来也可能照着 37 改小，破坏供应商的最小起订量。
+     */
+    private static String lotRemark(MrpLine line, BigDecimal qty) {
+        StringBuilder sb = new StringBuilder("MRP 净需求 ").append(num(line.getNetQty()));
+        if (Boolean.TRUE.equals(line.getLotSizeRounded())) {
+            sb.append("，按");
+            boolean hasMoq = line.getMinOrderQty() != null;
+            if (hasMoq) {
+                sb.append("起订 ").append(num(line.getMinOrderQty()));
+            }
+            if (line.getOrderMultiple() != null) {
+                if (hasMoq) {
+                    sb.append(" / ");
+                }
+                sb.append("倍数 ").append(num(line.getOrderMultiple()));
+            }
+            sb.append(" 取整为 ").append(num(qty));
+        }
+        return sb.append("，需求日 ").append(line.getEarliestDate()).toString();
     }
 
     private String sha256(String text) {

@@ -59,6 +59,21 @@ public class Material extends BaseEntity {
      */
     private String tracking;
 
+    /**
+     * 最小起订量（ERP {@code base_material.min_order_qty} 的同步镜像，M115，对标 SAP MARC-MINBM）。
+     *
+     * <p><b>0 = 不设下限</b>；MRP 的建议下单量 = max(向上取整到整箱倍数, 本值)，只对采购件生效。
+     */
+    private BigDecimal minOrderQty;
+
+    /**
+     * 整箱倍数（ERP {@code base_material.order_multiple} 的同步镜像，M115，对标 SAP MARC-BSTRF）。
+     *
+     * <p><b>0 = 不取整</b>；取整发生在抬到 {@link #minOrderQty} <b>之前</b>——
+     * 顺序反了会把「需求 37、起订 500、倍数 300」算成 600。
+     */
+    private BigDecimal orderMultiple;
+
     /** ERP 侧 updated_time，增量同步水位 */
     private LocalDateTime erpUpdatedTime;
 
