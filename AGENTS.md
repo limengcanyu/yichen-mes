@@ -603,3 +603,18 @@ M111 只兜住了症状（出库报 30001 就降级），本期从源头让 MES 
 172. **写操作不能套用「查询类查不到就放行」的原则；反过来，降级返回本地存量时不能连本地手工数据一起丢掉**：M112 有两处对称的错误。① `adopt`（认领）最初照抄查询路径的容错，ERP 不可达时也返回成功——这等于让人在没有真值的情况下把手工批次标成 ERP，`source` 字段立刻失去意义；修法是写操作**必须先拿到 ERP 真值，拿不到就报错不改数据**。② `stale`（ERP 不可达）分支最初只查 `source=ERP` 的本地镜像行，把手工批次一起丢了——ERP 一次抖动就让车间连手工料都领不了；修法是补上 `manualCandidates`，且手工行 `stale=false`（它的数字是本地实时值）。**判据：同一条「查不到怎么办」的策略，读路径与写路径要给相反答案；降级路径要想清楚「本地还有哪些数据是不依赖那个外部系统的」。**
 
 173. **`tr_batch` 的唯一约束在真机上不叫你以为的那个名字，删索引前先 `\d` 或查 `pg_indexes`**：M112 的 V57 最初写 `DROP CONSTRAINT IF EXISTS tr_batch_batch_no_key`，实际约束是 V6 建的 `uk_tr_batch_no`、键为 `(tenant_id, batch_no)`，且 V9 之后已换成独立唯一**索引**（不是列级约束），所以 `DROP CONSTRAINT` 静默无效、迁移照样「成功」，到建新索引才报重名。修法：显式 `DROP INDEX IF EXISTS uk_tr_batch_batch_no / uk_tr_batch_no` + 一个 DO 块动态删「索引列含 `batch_no` 但不含 `material_id`」的唯一索引，再建 `uk_tr_batch_material_no (tenant_id, material_id, batch_no) WHERE deleted = FALSE`。**判据：改唯一约束前先读真实结构（`\d 表名` 或 `select indexdef from pg_indexes where tablename=...`），别照早期迁移脚本推断；`DROP ... IF EXISTS` 在名字猜错时是静默的，最危险。** 同批还踩到 `tr_genealogy_edge` 的消耗边列名是 `input_batch_id`（不是 `batch_id`）。
+
+## 19. M115 MRP 批量取整（最小起订量 + 整箱倍数，2026-12-28）
+
+MES 侧消费 M114 在 ERP `base_material` 上加的 `min_order_qty` / `order_multiple`，把「净需求」变成「建议下单量」再落单。
+
+- **`netQty` 不动，另立 `lotSizingQty`**：净需求是「缺口事实」，取整是「下单建议」。合并成一个数会让页面出现「净需求 500、实际只缺 37」，还会让 `shortageCount / satisfiedCount / releaseableCount` 全部失真。
+- **取整顺序：先按倍数 `CEILING` 取整，再抬到 MOQ**。需求 37 / MOQ 500 / 倍数 300 → 300 → 500；反序得 600（比供应商要求的还多）。这条写进了 `MrpLine` 字段注释，因为它是纯口算最容易反的地方。
+- **净需求 0 的行不能被 MOQ 抬起**：`applyLotSizing` 在 `net.signum() <= 0` 时直接返回建议量 0，否则「已被库存满足」的行会在页面上报成「建议买 500」。
+- **只对采购件取整**：自制件的生产批量（最小生产量 / 舍入值）是另一组字段，本期不做；自制行 `lotSizingQty = netQty`。
+- **落单改用建议量，备注写清依据**：「MRP 净需求 37，按起订 500 / 倍数 300 取整为 500，需求日 …」。**快照指纹也改用建议量**——指纹若只看 `netQty`，改批量参数后同一份计划会被判成「没变化」，从而拒绝二次落单（指纹本身只做追溯、不做回放，防重复靠「已计划量」）。
+- **页面不加列**：「净需求」格内两行（红色净需求 + 橙色「建议 500」+ `el-tooltip` 四要素），表上方一条汇总「N 行取整、合计多下 X」。采购件表已 14 列、本来就有横向溢出，再加一列会把「净需求」推出首屏（详见 `docs/mrp-lot-sizing-design.md` §7 遗留）。
+- 真机：同步后 `md_material` 两列 500/300，MRP 37 → 建议 500，落单 `PR20261228-001` 行 `quantity=500`、备注带取整说明；e2e 16 项全绿。
+
+174. **「已落单」的物料不能当 e2e 固定夹具——请购单会进 ERP 在途，净需求立刻归零**：M115 的浏览器回归首版拿刚验收过的 `M-LOT-ACC-1`（净 37）做断言对象，跑之前刚好手动落过一次单，页面再算 MRP 时该行 `netQty=0`：「建议 500」标签消失、汇总条不出现，13 条断言里 5 条红，看起来像功能坏了。查明是 `purchase/in-transit/dated` 把请购单算成供给——这是设计如此（落单即视为覆盖）。修法：e2e 另造一条独立需求（`M-LOT-E2E-1` × 37，交期 +20 天）专门给脚本用，并在脚本头注释写清「不要拿被覆盖的物料当夹具」。**判据：凡「落单 / 下单 / 出库」这类会改变供给的验收动作，e2e 必须用专属夹具物料，不能复用人工验收时已经动过的那一条。**
+175. **落单推 ERP 请购需要 `purchase:write`，只给 `purchase:read` 的应用会在最后一步报「ERP 业务错误：无权限访问」**：M115 真机首次落单返回 `40001 推送 ERP 请购单失败：ERP 业务错误：无权限访问`，取整链路本身完全正确，是给 MES 建的开放应用 scopes 漏了写权限。这类失败发生在「算完、落单事务回滚」之后，`mrp_release` 里只留一条 `FAILED`，看不出是谁的权限。修法：验收前先用 `select scopes from sys_open_app` 核对；建应用时读请求要 `base/sales/inventory/purchase:read`，写请购还要 `purchase:write`（出库回写要 `inventory:write`）。**判据：跨系统写接口的 401/403 一律先查凭据与 scopes，不要往业务算式上想；报错文案里带「无权限访问」时，本地算法基本是对的。**
