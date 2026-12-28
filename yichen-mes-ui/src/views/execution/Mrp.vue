@@ -181,6 +181,11 @@
     </el-table>
 
     <el-divider content-position="left">{{ mode === 'net' ? '采购件净需求（需要买料）' : '采购件毛需求（需要买料）' }}</el-divider>
+    <el-alert v-if="mode === 'net' && Number(result.lotRoundedCount) > 0" type="info" :closable="false" show-icon
+      class="tip" title="有行按采购批量取整：净需求没变，建议下单量更大">
+      {{ result.lotRoundedCount }} 行按物料的「最小起订量 / 整箱倍数」向上取整（先按倍数、再抬到起订量），
+      合计比净需求多下 <b>{{ fmt(result.lotExcessTotal) }}</b>。落单按<b>建议下单量</b>生成请购单。
+    </el-alert>
     <el-table :data="buyRows" :row-key="rowKey" v-loading="loading" border size="small" empty-text="没有采购件需求">
       <el-table-column prop="materialCode" label="物料编码" min-width="120" />
       <el-table-column prop="materialName" label="物料名称" min-width="125" show-overflow-tooltip />
@@ -236,7 +241,13 @@
           </template>
         </el-table-column>
         <el-table-column label="净需求" width="92" align="right">
-          <template #default="{ row }"><span class="qty net">{{ fmt(row.netQty) }}</span></template>
+          <template #default="{ row }">
+            <span class="qty net">{{ fmt(row.netQty) }}</span>
+            <!-- M115：净需求只增不减的「缺口事实」，取整后的下单量单独一行，避免把两个口径合成一个数 -->
+            <el-tooltip v-if="row.lotSizeRounded" placement="top" :content="lotTip(row)">
+              <div class="lot-line">建议 {{ fmt(row.lotSizingQty) }}</div>
+            </el-tooltip>
+          </template>
         </el-table-column>
         <el-table-column label="状态" width="85" align="center">
           <template #default="{ row }">
@@ -463,6 +474,16 @@ const orderDateTip = (row: any) => {
   return base
 }
 
+/** 取整提示：把「净需求 / 起订 / 倍数 / 建议」四件事一次说清，避免以为需求涨了 */
+const lotTip = (row: any) => {
+  const parts = [`净需求 ${fmt(row.netQty)}`]
+  if (Number(row.minOrderQty)) parts.push(`起订 ${fmt(row.minOrderQty)}`)
+  if (Number(row.orderMultiple)) parts.push(`倍数 ${fmt(row.orderMultiple)}`)
+  parts.push(`按批量取整为 ${fmt(row.lotSizingQty)}`)
+  if (Number(row.lotExcessQty) > 0) parts.push(`多下 ${fmt(row.lotExcessQty)}`)
+  return parts.join('，')
+}
+
 /** 同一物料按交期拆行后 materialId 会重复：复合 key，否则 Element Plus 会复用错行 */
 const rowKey = (row: any) => `${row.materialId}@${row.earliestDate || ''}`
 
@@ -499,7 +520,7 @@ function exportCsv() {
   const net = mode.value === 'net'
   const header = net
     ? ['类型', '物料编码', '物料名称', '需求日', '单位', '毛需求', '安全库存', '可用库存', '可用已计划',
-       '可用在途/在制', '净需求', '状态', '来源订单']
+       '可用在途/在制', '净需求', '建议下单量', '多下', '状态', '来源订单']
     : ['类型', '物料编码', '物料名称', '单位', '毛需求', '层级', '需求日', '来源订单', '展开路径']
   const rows = allLines.value.map((row: any) => {
     if (!net) {
@@ -511,7 +532,9 @@ function exportCsv() {
     const state = row.netQty === null || row.netQty === undefined ? '未知'
       : Number(row.netQty) > 0 ? '缺口' : '满足'
     return [row.kind, row.materialCode, row.materialName, row.unit, row.demandQty,
-      row.safetyStockQty ?? 0, row.stockQty ?? '', planned ?? '', supply ?? '', row.netQty ?? '', state,
+      row.safetyStockQty ?? 0, row.stockQty ?? '', planned ?? '', supply ?? '', row.netQty ?? '',
+      row.lotSizeRounded ? row.lotSizingQty ?? '' : '', row.lotSizeRounded ? row.lotExcessQty ?? '' : '',
+      state,
       row.earliestDate || '', (row.orderNos || []).join('、')]
   })
   const stamp = new Date().toISOString().slice(0, 10)
@@ -531,7 +554,8 @@ async function confirmRelease() {
   try {
     await ElMessageBox.confirm(
       fenceText
-      + `将生成 ${makeCount} 张工单草稿` + (buyCount ? `、1 张请购单（${buyCount} 行）` : '')
+      + `将生成 ${makeCount} 张工单草稿`
+      + (buyCount ? `、1 张请购单（${buyCount} 行，采购件按建议下单量）` : '')
       + '。工单只到草稿态，下达与排程请到工单页处理。',
       '确认落单', { type: 'warning', confirmButtonText: '落单', cancelButtonText: '取消' })
   } catch {
@@ -636,6 +660,14 @@ onMounted(() => {
 
 .qty.net {
   color: var(--el-color-danger);
+}
+
+/* 批量取整后的建议下单量：与净需求同格第二行，免得再多一列把右边挤掉 */
+.lot-line {
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--el-color-warning);
+  font-weight: 600;
 }
 
 .supply {
