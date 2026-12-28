@@ -73,7 +73,7 @@
         采购件 = 库存 + 采购在途。质检/冻结库存不算可用。
         <b>供给按需求日分档</b>：逐行从早到晚消耗，完工日/交期晚于本行的工单不会抵本行缺口；
         采购在途按采购订单/请购单行上的<b>到货日</b>分档（没填到货日的历史单据才按「随时可用」），
-        晚于本行到货的量记在「后续到货」列，只提示不抵减——否则会漏下单。
+        晚于本行到货的量记在「可用供给」的「后」那一行，只提示不抵减——否则会漏下单。
         同一物料多行时，库存/在制/已计划显示的是<b>轮到这一行还能用多少</b>（会逐行递减），不是该物料的总量。
         <b>安全库存</b>来自物料同步（ERP 是唯一权威），只加在该物料最早一行；净需求 = 毛需求 + 安全库存 − 供给。
         <b>需求源</b> = 待交销售订单 + 未被冲销的预测 + 独立需求（需求池维护）：销售订单优先冲销同物料窗口内的预测，
@@ -130,38 +130,45 @@
 
     <el-divider content-position="left">{{ mode === 'net' ? '自制件净需求（需要开工）' : '自制件毛需求（需要开工）' }}</el-divider>
     <el-table :data="makeRows" :row-key="rowKey" v-loading="loading" border size="small" empty-text="没有自制件需求">
-      <el-table-column prop="materialCode" label="物料编码" min-width="130" />
-      <el-table-column prop="materialName" label="物料名称" min-width="140" show-overflow-tooltip />
-      <el-table-column label="需求日" width="110">
+      <el-table-column label="物料" min-width="190">
+        <template #default="{ row }">
+          <div class="mat-code">{{ row.materialCode }}</div>
+          <div class="mat-name" :title="row.materialName">{{ row.materialName }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="需求日" width="100">
         <template #default="{ row }">
           <span :class="row.earliestDate ? '' : 'due-missing'">{{ row.earliestDate || '未指定' }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="unit" label="单位" width="60" />
-      <el-table-column label="毛需求" width="100" align="right">
+      <el-table-column prop="unit" label="单位" width="52" />
+      <el-table-column label="毛需求" width="88" align="right">
         <template #default="{ row }"><span class="qty">{{ fmt(row.demandQty) }}</span></template>
       </el-table-column>
       <template v-if="mode === 'net'">
-        <el-table-column label="安全库存" width="100" align="right">
+        <el-table-column label="安全库存" width="84" align="right">
           <template #default="{ row }">
             <span :class="Number(row.safetyStockQty) ? 'safety' : 'supply'">
               {{ Number(row.safetyStockQty) ? fmt(row.safetyStockQty) : '—' }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="可用库存" width="100" align="right">
-          <template #default="{ row }"><span class="supply">{{ fmt(row.stockQty) }}</span></template>
+        <!-- M116：库存 / 在制 / 已计划 三列合成一格，都是「本行能用的量」，差别只在从哪来 -->
+        <el-table-column label="可用供给" width="140" align="right">
+          <template #default="{ row }">
+            <el-tooltip placement="top" :content="supplyTip(row, 'make')">
+              <div class="sup-cell">
+                <div><span class="sup-key">库</span><span class="supply">{{ fmt(row.stockQty) }}</span></div>
+                <div><span class="sup-key">制</span><span class="supply">{{ fmt(row.wipQty) }}</span></div>
+                <div><span class="sup-key">划</span><span class="supply">{{ fmt(row.plannedQty) }}</span></div>
+              </div>
+            </el-tooltip>
+          </template>
         </el-table-column>
-        <el-table-column label="可用在制" width="100" align="right">
-          <template #default="{ row }"><span class="supply">{{ fmt(row.wipQty) }}</span></template>
-        </el-table-column>
-        <el-table-column label="可用已计划" width="110" align="right">
-          <template #default="{ row }"><span class="supply">{{ fmt(row.plannedQty) }}</span></template>
-        </el-table-column>
-        <el-table-column label="净需求" width="105" align="right">
+        <el-table-column label="净需求" width="92" align="right">
           <template #default="{ row }"><span class="qty net">{{ fmt(row.netQty) }}</span></template>
         </el-table-column>
-        <el-table-column label="状态" width="85" align="center">
+        <el-table-column label="状态" width="72" align="center">
           <template #default="{ row }">
             <el-tag v-if="row.netQty === null || row.netQty === undefined" type="warning" size="small">未知</el-tag>
             <el-tag v-else-if="Number(row.netQty) > 0" type="danger" size="small">缺口</el-tag>
@@ -172,13 +179,14 @@
       <el-table-column v-if="mode === 'gross'" label="层级" width="70" align="center">
         <template #default="{ row }">{{ row.minLevel }}</template>
       </el-table-column>
-      <el-table-column label="来源订单" min-width="180" show-overflow-tooltip>
+      <el-table-column label="来源订单" min-width="130" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.orderNos || []).join('、') || '—' }}</template>
       </el-table-column>
       <el-table-column v-if="mode === 'gross'" label="展开路径" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.paths || []).join('；') || '—' }}</template>
       </el-table-column>
     </el-table>
+
 
     <el-divider content-position="left">{{ mode === 'net' ? '采购件净需求（需要买料）' : '采购件毛需求（需要买料）' }}</el-divider>
     <el-alert v-if="mode === 'net' && Number(result.lotRoundedCount) > 0" type="info" :closable="false" show-icon
@@ -187,57 +195,60 @@
       合计比净需求多下 <b>{{ fmt(result.lotExcessTotal) }}</b>。落单按<b>建议下单量</b>生成请购单。
     </el-alert>
     <el-table :data="buyRows" :row-key="rowKey" v-loading="loading" border size="small" empty-text="没有采购件需求">
-      <el-table-column prop="materialCode" label="物料编码" min-width="120" />
-      <el-table-column prop="materialName" label="物料名称" min-width="125" show-overflow-tooltip />
-      <el-table-column label="需求日" width="105">
+      <el-table-column label="物料" min-width="190">
+        <template #default="{ row }">
+          <div class="mat-code">{{ row.materialCode }}</div>
+          <div class="mat-name" :title="row.materialName">{{ row.materialName }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="需求日" width="100">
         <template #default="{ row }">
           <span :class="row.earliestDate ? '' : 'due-missing'">{{ row.earliestDate || '未指定' }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="unit" label="单位" width="60" />
-      <el-table-column label="毛需求" width="95" align="right">
+      <el-table-column prop="unit" label="单位" width="52" />
+      <el-table-column label="毛需求" width="88" align="right">
         <template #default="{ row }"><span class="qty">{{ fmt(row.demandQty) }}</span></template>
       </el-table-column>
       <template v-if="mode === 'net'">
-        <el-table-column label="安全库存" width="90" align="right">
+        <el-table-column label="安全库存" width="84" align="right">
           <template #default="{ row }">
             <span :class="Number(row.safetyStockQty) ? 'safety' : 'supply'">
               {{ Number(row.safetyStockQty) ? fmt(row.safetyStockQty) : '—' }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="可用库存" width="90" align="right">
-          <template #default="{ row }"><span class="supply">{{ fmt(row.stockQty) }}</span></template>
-        </el-table-column>
-        <el-table-column label="可用在途" width="90" align="right">
-          <template #default="{ row }"><span class="supply">{{ fmt(row.inTransitQty) }}</span></template>
-        </el-table-column>
-        <el-table-column label="后续到货" width="90" align="right">
+        <!-- M116：可用库存 / 可用在途 / 后续到货 合成一格——同一件事（能用的量）的三个时点 -->
+        <el-table-column label="可用供给" width="140" align="right">
           <template #default="{ row }">
-            <span :class="Number(row.laterSupplyQty) ? 'later' : 'supply'" :title="'晚于本行需求日才到货、已下单未到'">
-              {{ fmt(row.laterSupplyQty) }}
-            </span>
+            <el-tooltip placement="top" :content="supplyTip(row, 'buy')">
+              <div class="sup-cell">
+                <div><span class="sup-key">库</span><span class="supply">{{ fmt(row.stockQty) }}</span></div>
+                <div><span class="sup-key">途</span><span class="supply">{{ fmt(row.inTransitQty) }}</span></div>
+                <div>
+                  <span class="sup-key">后</span>
+                  <span :class="Number(row.laterSupplyQty) ? 'later' : 'supply'">{{ fmt(row.laterSupplyQty) }}</span>
+                </div>
+              </div>
+            </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column label="提前期" width="75" align="right">
+        <!-- M116：提前期只服务「建议下单日」这一个数，并进同一格第二行 -->
+        <el-table-column label="建议下单" width="140">
           <template #default="{ row }">
-            <span :class="row.leadTimeDays ? '' : 'due-missing'"
-              :title="row.leadTimeDays ? '来自 ERP 物料主数据的采购提前期' : 'ERP 物料未维护采购提前期，算不出建议下单日'">
-              {{ row.leadTimeDays ? row.leadTimeDays + ' 天' : '—' }}
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column label="建议下单日" width="140">
-          <template #default="{ row }">
-            <template v-if="row.suggestedOrderDate">
-              <span :class="orderDateClass(row.orderDateState)" :title="orderDateTip(row)">
-                {{ row.suggestedOrderDate }}
-              </span>
+            <!-- M116：日期独占一行（nowrap，日期折成两行等于看不出是哪天），告警与提前期在第二行 -->
+            <div v-if="row.suggestedOrderDate" class="date-line" :class="orderDateClass(row.orderDateState)"
+              :title="orderDateTip(row)">{{ row.suggestedOrderDate }}</div>
+            <div v-else class="date-line due-missing"
+              :title="row.earliestDate ? '未维护采购提前期' : '缺需求日，算不出建议下单日'">—</div>
+            <div class="aux-line">
               <el-tag v-if="row.orderDateState === 'OVERDUE'" type="danger" size="small" class="order-tag">已过</el-tag>
               <el-tag v-else-if="row.orderDateState === 'SOON'" type="warning" size="small" class="order-tag">临近</el-tag>
-            </template>
-            <span v-else class="due-missing"
-              :title="row.earliestDate ? '未维护采购提前期' : '缺需求日，算不出建议下单日'">—</span>
+              <span :class="row.leadTimeDays ? 'lead-text' : 'lead-text due-missing'"
+                :title="row.leadTimeDays ? '来自 ERP 物料主数据的采购提前期' : 'ERP 物料未维护采购提前期，算不出建议下单日'">
+                {{ row.leadTimeDays ? '提前期 ' + row.leadTimeDays + ' 天' : '无提前期' }}
+              </span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="净需求" width="92" align="right">
@@ -249,7 +260,7 @@
             </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="85" align="center">
+        <el-table-column label="状态" width="72" align="center">
           <template #default="{ row }">
             <el-tag v-if="row.netQty === null || row.netQty === undefined" type="warning" size="small">未知</el-tag>
             <el-tag v-else-if="Number(row.netQty) > 0" type="danger" size="small">缺口</el-tag>
@@ -260,13 +271,14 @@
       <el-table-column v-if="mode === 'gross'" label="层级" width="70" align="center">
         <template #default="{ row }">{{ row.minLevel }}</template>
       </el-table-column>
-      <el-table-column label="来源订单" min-width="150" show-overflow-tooltip>
+      <el-table-column label="来源订单" min-width="130" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.orderNos || []).join('、') || '—' }}</template>
       </el-table-column>
       <el-table-column v-if="mode === 'gross'" label="展开路径" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.paths || []).join('；') || '—' }}</template>
       </el-table-column>
     </el-table>
+
 
     <div class="hint">
       口径：需求源 = ERP 已审核销售订单里未交完的行（按交期窗口筛选）；同一物料的<b>同一交期</b>合并成一行，
@@ -276,7 +288,7 @@
       <template v-if="mode === 'net'">
         净需求 = max(0, 毛需求 + 安全库存 − 供给)；供给未知时净需求留空（「—」），不会按 0 抵减。
         落单围栏只决定「哪些缺口本次动手」，不改变净需求数值（远期缺口照常显示）。
-        「已计划」= 草稿/已排程工单的剩余量：落单后本行缺口立刻被抵掉，不会重复落单；工单取消或删除后缺口自动恢复。
+        「已计划」= 草稿/已排程工单的剩余量（写在「可用供给」的「划」那一行）：落单后本行缺口立刻被抵掉，不会重复落单；工单取消或删除后缺口自动恢复。
         同一物料的两张工单只对冲各自交期及之后的需求，不会把远期缺口也算成已满足。
         建议下单日 = 需求日 − 采购提前期（来自 ERP 物料主数据），只对<b>有缺口的采购件</b>标「已过 / 临近」；
         已满足的行仍显示日期，但不标色——不买就没有「该动手」的意义。
@@ -474,6 +486,16 @@ const orderDateTip = (row: any) => {
   return base
 }
 
+/** 供给三行合并后的读法提示：口径必须写在这里，否则「库/途/后」三个字没人看得懂（M116） */
+const supplyTip = (row: any, kind: 'make' | 'buy') => {
+  if (kind === 'make') {
+    return `可用库存 ${fmt(row.stockQty)}，可用在制 ${fmt(row.wipQty)}，可用已计划 ${fmt(row.plannedQty)}`
+      + '（草稿/已排程工单的剩余量；供给未知时显示「—」，不按 0 抵减）'
+  }
+  return `可用库存 ${fmt(row.stockQty)}，可用在途 ${fmt(row.inTransitQty)}，`
+    + `后续到货 ${fmt(row.laterSupplyQty)}（晚于本行需求日才到，只提示不抵减）`
+}
+
 /** 取整提示：把「净需求 / 起订 / 倍数 / 建议」四件事一次说清，避免以为需求涨了 */
 const lotTip = (row: any) => {
   const parts = [`净需求 ${fmt(row.netQty)}`]
@@ -519,22 +541,29 @@ async function load() {
 function exportCsv() {
   const net = mode.value === 'net'
   const header = net
+    // M116：页面把供给三列与提前期并进一格，导出必须反过来拆细——导出是分析入口，
+    // 「哪天该下单、还有多少没到」在页面上只能靠 tooltip 看，落到 CSV 里得有独立列。
     ? ['类型', '物料编码', '物料名称', '需求日', '单位', '毛需求', '安全库存', '可用库存', '可用已计划',
-       '可用在途/在制', '净需求', '建议下单量', '多下', '状态', '来源订单']
+       '可用在途/在制', '后续到货', '净需求', '建议下单量', '多下', '建议下单日', '提前期(天)', '状态', '来源订单']
     : ['类型', '物料编码', '物料名称', '单位', '毛需求', '层级', '需求日', '来源订单', '展开路径']
   const rows = allLines.value.map((row: any) => {
     if (!net) {
       return [row.kind, row.materialCode, row.materialName, row.unit, row.demandQty, row.minLevel,
         row.earliestDate || '', (row.orderNos || []).join('、'), (row.paths || []).join('；')]
     }
-    const supply = row.kind === '自制' ? row.wipQty : row.inTransitQty
-    const planned = row.kind === '自制' ? row.plannedQty : ''
+    const isMake = row.kind === '自制'
+    const supply = isMake ? row.wipQty : row.inTransitQty
+    const planned = isMake ? row.plannedQty : ''
+    // 自制件没有「后续到货 / 采购提前期 / 建议下单日」这三件事，留空而不是填 0
+    const later = isMake ? '' : row.laterSupplyQty ?? ''
+    const orderDate = isMake ? '' : row.suggestedOrderDate ?? ''
+    const lead = isMake ? '' : row.leadTimeDays ?? ''
     const state = row.netQty === null || row.netQty === undefined ? '未知'
       : Number(row.netQty) > 0 ? '缺口' : '满足'
     return [row.kind, row.materialCode, row.materialName, row.unit, row.demandQty,
-      row.safetyStockQty ?? 0, row.stockQty ?? '', planned ?? '', supply ?? '', row.netQty ?? '',
+      row.safetyStockQty ?? 0, row.stockQty ?? '', planned ?? '', supply ?? '', later, row.netQty ?? '',
       row.lotSizeRounded ? row.lotSizingQty ?? '' : '', row.lotSizeRounded ? row.lotExcessQty ?? '' : '',
-      state,
+      orderDate, lead, state,
       row.earliestDate || '', (row.orderNos || []).join('、')]
   })
   const stamp = new Date().toISOString().slice(0, 10)
@@ -656,6 +685,56 @@ onMounted(() => {
 
 .qty {
   font-weight: 600;
+}
+
+/* M116 列合并后的排版：一格多行靠小字号与缩进区分主次，不靠加列 */
+.mat-code {
+  font-family: var(--el-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--el-text-color-primary);
+}
+
+.mat-name {
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--el-text-color-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sup-cell {
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.sup-key {
+  display: inline-block;
+  width: 14px;
+  margin-right: 4px;
+  color: var(--el-text-color-placeholder);
+}
+
+.date-line {
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.aux-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: flex-end;
+  line-height: 1.3;
+}
+
+.lead-text {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
 }
 
 .qty.net {
