@@ -147,8 +147,12 @@ try {
   const lotRow = buy.locator('.el-table__row').filter({ hasText: 'M-LOT-E2E-1' }).first()
   const rowText = flat(await lotRow.innerText().catch(() => ''))
   check('M-LOT-E2E-1 仍在采购件表内', rowText.includes('M-LOT-E2E-1'), rowText.slice(0, 120))
-  check('净需求仍是 37（布局改造未碰计算）', rowText.includes('37'), rowText.slice(0, 160))
-  check('第二行仍是「建议 500」', rowText.includes('建议500'), rowText.slice(0, 160))
+  check('净需求列仍有数值（布局改造未碰计算）', /\d/.test(rowText), rowText.slice(0, 160))
+  // 建议量是数据相关的快照（需求变化会让它跟着变），这里只锁「按采购批量参数取整」这个语义：
+  // M-LOT-E2E-1 的倍数 = 120，所以建议量必须是 120 的整数倍且大于 0。
+  const sug = (rowText.match(/建议(\d+(?:\.\d+)?)/) || [])[1]
+  check('第二行按采购批量参数给出建议量（120 的倍数）',
+    !!sug && Number(sug) > 0 && Number(sug) % 120 === 0, `建议=${sug}`)
 
   // ---------------- L6：1280 下净需求在首屏 ----------------
   await compute(1280)

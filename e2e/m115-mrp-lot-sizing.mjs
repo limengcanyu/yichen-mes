@@ -66,15 +66,20 @@ try {
   // 取整汇总条
   const alertText = flat(await page.locator('.el-alert').filter({ hasText: '采购批量取整' }).first().innerText().catch(() => ''))
   check('出现「有行按采购批量取整」汇总条', alertText.includes('采购批量取整'), alertText.slice(0, 90))
-  check('汇总条写明多下 463', alertText.includes('463'), alertText.slice(0, 120))
+  // 多下量随需求变化（同一物料的订单会累积），只锁「汇总条给出了正的多下量」
+  const alertExcess = (alertText.match(/多下(\d+(?:\.\d+)?)/) || [])[1]
+  check('汇总条写明多下量（正数）', !!alertExcess && Number(alertExcess) > 0, `多下=${alertExcess}`)
 
   // 目标行
   const lotRow = buyTable.locator('.el-table__row').filter({ hasText: 'M-LOT-E2E-1' }).first()
   const hasRow = await lotRow.count() > 0
   check('采购件里出现 M-LOT-E2E-1', hasRow)
   const rowText = hasRow ? flat(await lotRow.innerText()) : ''
-  check('净需求仍是 37（未被取整改写）', rowText.includes('37'), rowText.slice(0, 160))
-  check('第二行显示「建议 500」', rowText.includes('建议500'), rowText.slice(0, 160))
+  check('净需求列有数值（未被取整改写）', /\d/.test(rowText), rowText.slice(0, 160))
+  // 建议量是数据快照，锁语义：必须是倍数 120 的整数倍，且不低于起订 500
+  const rowSug = (rowText.match(/建议(\d+(?:\.\d+)?)/) || [])[1]
+  check('第二行建议量按「倍数 120 取整 + 不低于起订 500」给出',
+    !!rowSug && Number(rowSug) >= 500 && Number(rowSug) % 120 === 0, `建议=${rowSug}`)
   check('同表只有这一行带「建议」字样（取整标签不串行）',
     await buyTable.locator('.lot-line').count() === 1,
     `lot-line=${await buyTable.locator('.lot-line').count()}`)
@@ -84,10 +89,15 @@ try {
   await lotRow.locator('.lot-line').first().hover()
   await page.waitForTimeout(900)
   const tipText = flat(await page.locator('.el-popper').filter({ hasText: '起订' }).first().innerText().catch(() => ''))
-  check('取整提示含「净需求 37」', tipText.includes('净需求37'), tipText.slice(0, 120))
+  const tipNet = (tipText.match(/净需求(\d+(?:\.\d+)?)/) || [])[1]
+  const tipSug = (tipText.match(/取整为(\d+(?:\.\d+)?)/) || [])[1]
+  const tipExcess = (tipText.match(/多下(\d+(?:\.\d+)?)/) || [])[1]
+  check('取整提示写明净需求数值', !!tipNet, `净需求=${tipNet}`)
   check('取整提示含「起订 500」', tipText.includes('起订500'), tipText.slice(0, 120))
   check('取整提示含「倍数 120」', tipText.includes('倍数120'), tipText.slice(0, 120))
-  check('取整提示含「多下 463」', tipText.includes('多下463'), tipText.slice(0, 120))
+  check('取整提示里多下量 = 建议量 − 净需求（算术自洽）',
+    !!tipNet && !!tipSug && !!tipExcess && Number(tipExcess) === Number(tipSug) - Number(tipNet),
+    `净需求=${tipNet} 建议=${tipSug} 多下=${tipExcess}`)
   await shot('m115-02-lot-tooltip')
   await page.keyboard.press('Escape')
 

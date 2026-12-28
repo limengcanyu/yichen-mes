@@ -129,6 +129,11 @@
     </el-alert>
 
     <el-divider content-position="left">{{ mode === 'net' ? '自制件净需求（需要开工）' : '自制件毛需求（需要开工）' }}</el-divider>
+    <el-alert v-if="mode === 'net' && Number(result.makeLotRoundedCount) > 0" type="info" :closable="false" show-icon
+      class="tip" title="有行按生产批量取整：净需求没变，建议开工量更大">
+      {{ result.makeLotRoundedCount }} 行按物料的「最小生产量 / 生产舍入倍数」向上取整（先按倍数、再抬到最小生产量），
+      合计比净需求多产 <b>{{ fmt(result.makeLotExcessTotal) }}</b>。落单按<b>建议开工量</b>生成工单。
+    </el-alert>
     <el-table :data="makeRows" :row-key="rowKey" v-loading="loading" border size="small" empty-text="没有自制件需求">
       <el-table-column label="物料" min-width="190">
         <template #default="{ row }">
@@ -166,7 +171,13 @@
           </template>
         </el-table-column>
         <el-table-column label="净需求" width="92" align="right">
-          <template #default="{ row }"><span class="qty net">{{ fmt(row.netQty) }}</span></template>
+          <template #default="{ row }">
+            <span class="qty net">{{ fmt(row.netQty) }}</span>
+            <!-- M117：自制件的建议开工量单独一行（按最小生产量/舍入倍数取整），与采购侧同构 -->
+            <el-tooltip v-if="row.lotSizeRounded" placement="top" :content="makeLotTip(row)">
+              <div class="lot-line">建议 {{ fmt(row.lotSizingQty) }}</div>
+            </el-tooltip>
+          </template>
         </el-table-column>
         <el-table-column label="状态" width="72" align="center">
           <template #default="{ row }">
@@ -293,6 +304,8 @@
         建议下单日 = 需求日 − 采购提前期（来自 ERP 物料主数据），只对<b>有缺口的采购件</b>标「已过 / 临近」；
         已满足的行仍显示日期，但不标色——不买就没有「该动手」的意义。
         自制件不给建议开工日：开工时机由排程页倒排计算，MRP 只负责算缺多少。
+        建议下单/开工量 = 净需求按批量参数向上取整（采购件认「最小起订量/整箱倍数」，自制件认「最小生产量/生产舍入倍数」），
+        净需求<b>不改写</b>——取整只进建议量，多买/多产的部分单独展示。
       </template>
     </div>
 
@@ -506,6 +519,16 @@ const lotTip = (row: any) => {
   return parts.join('，')
 }
 
+/** 生产批量取整提示（M117）：与采购侧同构，但参数换成「最小生产量 / 舍入倍数」 */
+const makeLotTip = (row: any) => {
+  const parts = [`净需求 ${fmt(row.netQty)}`]
+  if (Number(row.minProductionQty)) parts.push(`最小生产 ${fmt(row.minProductionQty)}`)
+  if (Number(row.productionRounding)) parts.push(`舍入 ${fmt(row.productionRounding)}`)
+  parts.push(`按生产批量取整为 ${fmt(row.lotSizingQty)}`)
+  if (Number(row.lotExcessQty) > 0) parts.push(`多产 ${fmt(row.lotExcessQty)}`)
+  return parts.join('，')
+}
+
 /** 同一物料按交期拆行后 materialId 会重复：复合 key，否则 Element Plus 会复用错行 */
 const rowKey = (row: any) => `${row.materialId}@${row.earliestDate || ''}`
 
@@ -544,7 +567,7 @@ function exportCsv() {
     // M116：页面把供给三列与提前期并进一格，导出必须反过来拆细——导出是分析入口，
     // 「哪天该下单、还有多少没到」在页面上只能靠 tooltip 看，落到 CSV 里得有独立列。
     ? ['类型', '物料编码', '物料名称', '需求日', '单位', '毛需求', '安全库存', '可用库存', '可用已计划',
-       '可用在途/在制', '后续到货', '净需求', '建议下单量', '多下', '建议下单日', '提前期(天)', '状态', '来源订单']
+       '可用在途/在制', '后续到货', '净需求', '建议下单/开工量', '多下', '建议下单日', '提前期(天)', '状态', '来源订单']
     : ['类型', '物料编码', '物料名称', '单位', '毛需求', '层级', '需求日', '来源订单', '展开路径']
   const rows = allLines.value.map((row: any) => {
     if (!net) {
@@ -562,7 +585,8 @@ function exportCsv() {
       : Number(row.netQty) > 0 ? '缺口' : '满足'
     return [row.kind, row.materialCode, row.materialName, row.unit, row.demandQty,
       row.safetyStockQty ?? 0, row.stockQty ?? '', planned ?? '', supply ?? '', later, row.netQty ?? '',
-      row.lotSizeRounded ? row.lotSizingQty ?? '' : '', row.lotSizeRounded ? row.lotExcessQty ?? '' : '',
+      // M117：自制件也填建议开工量，两类件都用 lotSizingQty（语义统一为「本次动手的量」）
+      row.lotSizingQty ?? '', row.lotSizeRounded ? row.lotExcessQty ?? '' : '',
       orderDate, lead, state,
       row.earliestDate || '', (row.orderNos || []).join('、')]
   })
@@ -585,6 +609,7 @@ async function confirmRelease() {
       fenceText
       + `将生成 ${makeCount} 张工单草稿`
       + (buyCount ? `、1 张请购单（${buyCount} 行，采购件按建议下单量）` : '')
+      + '（自制工单按建议开工量，采购按建议下单量）'
       + '。工单只到草稿态，下达与排程请到工单页处理。',
       '确认落单', { type: 'warning', confirmButtonText: '落单', cancelButtonText: '取消' })
   } catch {
