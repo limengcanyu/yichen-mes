@@ -504,8 +504,8 @@ public class MrpPlanServiceImpl implements MrpPlanService {
                 BigDecimal safetyAdd = i == 0 ? safe : BigDecimal.ZERO;
                 row.setSafetyStockQty(safetyAdd);
                 fillRow(row, pool, safetyAdd, false, false);
-                // 自制件不参与采购批量取整（M115）：建议量 = 净需求
-                applyLotSizing(row, null);
+                // 自制件用生产两参取整（M117）；采购两参不参与，两者的字段各管一边
+                applyLotSizing(row, lotParams.get(materialId), true);
                 if (row.getNetQty().signum() > 0) {
                     shortage++;
                 } else {
@@ -547,7 +547,7 @@ public class MrpPlanServiceImpl implements MrpPlanService {
                 BigDecimal safetyAdd = i == 0 ? safe : BigDecimal.ZERO;
                 row.setSafetyStockQty(safetyAdd);
                 fillRow(row, pool, safetyAdd, true, result.isInTransitDated());
-                applyLotSizing(row, lot);
+                applyLotSizing(row, lot, false);
 
                 row.setLeadTimeDays(lead);
                 // 建议下单日照算照显示；三态只在「真的有缺口」时才判定（已满足的行标红没有行动意义）
@@ -582,10 +582,11 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         result.setPlannedCount(plannedMaterials.size());
         result.setLateOrderCount(lateOrder);
         result.setLeadTimeMissingCount(leadTimeMissing);
-        // 批量取整（M115）：只统计「真的被取整」的采购行，多下量给页面做提示
+        // 批量取整：只统计「真的被取整」的行，且采购/自制分开计（M117）——
+        // 采购多买量与自制多产量语义不同，页面是两段文案，合并成一个数就没法说清
         int lotRounded = 0;
         BigDecimal lotExcess = BigDecimal.ZERO;
-        for (MrpLine line : concat(makes, buys)) {
+        for (MrpLine line : buys) {
             if (!Boolean.TRUE.equals(line.getLotSizeRounded())) {
                 continue;
             }
@@ -596,6 +597,19 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         }
         result.setLotRoundedCount(lotRounded);
         result.setLotExcessTotal(lotExcess);
+        int makeRounded = 0;
+        BigDecimal makeExcess = BigDecimal.ZERO;
+        for (MrpLine line : makes) {
+            if (!Boolean.TRUE.equals(line.getLotSizeRounded())) {
+                continue;
+            }
+            makeRounded++;
+            if (line.getLotExcessQty() != null) {
+                makeExcess = makeExcess.add(line.getLotExcessQty());
+            }
+        }
+        result.setMakeLotRoundedCount(makeRounded);
+        result.setMakeLotExcessTotal(makeExcess);
         // 围栏只做统计：净需求数值不受影响（远期缺口照常显示），围栏在落单入口生效
         LocalDate fenceEnd = fenceDays > 0 ? LocalDate.now().plusDays(fenceDays) : null;
         int fenced = 0;
@@ -640,7 +654,10 @@ public class MrpPlanServiceImpl implements MrpPlanService {
     }
 
     /**
-     * 批量取整（M115）：算建议下单量 {@code lotSizingQty}，<b>不动</b> {@code netQty}。
+     * 批量取整（M115 采购 / M117 自制）：算建议下单/开工量 {@code lotSizingQty}，<b>不动</b> {@code netQty}。
+     *
+     * <p>{@code make=true} 时用 {@code minProductionQty/productionRounding}（产线最小批量），
+     * {@code false} 时用 {@code minOrderQty/orderMultiple}（供应商起订/整箱）——两套字段不复用。
      *
      * <p>取整顺序：<b>先按倍数向上取整，再抬到最小起订量</b>——
      * 需求 37、MOQ 500、倍数 300 → 300 → 500；反序会得 600（比供应商要求的还多）。
@@ -648,7 +665,7 @@ public class MrpPlanServiceImpl implements MrpPlanService {
      * <p>三条边界：① {@code netQty=null}（供给未知）不给建议；② 净需求 0 时建议量也是 0，
      * <b>不能因为 MOQ 500 就把「已满足」的行报成 500</b>；③ {@code param=null}（自制件）建议量 = 净需求。
      */
-    private void applyLotSizing(MrpLine row, LotParam param) {
+    private void applyLotSizing(MrpLine row, LotParam param, boolean make) {
         BigDecimal net = row.getNetQty();
         if (net == null) {
             return;
@@ -659,18 +676,24 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             row.setLotExcessQty(BigDecimal.ZERO);
             return;
         }
+        // 只取本类件的那一对参数：采购认 minOrderQty/orderMultiple，自制认 minProductionQty/productionRounding
+        BigDecimal floor = make ? param.minProductionQty() : param.minOrderQty();
+        BigDecimal multiple = make ? param.productionRounding() : param.orderMultiple();
         BigDecimal qty = net;
-        BigDecimal multiple = param.orderMultiple();
         if (multiple != null && multiple.signum() > 0) {
             qty = qty.divide(multiple, 0, RoundingMode.CEILING).multiply(multiple);
         }
-        BigDecimal moq = param.minOrderQty();
-        if (moq != null && moq.signum() > 0 && qty.compareTo(moq) < 0) {
-            qty = moq;
+        if (floor != null && floor.signum() > 0 && qty.compareTo(floor) < 0) {
+            qty = floor;
         }
         // 原样回显：0 视为未设置，回 null 让页面显示「—」而不是「起订 0」
-        row.setMinOrderQty(moq != null && moq.signum() > 0 ? moq : null);
-        row.setOrderMultiple(multiple != null && multiple.signum() > 0 ? multiple : null);
+        if (make) {
+            row.setMinProductionQty(floor != null && floor.signum() > 0 ? floor : null);
+            row.setProductionRounding(multiple != null && multiple.signum() > 0 ? multiple : null);
+        } else {
+            row.setMinOrderQty(floor != null && floor.signum() > 0 ? floor : null);
+            row.setOrderMultiple(multiple != null && multiple.signum() > 0 ? multiple : null);
+        }
         row.setLotSizingQty(qty);
         row.setLotSizeRounded(qty.compareTo(net) != 0);
         row.setLotExcessQty(qty.subtract(net));
@@ -899,8 +922,10 @@ public class MrpPlanServiceImpl implements MrpPlanService {
     }
 
     /**
-     * 批量参数（M115）：最小起订量 / 整箱倍数的同步镜像，<b>0 表示不设</b>（不回 null 进 map，
-     * 否则「0 与未同步」分不清；两者都不设时 map 里没有该物料，取整直接跳过）。
+     * 批量参数（M115 采购两参 + M117 生产两参）：同步镜像，<b>0 表示不设</b>（不回 null 进 map，
+     * 否则「0 与未同步」分不清；四项都不设时 map 里没有该物料，取整直接跳过）。
+     *
+     * <p>一次查齐四列：采购行只读前两项、自制行只读后两项，省一次查询也不给调用方选错的机会。
      */
     private Map<Long, LotParam> queryLotParams(List<Long> materialIds) {
         if (materialIds.isEmpty()) {
@@ -908,7 +933,8 @@ public class MrpPlanServiceImpl implements MrpPlanService {
         }
         List<Material> rows = materialMapper.selectList(Wrappers.<Material>lambdaQuery()
                 .in(Material::getErpMaterialId, materialIds)
-                .select(Material::getErpMaterialId, Material::getMinOrderQty, Material::getOrderMultiple));
+                .select(Material::getErpMaterialId, Material::getMinOrderQty, Material::getOrderMultiple,
+                        Material::getMinProductionQty, Material::getProductionRounding));
         Map<Long, LotParam> map = new HashMap<>();
         for (Material m : rows) {
             if (m.getErpMaterialId() == null) {
@@ -916,15 +942,21 @@ public class MrpPlanServiceImpl implements MrpPlanService {
             }
             BigDecimal moq = m.getMinOrderQty() == null ? BigDecimal.ZERO : m.getMinOrderQty();
             BigDecimal multiple = m.getOrderMultiple() == null ? BigDecimal.ZERO : m.getOrderMultiple();
-            if (moq.signum() > 0 || multiple.signum() > 0) {
-                map.put(m.getErpMaterialId(), new LotParam(moq, multiple));
+            BigDecimal minMake = m.getMinProductionQty() == null ? BigDecimal.ZERO : m.getMinProductionQty();
+            BigDecimal rounding = m.getProductionRounding() == null ? BigDecimal.ZERO : m.getProductionRounding();
+            if (moq.signum() > 0 || multiple.signum() > 0 || minMake.signum() > 0 || rounding.signum() > 0) {
+                map.put(m.getErpMaterialId(), new LotParam(moq, multiple, minMake, rounding));
             }
         }
         return map;
     }
 
-    /** 批量参数（M115）：{@code 0} = 不设；{@code null} 只出现在「该物料没有任何批量参数」时（map 里直接没有） */
-    private record LotParam(BigDecimal minOrderQty, BigDecimal orderMultiple) {
+    /**
+     * 批量参数（M115 采购 / M117 生产）：四项都 {@code 0 = 不设}；
+     * 四项全不设时 map 里根本没有该物料（{@code param=null} → 建议量 = 净需求）。
+     */
+    private record LotParam(BigDecimal minOrderQty, BigDecimal orderMultiple,
+                            BigDecimal minProductionQty, BigDecimal productionRounding) {
     }
 
     /**

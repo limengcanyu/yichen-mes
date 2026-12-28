@@ -144,6 +144,9 @@ public class MaterialSyncService {
         // 批量参数 null 归 0（M115）：列 NOT NULL，且「改成不设」必须能真的写入 0（ERP 坑 16 同源）
         target.setMinOrderQty(dto.getMinOrderQty() == null ? BigDecimal.ZERO : dto.getMinOrderQty());
         target.setOrderMultiple(dto.getOrderMultiple() == null ? BigDecimal.ZERO : dto.getOrderMultiple());
+        // 生产两参同样 null 归 0（M117）：与采购两参各管一边，不能借用对方的默认值
+        target.setMinProductionQty(dto.getMinProductionQty() == null ? BigDecimal.ZERO : dto.getMinProductionQty());
+        target.setProductionRounding(dto.getProductionRounding() == null ? BigDecimal.ZERO : dto.getProductionRounding());
         // 提前期 null 归 0：列 NOT NULL，且 updateById 跳过 null 会让清空操作失效、旧值残留
         target.setLeadTimeDays(dto.getLeadTimeDays() == null ? 0 : dto.getLeadTimeDays());
         // 追踪方式 null 归 NONE：列 NOT NULL，且 updateById 跳过 null 会让「改回 NONE」失效（ERP 坑 16 同源）

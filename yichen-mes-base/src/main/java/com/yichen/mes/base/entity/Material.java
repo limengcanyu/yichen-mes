@@ -74,6 +74,21 @@ public class Material extends BaseEntity {
      */
     private BigDecimal orderMultiple;
 
+    /**
+     * 最小生产量（ERP {@code base_material.min_production_qty} 的同步镜像，M117，对标 SAP MARC-MINLOS）。
+     *
+     * <p><b>0 = 不设下限</b>；MRP 自制件的建议开工量 = max(向上取整到生产舍入倍数, 本值)，只对自制件生效。
+     */
+    private BigDecimal minProductionQty;
+
+    /**
+     * 生产舍入倍数（ERP {@code base_material.production_rounding} 的同步镜像，M117，对标 SAP MARC-LOSFX）。
+     *
+     * <p><b>0 = 不取整</b>；取整发生在抬到 {@link #minProductionQty} <b>之前</b>——
+     * 与采购侧的两参是两套独立字段：同一物料起订 500、生产最小 20 是正常配置，不复用。
+     */
+    private BigDecimal productionRounding;
+
     /** ERP 侧 updated_time，增量同步水位 */
     private LocalDateTime erpUpdatedTime;
 

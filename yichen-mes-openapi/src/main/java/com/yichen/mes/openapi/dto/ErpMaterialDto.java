@@ -40,6 +40,12 @@ public class ErpMaterialDto {
     /** 整箱倍数（ERP base_material.order_multiple，M115）：0 = 不取整；先取整再抬 MOQ */
     private BigDecimal orderMultiple;
 
+    /** 最小生产量（ERP base_material.min_production_qty，M117）：0 = 不设；自制件取整用 */
+    private BigDecimal minProductionQty;
+
+    /** 生产舍入倍数（ERP base_material.production_rounding，M117）：0 = 不取整；先取整再抬最小生产量 */
+    private BigDecimal productionRounding;
+
     /** 追踪方式（ERP base_material.tracking，M65 起）：NONE / LOT / SERIAL，M66 用来判断完工要不要逐台给号 */
     private String tracking;
 

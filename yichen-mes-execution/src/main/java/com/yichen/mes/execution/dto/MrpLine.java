@@ -175,4 +175,16 @@ public class MrpLine {
 
     /** 多下的量 = {@code lotSizingQty − netQty}（用户要能看出「这单是为凑整箱，不是需求涨了」） */
     private BigDecimal lotExcessQty;
+
+    // ---------------- 生产批量（M117） ----------------
+
+    /**
+     * 最小生产量（ERP {@code base_material.min_production_qty} 的同步镜像，原样回显）：0 = 不设。
+     *
+     * <p>只对自制件有值；采购件恒为 null（采购批量是另一套字段，M115 已定「不复用」）。
+     */
+    private BigDecimal minProductionQty;
+
+    /** 生产舍入倍数（ERP {@code base_material.production_rounding} 的同步镜像，原样回显）：0 = 不取整 */
+    private BigDecimal productionRounding;
 }

@@ -133,6 +133,23 @@ public class MrpResult {
      */
     private BigDecimal lotExcessTotal = BigDecimal.ZERO;
 
+    // ---------------- 生产批量（M117） ----------------
+
+    /**
+     * 被生产批量（最小生产量 / 舍入倍数）取整过的自制行数。
+     *
+     * <p>与 {@link #lotRoundedCount} 分开计数：两类件的取整依据不同（供应商起订 vs 产线最小批量），
+     * 合成一个数会让页面「采购多买 X、自制多产 Y」的说法无从下手。
+     */
+    private Integer makeLotRoundedCount = 0;
+
+    /**
+     * 自制件取整多产的数量合计 = Σ({@code lotSizingQty − netQty})，只统计自制行。
+     *
+     * <p>采购侧的多买量在 {@link #lotExcessTotal}，两个数语义不同不能相加。
+     */
+    private BigDecimal makeLotExcessTotal = BigDecimal.ZERO;
+
     // ---------------- 需求池（M25） ----------------
 
     /** 窗口内生效的预测行数（不冲销前） */

@@ -304,13 +304,14 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
             wo.setProductMaterialId(line.getMaterialId());
             wo.setBomId(line.getBomId());
             wo.setRoutingId(line.getRoutingId());
-            wo.setPlanQty(line.getNetQty());
+            // M117：工单量用建议开工量（生产批量取整后），净需求仍原样留在明细上
+            BigDecimal makeOrderQty = orderQty(line);
+            wo.setPlanQty(makeOrderQty);
             // 只写交期：plan_start/end 归排程回写，建单写死会让排程自我参照
             wo.setDueTime(line.getEarliestDate().atTime(DUE_TIME));
             wo.setSourceType("MRP");
             wo.setSourceOrderNo(docNo);
-            wo.setRemark("MRP 落单 " + docNo + "，净需求 " + num(line.getNetQty())
-                    + " @ " + line.getEarliestDate());
+            wo.setRemark(makeLotRemark(line, makeOrderQty, "MRP 落单 " + docNo));
             WorkOrder created = workOrderService.create(wo);
 
             MrpMakeOrder mo = new MrpMakeOrder();
@@ -319,11 +320,11 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
             mo.setMaterialName(line.getMaterialName());
             mo.setWorkOrderId(created.getId());
             mo.setWorkOrderNo(created.getDocNo());
-            mo.setQuantity(line.getNetQty());
+            mo.setQuantity(makeOrderQty);
             mo.setDueDate(line.getEarliestDate());
             result.getMakeOrders().add(mo);
             workOrderNos.add(created.getDocNo());
-            makeQty = makeQty.add(line.getNetQty());
+            makeQty = makeQty.add(makeOrderQty);
         }
 
         BigDecimal buyQty = BigDecimal.ZERO;
@@ -454,7 +455,8 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
     }
 
     /**
-     * 实际下单量（M115）：采购件用批量取整后的 {@code lotSizingQty}，自制件 / 无建议时回退净需求。
+     * 实际下单/开工量（M115 采购、M117 自制）：两类件都用批量取整后的 {@code lotSizingQty}，
+     * 无建议（旧快照 / 供给未知 / 净需求为 0）时回退净需求。
      *
      * <p>回退是给「旧快照 / 供给未知」留的兜底：{@code lotSizingQty} 为 null 时不能凭空造一个量。
      */
@@ -464,6 +466,30 @@ public class MrpReleaseServiceImpl implements MrpReleaseService {
             return lot;
         }
         return line.getNetQty();
+    }
+
+    /**
+     * 自制工单的备注（M117）：取整过就写明「净需求 37，按生产批量（最小 20 / 舍入 10）取整为 40」。
+     *
+     * <p>与采购侧的 {@link #lotRemark} 同理：工单量比 MRP 净需求大时不说明，车间会当成需求算错。
+     */
+    private static String makeLotRemark(MrpLine line, BigDecimal qty, String prefix) {
+        StringBuilder sb = new StringBuilder(prefix).append("，净需求 ").append(num(line.getNetQty()));
+        if (Boolean.TRUE.equals(line.getLotSizeRounded())) {
+            sb.append("，按生产批量（");
+            boolean hasMin = line.getMinProductionQty() != null;
+            if (hasMin) {
+                sb.append("最小 ").append(num(line.getMinProductionQty()));
+            }
+            if (line.getProductionRounding() != null) {
+                if (hasMin) {
+                    sb.append(" / ");
+                }
+                sb.append("舍入 ").append(num(line.getProductionRounding()));
+            }
+            sb.append("）取整为 ").append(num(qty));
+        }
+        return sb.append(" @ ").append(line.getEarliestDate()).toString();
     }
 
     /**
