@@ -51,6 +51,11 @@ public class WorkOrderCompletedHandler {
         // WorkOrder.producedQty 仍是末工序合格数这个事实，扣减只发生在本 handler，报表口径不漂。
         BigDecimal subcontractReceived = payload.getSubcontractReceivedQty() == null
                 ? BigDecimal.ZERO : payload.getSubcontractReceivedQty();
+        if (producedQty.compareTo(BigDecimal.ZERO) <= 0) {
+            // 老口径：没报工就没有产出，不入库也不发事件（先于仓库配置校验，缺配置不该拦成 DEAD）
+            log.warn("工单 {} 产出数量为 0，跳过 ERP 入库", payload.getDocNo());
+            return "产出数量为 0，跳过入库";
+        }
         BigDecimal quantity = producedQty.subtract(subcontractReceived);
         if (quantity.compareTo(BigDecimal.ZERO) <= 0) {
             // 整单委外：产出 10、委外已收 10 → 不再入库，也不发事件给 ERP（否则同一批成品双入账）
