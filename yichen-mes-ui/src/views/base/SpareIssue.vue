@@ -25,33 +25,33 @@
     </div>
 
     <el-table :data="records" v-loading="loading" border>
-      <el-table-column prop="docNo" label="单号" width="160" />
-      <el-table-column label="设备" min-width="180" show-overflow-tooltip>
+      <el-table-column prop="docNo" label="单号" width="150" show-overflow-tooltip />
+      <el-table-column label="设备" min-width="130" show-overflow-tooltip>
         <template #default="{ row }">{{ row.equipmentCode }} {{ row.equipmentName }}</template>
       </el-table-column>
-      <el-table-column label="关联任务" width="150">
+      <el-table-column label="关联任务" width="140" show-overflow-tooltip>
         <template #default="{ row }">{{ row.maintTaskNo || '—' }}</template>
       </el-table-column>
-      <el-table-column label="行数" width="80" align="center">
+      <el-table-column label="行数" width="64" align="center">
         <template #default="{ row }">{{ row.lineCount ?? 0 }}</template>
       </el-table-column>
-      <el-table-column label="已出库" width="100" align="center">
+      <el-table-column label="已出库" width="84" align="center">
         <template #default="{ row }">{{ row.issuedCount ?? 0 }}/{{ row.lineCount ?? 0 }}</template>
       </el-table-column>
-      <el-table-column label="成本" width="120" align="right">
+      <el-table-column label="成本" width="104" align="right">
         <template #default="{ row }">{{ row.totalAmount == null ? '—' : money(row.totalAmount) }}</template>
       </el-table-column>
-      <el-table-column label="状态" width="100" align="center">
+      <el-table-column label="状态" width="84" align="center">
         <template #default="{ row }">
           <el-tag size="small" :type="row.status === 'ISSUED' ? 'success' : 'info'">
             {{ row.status === 'ISSUED' ? '已出库' : '草稿' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="创建时间" width="160">
+      <el-table-column label="创建时间" width="150" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.createdTime || '').replace('T', ' ').slice(0, 16) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="230" fixed="right">
+      <el-table-column label="操作" width="224" fixed="right" class-name="col-actions">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">明细</el-button>
           <el-button v-if="row.status === 'DRAFT'" link type="primary" @click="openEdit(row)">编辑</el-button>

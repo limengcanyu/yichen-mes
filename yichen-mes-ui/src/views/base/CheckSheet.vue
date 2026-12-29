@@ -55,7 +55,7 @@
       <el-table-column label="提交时间" width="130" align="center">
         <template #default="{ row }">{{ shortTime(row.submittedAt) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="170" fixed="right">
+      <el-table-column label="操作" width="120" fixed="right" class-name="col-actions">
         <template #default="{ row }">
           <el-button v-if="row.status === 'DRAFT'" link type="primary" @click="open(row, true)">填写</el-button>
           <el-button v-else link type="primary" @click="open(row, false)">查看</el-button>

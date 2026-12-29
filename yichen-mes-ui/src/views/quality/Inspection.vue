@@ -11,7 +11,7 @@
             <template #default="{ row }">{{ typeLabel(row.inspectionType) }}</template>
           </el-table-column>
           <el-table-column prop="batchNo" label="受检批次" min-width="120" />
-          <el-table-column prop="sampleQty" label="抽样数" width="80" />
+          <el-table-column prop="sampleQty" label="抽样数" width="80" align="right" />
           <el-table-column prop="result" label="判定" width="90">
             <template #default="{ row }">
               <el-tag v-if="row.result" :type="resultType(row.result)" size="small">{{ resultLabel(row.result) }}</el-tag>
@@ -23,7 +23,7 @@
               <el-tag :type="orderStatusType(row.status)" size="small">{{ orderStatusLabel(row.status) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="330" fixed="right">
+          <el-table-column label="操作" width="330" fixed="right" class-name="col-actions">
             <template #default="{ row }">
               <el-button v-if="row.status === 'CREATED'" link type="primary" @click="act(row, 'start')">开始</el-button>
               <el-button v-if="row.status === 'IN_PROGRESS'" link type="primary" @click="openItems(row)">检验项</el-button>
@@ -41,7 +41,7 @@
         <el-table :data="ncrs" v-loading="ncrLoading" border>
           <el-table-column prop="docNo" label="NCR单号" min-width="150" />
           <el-table-column prop="defectCode" label="缺陷代码" min-width="120" />
-          <el-table-column prop="qty" label="数量" width="80" />
+          <el-table-column prop="qty" label="数量" width="80" align="right" />
           <el-table-column prop="disposition" label="处置" width="110">
             <template #default="{ row }">{{ dispositionLabel(row.disposition) }}</template>
           </el-table-column>
@@ -50,7 +50,7 @@
               <el-tag :type="ncrStatusType(row.status)" size="small">{{ ncrStatusLabel(row.status) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="340" fixed="right">
+          <el-table-column label="操作" width="340" fixed="right" class-name="col-actions">
             <template #default="{ row }">
               <el-button v-if="row.status === 'OPEN'" link type="primary" @click="ncrAct(row, 'review')">提交评审</el-button>
               <el-button v-if="row.status === 'REVIEWING'" link type="primary" @click="openProcess(row)">评审通过</el-button>
@@ -129,7 +129,7 @@
     </el-dialog>
 
     <!-- NCR 处置/驳回/关联复检 -->
-    <el-dialog v-model="ncrDialog" :title="ncrDialogTitle" width="420px">
+    <el-dialog v-model="ncrVisible" :title="ncrDialogTitle" width="420px">
       <el-form :model="ncrForm" label-width="100px">
         <template v-if="ncrDialog === 'process'">
           <el-form-item label="处置方式">
@@ -159,7 +159,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { inspectionApi, ncrApi } from '@/api/quality'
 
@@ -190,6 +190,12 @@ const judgeVisible = ref(false)
 const judgeForm = reactive<any>({ result: 'PASS', concessionApproverId: null, concessionReason: '' })
 
 const ncrDialog = ref('')
+/** el-dialog 的 v-model 必须是布尔；ncrDialog 是 ''/process/reject/reinspect 模式串，
+ *  直接绑定会让初始空串被当成“打开”，渲染出无标题无内容的空弹窗，故用计算属性收口 */
+const ncrVisible = computed({
+  get: () => ncrDialog.value !== '',
+  set: (visible: boolean) => { if (!visible) ncrDialog.value = '' }
+})
 const ncrDialogTitle = ref('')
 const currentNcr = ref<Ncr | null>(null)
 const ncrForm = reactive<any>({ disposition: 'REWORK', reviewerId: '', opinion: '', inspectionOrderId: null })

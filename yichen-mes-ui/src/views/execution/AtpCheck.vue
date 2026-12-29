@@ -341,8 +341,8 @@ async function check() {
       }))
     })
     Object.assign(result, { mode: '', horizon: {}, lines: [], notes: [] }, data)
-  } catch (e: any) {
-    ElMessage.error(e?.message || '计算失败')
+  } catch {
+    // 错误文案由 request 拦截器统一弹出，这里只需结束 loading
   } finally {
     loading.value = false
   }
@@ -422,9 +422,9 @@ async function loadSales() {
   try {
     const data: any = await atpApi.openItems()
     salesRows.value = (data || []).map((r: any) => ({ ...r, calc: null, calculating: false, writing: false }))
-  } catch (e: any) {
-    // ERP 不可用时后端返回 40001，这里必须显示出来：空表会被读成「订单都交完了」
-    ElMessage.error(e?.message || '拉取待交销售行失败')
+  } catch {
+    // 错误文案（含 ERP 不可用 40001）由 request 拦截器统一弹出；
+    // 这里仍清空表格，避免请求失败留下的空表被误读成「订单都交完了」
     salesRows.value = []
   } finally {
     salesLoading.value = false
@@ -443,8 +443,8 @@ async function calcOne(row: any) {
     })
     row.calc = (data.lines || [])[0] || null
     if (row.calc && !row.calc.feasible) ElMessage.warning(`${row.orderNo}：窗口内给不出交期`)
-  } catch (e: any) {
-    ElMessage.error(e?.message || '计算失败')
+  } catch {
+    // 错误文案由 request 拦截器统一弹出，这里只需结束 loading
   } finally {
     row.calculating = false
   }

@@ -13,11 +13,11 @@
     </div>
 
     <el-table :data="records" v-loading="loading" border>
-      <el-table-column prop="code" label="设备编码" min-width="140" show-overflow-tooltip />
-      <el-table-column prop="name" label="设备名称" min-width="180" show-overflow-tooltip />
-      <el-table-column prop="model" label="型号" min-width="120" show-overflow-tooltip />
-      <el-table-column prop="vendor" label="厂商" min-width="130" show-overflow-tooltip />
-      <el-table-column label="所属工位" min-width="150" show-overflow-tooltip>
+      <el-table-column prop="code" label="设备编码" min-width="130" show-overflow-tooltip />
+      <el-table-column prop="name" label="设备名称" min-width="150" show-overflow-tooltip />
+      <el-table-column prop="model" label="型号" min-width="100" show-overflow-tooltip />
+      <el-table-column prop="vendor" label="厂商" min-width="110" show-overflow-tooltip />
+      <el-table-column label="所属工位" min-width="120" show-overflow-tooltip>
         <template #default="{ row }">{{ stationLabel(row.stationId) }}</template>
       </el-table-column>
       <el-table-column label="状态" width="110">
@@ -25,10 +25,10 @@
           <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="工作日历" min-width="140" show-overflow-tooltip>
+      <el-table-column label="工作日历" min-width="120" show-overflow-tooltip>
         <template #default="{ row }">{{ calendarLabel(row.calendarId) }}</template>
       </el-table-column>
-      <el-table-column label="目标 OEE / 可用性" width="140" align="center">
+      <el-table-column label="目标 OEE / 可用性" width="130" align="center" show-overflow-tooltip>
         <template #default="{ row }">{{ targetLabel(row.oeeTarget, row.availabilityTarget) }}</template>
       </el-table-column>
       <el-table-column label="操作" width="100" fixed="right">

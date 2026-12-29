@@ -16,25 +16,27 @@
     </div>
 
     <el-table :data="records" v-loading="loading" border>
-      <el-table-column prop="docNo" label="领料单号" min-width="170" />
-      <el-table-column prop="workOrderDocNo" label="工单号" min-width="170" />
-      <el-table-column label="来源" width="100">
+      <el-table-column prop="docNo" label="领料单号" width="150" show-overflow-tooltip />
+      <el-table-column prop="workOrderDocNo" label="工单号" width="150" show-overflow-tooltip />
+      <el-table-column label="来源" width="72">
         <template #default="{ row }">
           <el-tag v-if="row.issueType === 'BACKFLUSH'" type="warning" size="small">倒冲</el-tag>
           <span v-else>手工</span>
         </template>
       </el-table-column>
-      <el-table-column prop="status" label="状态" width="110">
+      <el-table-column prop="status" label="状态" width="88">
         <template #default="{ row }">
           <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="发料时间" min-width="160">
+      <el-table-column label="发料时间" width="166" show-overflow-tooltip>
         <template #default="{ row }">{{ fmtTime(row.issueTime) }}</template>
       </el-table-column>
-      <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
-      <el-table-column prop="createdTime" label="创建时间" min-width="170" />
-      <el-table-column label="操作" width="250" fixed="right">
+      <el-table-column prop="remark" label="备注" min-width="120" show-overflow-tooltip />
+      <el-table-column prop="createdTime" label="创建时间" width="166" show-overflow-tooltip>
+        <template #default="{ row }">{{ formatDateTime(row.createdTime) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="224" fixed="right" class-name="col-actions">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
           <el-button v-if="row.status === 'DRAFT'" link type="primary" @click="openEdit(row)">编辑</el-button>
@@ -156,24 +158,24 @@
       </el-descriptions>
       <el-table :data="detail?.lines || []" border size="small" class="detail-table"
         :summary-method="costSummary" show-summary>
-        <el-table-column prop="lineNo" label="行号" width="55" />
+        <el-table-column prop="lineNo" label="行号" width="55" align="center" />
         <el-table-column prop="materialCode" label="物料编码" width="115" />
-        <el-table-column prop="requiredQty" label="需求量" width="80" />
-        <el-table-column prop="issueQty" label="实发量" width="80" />
-        <el-table-column prop="batchNo" label="批次号" min-width="130" />
+        <el-table-column prop="requiredQty" label="需求量" width="80" align="right" />
+        <el-table-column prop="issueQty" label="实发量" width="80" align="right" />
+        <el-table-column prop="batchNo" label="批次号" min-width="130" show-overflow-tooltip />
         <el-table-column label="序列号" min-width="170" show-overflow-tooltip>
           <template #default="{ row }">{{ row.serialNos ? row.serialNos : '-' }}</template>
         </el-table-column>
-        <el-table-column label="已退" width="65">
+        <el-table-column label="已退" width="65" align="right">
           <template #default="{ row }">{{ row.returnedQty ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="已报废" width="75">
+        <el-table-column label="已报废" width="75" align="right">
           <template #default="{ row }">{{ row.scrappedQty ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="可处理" width="75">
+        <el-table-column label="可处理" width="75" align="right">
           <template #default="{ row }">{{ returnableOf(row) }}</template>
         </el-table-column>
-        <el-table-column label="成本（已发 / 已退）" width="150">
+        <el-table-column label="成本（已发 / 已退）" width="150" align="right">
           <template #default="{ row }">
             <div v-if="hasCost(row)" class="cost-cell">
               <div>{{ money(row.issuedCostAmount) }}</div>
@@ -245,17 +247,17 @@
       <el-alert v-if="returnForm.issueType === 'BACKFLUSH'" type="warning" :closable="false" show-icon
         title="倒冲单退料 = 确认实际少耗：减少净耗用与 ERP 成本，同时释放倒冲额度（未清缺口会拦完工）；要作废整次倒冲请整单红冲。" class="mb12" />
       <el-table :data="returnForm.lines" border size="small">
-        <el-table-column prop="materialCode" label="物料编码" min-width="130" />
-        <el-table-column prop="batchNo" label="批次号" min-width="170">
+        <el-table-column prop="materialCode" label="物料编码" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="batchNo" label="批次号" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">{{ row.batchNo || '无批次' }}</template>
         </el-table-column>
-        <el-table-column label="已发" width="100">
+        <el-table-column label="已发" width="68" align="right">
           <template #default="{ row }">{{ row.issueQty }}</template>
         </el-table-column>
-        <el-table-column label="可退" width="100">
+        <el-table-column label="可退" width="68" align="right">
           <template #default="{ row }">{{ row.returnable }}</template>
         </el-table-column>
-        <el-table-column label="退料数量" width="150">
+        <el-table-column label="退料数量" width="132">
           <template #default="{ row }">
             <el-select v-if="row.serialOptions" v-model="row.serials" multiple size="small"
               placeholder="选要退的号" style="width: 100%" @change="(v: string[]) => onSerialsPicked(row, v)">
@@ -264,7 +266,7 @@
             <el-input-number v-else v-model="row.qty" :min="0" :max="Number(row.returnable)" :precision="4" :controls="false" size="small" style="width: 100%" />
           </template>
         </el-table-column>
-        <el-table-column label="退料原因" width="150">
+        <el-table-column label="退料原因" width="132">
           <template #default="{ row }">
             <el-select v-model="row.reason" size="small" filterable style="width: 100%">
               <el-option v-for="r in returnReasons" :key="r.value" :label="r.label" :value="r.value" />
@@ -282,10 +284,10 @@
     <!-- 退料单明细 -->
     <el-dialog v-model="returnDetailVisible" :title="`退料单 - ${returnDetail?.header?.docNo || ''}`" width="620px">
       <el-table :data="returnDetail?.lines || []" border size="small">
-        <el-table-column prop="lineNo" label="行号" width="70" />
+        <el-table-column prop="lineNo" label="行号" width="70" align="center" />
         <el-table-column prop="materialCode" label="物料编码" min-width="130" />
-        <el-table-column prop="batchNo" label="批次号" min-width="170" />
-        <el-table-column prop="qty" label="退料数量" width="120" />
+        <el-table-column prop="batchNo" label="批次号" min-width="170" show-overflow-tooltip />
+        <el-table-column prop="qty" label="退料数量" width="120" align="right" />
         <el-table-column prop="returnReasonLabel" label="退料原因" width="110" />
         <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
       </el-table>
@@ -297,17 +299,17 @@
         title="报废只记账、不动库存：料在发料时已从批次与 ERP 原料仓扣过，报废不再回补；报废后该行不能再退同样的数量。"
         class="mb12" />
       <el-table :data="scrapForm.lines" border size="small">
-        <el-table-column prop="materialCode" label="物料编码" min-width="130" />
-        <el-table-column prop="batchNo" label="批次号" min-width="170">
+        <el-table-column prop="materialCode" label="物料编码" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="batchNo" label="批次号" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">{{ row.batchNo || '无批次' }}</template>
         </el-table-column>
-        <el-table-column label="已发" width="90">
+        <el-table-column label="已发" width="68" align="right">
           <template #default="{ row }">{{ row.issueQty }}</template>
         </el-table-column>
-        <el-table-column label="可报废" width="100">
+        <el-table-column label="可报废" width="72" align="right">
           <template #default="{ row }">{{ row.scrapable }}</template>
         </el-table-column>
-        <el-table-column label="报废数量" width="150">
+        <el-table-column label="报废数量" width="132">
           <template #default="{ row }">
             <el-select v-if="row.serialOptions" v-model="row.serials" multiple size="small"
               placeholder="选要报废的号" style="width: 100%" @change="(v: string[]) => onSerialsPicked(row, v)">
@@ -317,7 +319,7 @@
               :controls="false" size="small" style="width: 100%" />
           </template>
         </el-table-column>
-        <el-table-column label="报废原因" width="150">
+        <el-table-column label="报废原因" width="132">
           <template #default="{ row }">
             <el-select v-model="row.reason" size="small" filterable style="width: 100%">
               <el-option v-for="r in scrapReasons" :key="r.value" :label="r.label" :value="r.value" />
@@ -335,10 +337,10 @@
     <!-- 报废单明细 -->
     <el-dialog v-model="scrapDetailVisible" :title="`报废单 - ${scrapDetail?.header?.docNo || ''}`" width="620px">
       <el-table :data="scrapDetail?.lines || []" border size="small">
-        <el-table-column prop="lineNo" label="行号" width="70" />
+        <el-table-column prop="lineNo" label="行号" width="70" align="center" />
         <el-table-column prop="materialCode" label="物料编码" min-width="130" />
-        <el-table-column prop="batchNo" label="批次号" min-width="170" />
-        <el-table-column prop="qty" label="报废数量" width="120" />
+        <el-table-column prop="batchNo" label="批次号" min-width="170" show-overflow-tooltip />
+        <el-table-column prop="qty" label="报废数量" width="120" align="right" />
         <el-table-column prop="scrapReasonLabel" label="报废原因" width="110" />
         <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
       </el-table>
@@ -355,7 +357,7 @@
         v-loading="serialLoading" @selection-change="onSerialPicked">
         <el-table-column type="selection" width="45" reserve-selection />
         <el-table-column prop="serialNo" label="序列号" min-width="180" />
-        <el-table-column label="成本" width="100">
+        <el-table-column label="成本" width="100" align="right">
           <template #default="{ row }">{{ money(row.costPrice) }}</template>
         </el-table-column>
         <el-table-column prop="productionDate" label="生产日期" width="120" />
@@ -374,6 +376,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { formatDateTime } from '@/utils/datetime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { materialIssueApi, materialReturnApi, materialScrapApi } from '@/api/issue'
 import { workOrderApi } from '@/api/execution'
@@ -1146,9 +1149,6 @@ onMounted(() => {
   gap: 12px;
   margin-bottom: 12px;
 }
-
-.mb12 { margin-bottom: 12px; }
-.mt12 { margin-top: 12px; }
 
 .detail-table {
   margin-top: 12px;

@@ -156,7 +156,9 @@
       <el-table-column label="金额" width="120" align="right">
         <template #default="{ row }">{{ row.totalAmount == null ? '—' : money(row.totalAmount) }}</template>
       </el-table-column>
-      <el-table-column prop="createdTime" label="推送时间" width="170" />
+      <el-table-column prop="createdTime" label="推送时间" width="170">
+        <template #default="{ row }">{{ formatDateTime(row.createdTime) }}</template>
+      </el-table-column>
       <el-table-column prop="errorMsg" label="失败原因" min-width="200" show-overflow-tooltip />
       <el-table-column label="操作" width="100" align="center">
         <template #default="{ row }">
@@ -171,6 +173,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { formatDateTime } from '@/utils/datetime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { requirementApi } from '@/api/execution'
 import { downloadCsv } from '@/utils/csv'

@@ -11,12 +11,13 @@
         :key="col.prop"
         :label="col.label"
         :min-width="col.minWidth || 120"
+        :align="col.align"
       >
         <template #default="{ row }">
           <span>{{ col.format ? col.format(row) : row[col.prop] }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" :width="actionWidth" fixed="right">
+      <el-table-column label="操作" :width="actionWidth" fixed="right" class-name="col-actions">
         <template #default="{ row }">
           <slot name="row-actions" :row="row" />
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
@@ -82,6 +83,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 interface Column {
   prop: string; label: string; minWidth?: number
+  /** 对齐方式：数值列用 right，短状态/序号可用 center；缺省 left */
+  align?: 'left' | 'center' | 'right'
   /** 列展示格式化：返回空串表示不显示（如 null 费率显示"—"） */
   format?: (row: any) => string
 }
@@ -95,7 +98,7 @@ interface FormField {
   options?: { label: string; value: any }[]
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   api: { list: any; create: any; update: any; remove: any }
   columns: Column[]
   formFields: FormField[]
@@ -104,7 +107,10 @@ const props = defineProps<{
   extraQuery?: Record<string, any>
   /** 操作列宽度：行操作插槽多一个按钮就调大，默认 140 */
   actionWidth?: number
-}>()
+}>(), {
+  extraQuery: undefined,
+  actionWidth: 140
+})
 
 const records = ref<any[]>([])
 const total = ref(0)

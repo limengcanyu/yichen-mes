@@ -12,15 +12,15 @@
       <el-table-column prop="batchType" label="类型" width="110">
         <template #default="{ row }">{{ typeLabel(row.batchType) }}</template>
       </el-table-column>
-      <el-table-column prop="qty" label="数量" width="100" />
-      <el-table-column prop="remainingQty" label="剩余" width="100" />
+      <el-table-column prop="qty" label="数量" width="100" align="right" />
+      <el-table-column prop="remainingQty" label="剩余" width="100" align="right" />
       <el-table-column prop="status" label="状态" width="100">
         <template #default="{ row }">
           <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column prop="sourceOrderNo" label="来源单号" min-width="120" />
-      <el-table-column label="操作" width="260" fixed="right">
+      <el-table-column label="操作" width="260" fixed="right" class-name="col-actions">
         <template #default="{ row }">
           <el-button link type="primary" @click="openTrace(row)">追溯</el-button>
           <el-button v-if="row.status === 'AVAILABLE'" link type="primary" @click="act(row, 'lock')">锁定</el-button>

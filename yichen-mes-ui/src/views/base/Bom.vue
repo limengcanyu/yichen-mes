@@ -27,14 +27,16 @@
         <template #default="{ row }">{{ row.productName || '-' }}</template>
       </el-table-column>
       <el-table-column prop="bomVersion" label="版本" width="90" />
-      <el-table-column prop="baseQty" label="基准量" width="100" />
-      <el-table-column prop="lineCount" label="行数" width="80" />
+      <el-table-column prop="baseQty" label="基准量" width="100" align="right" />
+      <el-table-column prop="lineCount" label="行数" width="80" align="right" />
       <el-table-column prop="status" label="状态" width="100">
         <template #default="{ row }">
           <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="updatedTime" label="更新时间" min-width="170" />
+      <el-table-column prop="updatedTime" label="更新时间" min-width="170">
+        <template #default="{ row }">{{ formatDateTime(row.updatedTime) }}</template>
+      </el-table-column>
       <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
@@ -62,7 +64,7 @@
     <el-dialog
       v-model="formVisible"
       :title="form.id ? '编辑 BOM' : '新建 BOM'"
-      width="900px"
+      width="1020px"
       :close-on-click-modal="false"
     >
       <el-form :model="form" label-width="100px">
@@ -135,10 +137,10 @@
           <el-button link type="primary" @click="addLine">+ 添加组件</el-button>
         </div>
         <el-table :data="form.items" border size="small">
-          <el-table-column label="行号" width="70">
+          <el-table-column label="行号" width="56" align="center">
             <template #default="{ $index }">{{ ($index + 1) * 10 }}</template>
           </el-table-column>
-          <el-table-column label="组件物料" min-width="260">
+          <el-table-column label="组件物料" min-width="220">
             <template #default="{ row }">
               <el-select
                 v-model="row.componentMaterialId"
@@ -160,30 +162,30 @@
               </el-select>
             </template>
           </el-table-column>
-          <el-table-column label="单位" width="80">
+          <el-table-column label="单位" width="60" align="center">
             <template #default="{ row }">{{ row.unit || '-' }}</template>
           </el-table-column>
-          <el-table-column label="单位用量" width="150">
+          <el-table-column label="单位用量" width="130">
             <template #default="{ row }">
-              <el-input-number v-model="row.qtyPer" :min="0.0001" :precision="4" style="width: 100%" />
+              <el-input-number v-model="row.qtyPer" :min="0.0001" :precision="4" :controls="false" style="width: 100%" />
             </template>
           </el-table-column>
-          <el-table-column label="损耗率" width="150">
+          <el-table-column label="损耗率" width="130">
             <template #default="{ row }">
-              <el-input-number v-model="row.lossRate" :min="0" :max="0.99" :step="0.01" :precision="4" style="width: 100%" />
+              <el-input-number v-model="row.lossRate" :min="0" :max="0.99" :step="0.01" :precision="4" :controls="false" style="width: 100%" />
             </template>
           </el-table-column>
-          <el-table-column label="关键件" width="90">
+          <el-table-column label="关键件" width="72" align="center">
             <template #default="{ row }">
               <el-switch v-model="row.isKey" />
             </template>
           </el-table-column>
-          <el-table-column label="倒冲" width="90">
+          <el-table-column label="倒冲" width="72" align="center">
             <template #default="{ row }">
               <el-switch v-model="row.backflush" />
             </template>
           </el-table-column>
-          <el-table-column label="投入工序" width="150">
+          <el-table-column label="投入工序" width="140">
             <template #default="{ row }">
               <el-select
                 v-model="row.operationSeq"
@@ -201,7 +203,7 @@
               </el-select>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="70">
+          <el-table-column label="操作" width="56" align="center">
             <template #default="{ $index }">
               <el-button link type="danger" @click="form.items.splice($index, 1)">删除</el-button>
             </template>
@@ -257,14 +259,14 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column prop="unit" label="单位" width="70" />
-        <el-table-column label="单位用量" width="110">
+        <el-table-column prop="unit" label="单位" width="70" align="center" />
+        <el-table-column label="单位用量" width="110" align="right">
           <template #default="{ row }">{{ row.qtyPer }}</template>
         </el-table-column>
-        <el-table-column label="损耗率" width="90">
+        <el-table-column label="损耗率" width="90" align="right">
           <template #default="{ row }">{{ row.lossRate }}</template>
         </el-table-column>
-        <el-table-column label="需求数量" width="130">
+        <el-table-column label="需求数量" width="130" align="right">
           <template #default="{ row }">
             <b>{{ row.demandQty }}</b>
           </template>
@@ -303,12 +305,12 @@
         </el-descriptions>
         <div class="line-title">组件明细（{{ detail.lines.length }} 行）</div>
         <el-table :data="detail.lines" border size="small">
-          <el-table-column prop="lineNo" label="行号" width="70" />
+          <el-table-column prop="lineNo" label="行号" width="70" align="center" />
           <el-table-column prop="materialCode" label="组件编码" min-width="120" />
           <el-table-column prop="materialName" label="组件名称" min-width="150" />
-          <el-table-column prop="unit" label="单位" width="80" />
-          <el-table-column prop="qtyPer" label="单位用量" width="110" />
-          <el-table-column prop="lossRate" label="损耗率" width="90" />
+          <el-table-column prop="unit" label="单位" width="80" align="center" />
+          <el-table-column prop="qtyPer" label="单位用量" width="110" align="right" />
+          <el-table-column prop="lossRate" label="损耗率" width="90" align="right" />
           <el-table-column label="关键件" width="80">
             <template #default="{ row }">{{ row.isKey ? '是' : '否' }}</template>
           </el-table-column>
@@ -332,6 +334,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { formatDateTime } from '@/utils/datetime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { bomApi } from '@/api/bom'
 import { materialApi } from '@/api/material'

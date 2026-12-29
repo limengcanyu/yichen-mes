@@ -38,7 +38,7 @@
         <el-table-column prop="pending" label="待投" width="80" />
         <el-table-column prop="sent" label="已投" width="80" />
         <el-table-column prop="earliestDeadTime" label="最早死信" min-width="180">
-          <template #default="{ row }">{{ row.earliestDeadTime ? row.earliestDeadTime + '（' + ageOf(row.earliestDeadTime) + '）' : '-' }}</template>
+          <template #default="{ row }">{{ row.earliestDeadTime ? formatDateTime(row.earliestDeadTime) + '（' + ageOf(row.earliestDeadTime) + '）' : '-' }}</template>
         </el-table-column>
       </el-table>
     </div>
@@ -81,22 +81,24 @@
 
     <el-table :data="records" v-loading="loading" border @selection-change="onSelectionChange">
       <el-table-column type="selection" width="46" :selectable="canRetry" />
-      <el-table-column prop="docNo" label="单号" width="160" show-overflow-tooltip>
+      <el-table-column prop="docNo" label="单号" width="150" show-overflow-tooltip>
         <template #default="{ row }">{{ row.docNo || '-' }}</template>
       </el-table-column>
-      <el-table-column prop="topic" label="主题" min-width="170" show-overflow-tooltip />
-      <el-table-column prop="sendStatus" label="投递状态" width="110">
+      <el-table-column prop="topic" label="主题" min-width="150" show-overflow-tooltip />
+      <el-table-column prop="sendStatus" label="投递状态" width="96">
         <template #default="{ row }">
           <el-tag :type="statusType(row.sendStatus)" size="small">{{ statusLabel(row.sendStatus) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="retryCount" label="重试" width="80" />
-      <el-table-column prop="lastError" label="最近结果" min-width="220" show-overflow-tooltip />
-      <el-table-column prop="nextRetryAt" label="下次重试" min-width="170">
-        <template #default="{ row }">{{ row.nextRetryAt || '-' }}</template>
+      <el-table-column prop="retryCount" label="重试" width="64" align="right" />
+      <el-table-column prop="lastError" label="最近结果" min-width="170" show-overflow-tooltip />
+      <el-table-column prop="nextRetryAt" label="下次重试" width="166" show-overflow-tooltip>
+        <template #default="{ row }">{{ formatDateTime(row.nextRetryAt) }}</template>
       </el-table-column>
-      <el-table-column prop="createdTime" label="创建时间" min-width="170" />
-      <el-table-column label="操作" width="140" fixed="right">
+      <el-table-column prop="createdTime" label="创建时间" width="166" show-overflow-tooltip>
+        <template #default="{ row }">{{ formatDateTime(row.createdTime) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="120" fixed="right" class-name="col-actions">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
           <el-button v-if="canRetry(row)" link type="warning" @click="handleRetry(row)">重投</el-button>
@@ -123,9 +125,9 @@
           <el-tag :type="statusType(detail.sendStatus)" size="small">{{ statusLabel(detail.sendStatus) }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="重试次数">{{ detail.retryCount }}</el-descriptions-item>
-        <el-descriptions-item label="创建时间">{{ detail.createdTime }}</el-descriptions-item>
-        <el-descriptions-item label="投递时间">{{ detail.sentAt || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="下次重试">{{ detail.nextRetryAt || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="创建时间">{{ formatDateTime(detail.createdTime) }}</el-descriptions-item>
+        <el-descriptions-item label="投递时间">{{ formatDateTime(detail.sentAt) }}</el-descriptions-item>
+        <el-descriptions-item label="下次重试">{{ formatDateTime(detail.nextRetryAt) }}</el-descriptions-item>
         <el-descriptions-item label="最近结果">{{ detail.lastError || '-' }}</el-descriptions-item>
       </el-descriptions>
       <div class="payload-title">事件载荷</div>
@@ -136,6 +138,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { formatDateTime } from '@/utils/datetime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { outboxApi, type OutboxRepushResult, type OutboxSummary } from '@/api/outbox'
 

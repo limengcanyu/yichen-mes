@@ -357,7 +357,9 @@
               size="small">{{ statusText(row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="createdTime" label="时间" width="170" />
+        <el-table-column prop="createdTime" label="时间" width="170">
+          <template #default="{ row }">{{ formatDateTime(row.createdTime) }}</template>
+        </el-table-column>
         <el-table-column label="工单" width="70" align="right">
           <template #default="{ row }">{{ row.makeCount || 0 }}</template>
         </el-table-column>
@@ -383,6 +385,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { formatDateTime } from '@/utils/datetime'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { mrpApi } from '@/api/execution'

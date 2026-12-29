@@ -33,27 +33,27 @@
 
     <el-table :data="rows" v-loading="loading" border size="small" empty-text="没有需求单">
       <el-table-column prop="docNo" label="单号" min-width="150" />
-      <el-table-column label="类型" width="105">
+      <el-table-column label="类型" width="92">
         <template #default="{ row }">
           <el-tag :type="row.demandType === 'FORECAST' ? 'warning' : 'success'" size="small" effect="plain">
             {{ row.demandType === 'FORECAST' ? '预测' : '独立需求' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="materialCode" label="物料编码" min-width="125" />
-      <el-table-column prop="materialName" label="物料名称" min-width="150" show-overflow-tooltip />
-      <el-table-column prop="demandDate" label="需求日" width="115" />
-      <el-table-column label="数量" width="110" align="right">
+      <el-table-column prop="materialCode" label="物料编码" min-width="105" show-overflow-tooltip />
+      <el-table-column prop="materialName" label="物料名称" min-width="120" show-overflow-tooltip />
+      <el-table-column prop="demandDate" label="需求日" width="112" />
+      <el-table-column label="数量" width="84" align="right">
         <template #default="{ row }"><span class="qty">{{ fmtQty(row.quantity) }}</span></template>
       </el-table-column>
-      <el-table-column prop="unit" label="单位" width="70" />
-      <el-table-column label="状态" width="95">
+      <el-table-column prop="unit" label="单位" width="56" align="center" />
+      <el-table-column label="状态" width="84">
         <template #default="{ row }">
           <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="remark" label="备注" min-width="120" show-overflow-tooltip />
-      <el-table-column label="操作" width="290" fixed="right" class-name="op-col">
+      <el-table-column prop="remark" label="备注" min-width="90" show-overflow-tooltip />
+      <el-table-column label="操作" width="224" fixed="right" class-name="op-col col-actions">
         <template #default="{ row }">
           <el-button v-if="row.status === 'DRAFT'" link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button v-if="row.status === 'DRAFT'" link type="success" @click="activate(row)">生效</el-button>

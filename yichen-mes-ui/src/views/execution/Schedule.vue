@@ -115,7 +115,7 @@
 
         <el-table :data="plan.items" v-loading="loading" border size="small" class="item-table">
           <el-table-column prop="workOrderDocNo" label="工单号" min-width="170" />
-          <el-table-column prop="seq" label="序号" width="70" />
+          <el-table-column prop="seq" label="序号" width="70" align="center" />
           <el-table-column prop="operationName" label="工序" min-width="120" />
           <el-table-column label="工位" min-width="140">
             <template #default="{ row }">
@@ -157,8 +157,8 @@
           <el-table-column label="方向" width="90">
             <template #default="{ row }">{{ row.direction === 'BACKWARD' ? '倒排' : '正排' }}</template>
           </el-table-column>
-          <el-table-column prop="orderCount" label="工单数" width="90" />
-          <el-table-column prop="itemCount" label="工序数" width="90" />
+          <el-table-column prop="orderCount" label="工单数" width="90" align="right" />
+          <el-table-column prop="itemCount" label="工序数" width="90" align="right" />
           <el-table-column label="基准时间" min-width="160">
             <template #default="{ row }">{{ fmt(row.anchorTime) || '—' }}</template>
           </el-table-column>
@@ -268,6 +268,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { apsApi } from '@/api/aps'
 import { workOrderApi } from '@/api/execution'
+import { formatDateTime } from '@/utils/datetime'
 
 /** 参与排程的状态：与后端 ApsScheduleServiceImpl.SCHEDULABLE 一致 */
 const SCHEDULABLE = ['CREATED', 'SCHEDULED']
@@ -374,7 +375,8 @@ function onPlanPage(page: number) {
 }
 
 function fmt(value?: string) {
-  return value ? String(value).replace('T', ' ') : ''
+  // 后端 LocalDateTime 可能带 T 与微秒，统一截到秒（空值交给模板的 || '—'）
+  return value ? formatDateTime(value) : ''
 }
 
 /** 延误分钟 → 人话：不足 1 小时给分钟，否则给小时/天 */

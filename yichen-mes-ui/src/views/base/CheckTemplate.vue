@@ -64,7 +64,7 @@
     />
 
     <!-- 新增 / 编辑模板（项目整单提交，顺序即 seq） -->
-    <el-dialog v-model="formVisible" :title="form.id ? '编辑点检模板' : '新增点检模板'" width="760px">
+    <el-dialog v-model="formVisible" :title="form.id ? '编辑点检模板' : '新增点检模板'" width="840px">
       <el-form :model="form" label-width="96px">
         <el-form-item label="设备" required>
           <el-select v-model="form.equipmentId" filterable style="width: 100%" placeholder="选择设备" :disabled="!!form.id">
@@ -374,32 +374,48 @@ onMounted(async () => {
 }
 .item-head {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-bottom: 4px;
 }
 .item-row {
   margin-bottom: 6px;
 }
 .c-seq {
+  flex: none;
   width: 36px;
   text-align: center;
-  color: #909399;
+  color: var(--el-text-color-placeholder);
   font-size: 12px;
 }
 .c-name {
-  width: 140px;
+  flex: 1 1 130px;
+  min-width: 120px;
 }
 .c-std {
-  width: 240px;
+  flex: 1.5 1 200px;
+  min-width: 170px;
 }
 .c-method {
+  flex: none;
   width: 96px;
 }
 .c-req {
+  flex: none;
   width: 52px;
+  text-align: center;
 }
 .c-op {
-  flex: 1;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   white-space: nowrap;
+}
+.c-op .el-button + .el-button {
+  margin-left: 4px;
+}
+.c-op .el-button {
+  padding-left: 4px;
+  padding-right: 4px;
 }
 </style>

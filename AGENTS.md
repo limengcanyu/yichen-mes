@@ -67,6 +67,7 @@ yichen-mes/
 ### 前端
 - 页面放 `src/views/<模块>/`，API 封装放 `src/api/`，统一走 `request.ts`（自动带 token、统一错误提示）
 - 路由与侧边菜单：菜单项的 `meta.permission` 填权限码，渲染时与 `/auth/me` 返回的 `permissionCodes` 求交集
+- 样式令牌、表格/弹窗口径、UI 自动化回归见 §22（2026-12-29 前端视觉体系化）
 
 ### 多租户细节
 - 租户拦截器忽略清单在 `TenantLineHandlerImpl.IGNORE_TABLES`：目前 `sys_tenant`、`sys_permission`、`sys_user_role`、`sys_role_permission`
@@ -643,3 +644,32 @@ ERP 侧 `V97` 在 `base_material` 加 `min_production_qty` / `production_roundin
 
 178. **e2e 里写死业务数值（「净需求 37 / 建议 500 / 多下 463」）的断言，第二轮就会因为真机数据漂移而红，且看起来像功能坏了**：M117 收尾时 M115/M116 的脚本各有 1~4 条红，全部是同一物料 `M-LOT-E2E-1` 的数值发生了变化（新的销售订单进了 MRP 窗口、落单后的请购单进了在途），代码一行没改。修法：**数值类断言改成「语义 + 算术自洽」**——建议量必须是倍数（`%120===0`）且不低于起订、tooltip 里「多下 = 建议 − 净需求」、采购表取整行数与采购汇总条存在性互相蕴含；只有 `m117` 这种当轮专造的夹具才允许写死数值。**判据：e2e 断言里出现「上一轮的商业数字」就该换成语义断言；反过来说，若某个夹具是为了本轮断言专门造的，脚本头必须注明「不要复用被落单/出库动过的物料」（坑 174）。**
 179. **「顺序验证」的算例，最小值必须是倍数的非整数倍，否则正序反序结果相同、测试没有区分力**：M117 设计文档与 T8 最初写「最小 60 / 舍入 10 / 净 37 → 正序 60、反序 70」，而 60 本身就是 10 的倍数，两种顺序都得 60；把顺序故意改成反序跑测试竟然全绿，差点据此认为顺序无关。改成「最小 65 / 舍入 10」后反序得 70，才实红。**判据：凡「两种顺序会给出不同结果」的用例，先手算两种顺序，确认两个结果不相等；相等就用另一组数，别用「看起来能区分」的数字。**
+
+## 22. 前端视觉体系与 UI 回归（2026-12-29）
+
+前端与 `yichen-erp-ui` 同源（Vue3 + TS + Element Plus），只对齐中小制造后台的成熟密度，不做花哨主题。
+
+**样式架构（引入顺序不能乱）**
+- `main.ts` 依次引入：`element-plus/dist/index.css` → `styles/tokens.css`（设计令牌/8 套主题）→ `styles/theme.css`（ERP 同源组件覆盖）→ `styles/mes.css`（MES 差异，必须最后）。换肤只覆盖 CSS 变量，页面禁止写死色值。
+- 主题状态在 `store/theme.ts`，**只持久化到 localStorage**（键前缀 `mes-`），刻意不照搬 ERP 的账号偏好同步。
+- 弹窗/抽屉是 teleport 到 `body` 的，全局间距原子类 `.mt8/.mt12/.mt16/.mb8/...` 不能加 `.el-main` 前缀，否则弹层内不生效。
+
+**表格口径**
+- 只读数值列 `align="right"`；序号、短单位（如“单位”列）用 `center`；满宽 `el-input-number`/`el-select` 等录入列、`el-tag`、进度条列**不**右对齐。表头跟随单元格，不单独设 `header-align`。`.el-table .cell` 已全局 `tabular-nums`，无需逐页加等宽类。
+- 操作列统一 `class-name="col-actions"`，`mes.css` 全局 `td.col-actions .cell{white-space:nowrap}`；通用 `base/CrudList.vue` 的 `actionWidth` 默认 140，列配置支持可选 `align`。**裸数组字面量**里写 `align:'right'` 必须 `as const`（或把 columns 标成 `any[]`），否则 vue-tsc 把字面量推断成 `string` 报错。
+- 1440 视口、侧栏展开时表体可用宽约 1125px。`fixed="right"` 操作列遮住末列，先判断是不是各列 `minWidth` 总和超宽：优先压弹性列、长编码/名称加 `show-overflow-tooltip` 或用 `.cell-stack` 双行，而不是简单加宽操作列。按钮宽度经验：2 个约 120、3 个约 200、4 个约 224（长文案另计）。工单/BOM 等宽明细表保留横向滚动，fixed 浮层遮末列在可横滚宽表上属预期，不要硬压到牺牲可读性。
+- **不要把多个行操作收进“更多”下拉**：`e2e/*.mjs` 大量按按钮文本点击，收下拉会让历史脚本失效。
+
+**两个易重犯的交互坑**
+- 用字符串模式（如 `ncrDialog = '' | 'process' | 'reject'`）表达开关时，**不能直接 `v-model` 给 `el-dialog`**：初始空串会被当成“打开”，而内部按具体模式渲染的分支全不命中，得到一个无标题无内容的空弹窗。用可写 computed 收口：`get = mode !== ''`，`set(false)` 时把模式归位 `''`。
+- `api/request.ts` 响应拦截器已对 `code!==0` 和网络错误统一 `ElMessage.error` 并 reject；页面 `catch` 里**不要再 `ElMessage.error(e.message)`**，否则同一错误弹两条（ATP 页曾出现双 toast）。页面 catch 只做 loading 复位、清空表格等状态收尾；本地表单校验的 `ElMessage.warning` 不受此限。
+
+**时间格式化**
+- 后端时间是本地 `yyyy-MM-dd'T'HH:mm:ss[.微秒]`，统一用 `utils/datetime.ts` 的 `formatDateTime`（截到秒、空值占位、不做时区转换）/`formatDate`。页内已 `slice(0,16|19)` 截掉毫秒的短格式可保留；`new Date().toISOString().slice(0,10)` 用于导出文件名、`toLocaleString` 用于数字千分位，都不是时间展示缺陷，勿混改。
+
+**UI 自动化回归（playwright-core + 本机系统 Edge，脚本在本仓 `e2e/`，回仓库根执行）**
+- `node e2e/ui-route-audit.mjs`：从 router 自动提取全部子路由做只读巡检（接口 `code!=0`、HTTP≥400、pageerror、错误 toast、操作按钮换行、时间截断），`ONLY=atp,bom` 可按路由子串过滤；报告与异常截图在 `e2e/ui-shots/`（已 gitignore，不入库）。
+- `ROUTE=/x NAME=n node e2e/ui-theme-shots.mjs` 单页列宽/溢出/换行；`ui-click-shot.mjs`（`BTN/BTN2/KIND=dialog|drawer/MEASURE`）、`ui-drawer-shots.mjs`、`ui-wo-shots.mjs` 用于弹层。脚本从 `/tmp/mes.token` 读登录态注入 localStorage。
+- 纯 curl 发现不了前端传参/解包/换行问题，UI 改动以真实浏览器截图或上述脚本为准；`npm run build` 含 `vue-tsc` 与雪花 ID 精度 prebuild，是最低类型闸门（项目未配 ESLint）。
+
+**本地起后端做真机验收**：PG `15433`、Redis `16380` 容器在运行时，直接 `java -jar yichen-mes-admin/target/yichen-mes-admin-*.jar` 即可（默认 JWT 密钥能验 `/tmp/mes.token`），健康检查 `http://localhost:18081/api/v1/health`，前端 dev `5174`。注意检验单列表是 `/api/v1/quality/orders`（不是 `inspection-orders`）。ERP 集成关闭时 ATP/对账类接口返回 `40001 ERP 不可用` 属预期降级，不是前端 bug。

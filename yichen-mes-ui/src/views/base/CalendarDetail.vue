@@ -76,7 +76,7 @@
           <el-table-column label="开始时刻" width="100">
             <template #default="{ row }">{{ row.overrideStartTime || '按班次' }}</template>
           </el-table-column>
-          <el-table-column label="可用工时" width="100">
+          <el-table-column label="可用工时" width="100" align="right">
             <template #default="{ row }">{{ row.type === 'OFF' ? '0' : (row.workMinutes ?? '按班次') }}</template>
           </el-table-column>
           <el-table-column prop="remark" label="备注" min-width="140" />
@@ -103,7 +103,7 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="可用工时" width="100">
+          <el-table-column label="可用工时" width="100" align="right">
             <template #default="{ row }">{{ row.minutes }} 分</template>
           </el-table-column>
           <el-table-column label="例外" width="90">

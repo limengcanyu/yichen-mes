@@ -78,6 +78,7 @@ const columns = [
     prop: 'sortNo',
     label: '排序',
     minWidth: 80,
+    align: 'right' as const,
     format: (row: any) => (row.sortNo == null ? '—' : String(row.sortNo))
   }
 ]

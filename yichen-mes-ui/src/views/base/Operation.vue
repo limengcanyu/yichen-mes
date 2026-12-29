@@ -65,40 +65,40 @@ const currentRoutingLabel = computed(() => {
 const extraQuery = computed(() => (routingId.value ? { routingId: routingId.value } : {}))
 
 const columns: any[] = [
-  { prop: 'seq', label: '序号', minWidth: 80 },
+  { prop: 'seq', label: '序号', minWidth: 56 },
   {
     prop: 'workshopId',
     label: '车间',
-    minWidth: 140,
+    minWidth: 110,
     format: (row: any) => workshopLabel(row.workshopId)
   },
-  { prop: 'code', label: '工序编码', minWidth: 130 },
-  { prop: 'name', label: '工序名称', minWidth: 160 },
+  { prop: 'code', label: '工序编码', minWidth: 110 },
+  { prop: 'name', label: '工序名称', minWidth: 120 },
   {
     prop: 'stdMinutes',
     label: '标准工时(分)',
-    minWidth: 120,
+    minWidth: 104,
     format: (row: any) => (row.stdMinutes == null ? '—' : String(row.stdMinutes))
   },
   {
     prop: 'laborRate',
     label: '人工费率(元/时)',
-    minWidth: 140,
+    minWidth: 124,
     format: (row: any) => (row.laborRate == null ? '默认' : String(row.laborRate))
   },
   {
     prop: 'isKeyOperation',
     label: '关键工序',
-    minWidth: 100,
+    minWidth: 84,
     format: (row: any) => (row.isKeyOperation ? '是' : '否')
   },
   {
     prop: 'inspectionRequired',
     label: '必检',
-    minWidth: 90,
+    minWidth: 64,
     format: (row: any) => (row.inspectionRequired ? '是' : '否')
   },
-  { prop: 'status', label: '状态', minWidth: 100 }
+  { prop: 'status', label: '状态', minWidth: 84 }
 ]
 
 const formFields = computed<any[]>(() => [

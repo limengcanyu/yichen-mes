@@ -11,22 +11,36 @@
     </div>
 
     <el-table :data="records" v-loading="loading" border>
-      <el-table-column prop="docNo" label="名称" min-width="160" />
-      <el-table-column prop="equipmentId" label="绑定设备 ID" min-width="170" />
-      <el-table-column prop="stationId" label="工位 ID" min-width="160" />
-      <el-table-column label="批量/超时" width="130">
+      <el-table-column prop="docNo" label="名称" min-width="150" show-overflow-tooltip />
+      <el-table-column label="绑定设备 / 工位" min-width="176">
+        <template #default="{ row }">
+          <div class="cell-stack">
+            <div class="stack-row">
+              <span class="stack-k">设备</span>
+              <span class="stack-v" :title="row.equipmentId">{{ row.equipmentId || '—' }}</span>
+            </div>
+            <div class="stack-row">
+              <span class="stack-k">工位</span>
+              <span class="stack-v" :title="row.stationId">{{ row.stationId || '—' }}</span>
+            </div>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="批量/超时" width="104">
         <template #default="{ row }">{{ row.batchSize }} 件 / {{ row.flushSeconds }} 秒</template>
       </el-table-column>
-      <el-table-column prop="appKey" label="AppKey" min-width="240" />
-      <el-table-column label="状态" width="100">
+      <el-table-column prop="appKey" label="AppKey" min-width="170" show-overflow-tooltip />
+      <el-table-column label="状态" width="80">
         <template #default="{ row }">
           <el-tag :type="row.status === 'ENABLED' ? 'success' : 'info'">
             {{ row.status === 'ENABLED' ? '启用' : '停用' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="lastSignalTime" label="最近信号" min-width="170" />
-      <el-table-column label="操作" width="280" fixed="right">
+      <el-table-column prop="lastSignalTime" label="最近信号" width="166" show-overflow-tooltip>
+        <template #default="{ row }">{{ formatDateTime(row.lastSignalTime) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="280" fixed="right" class-name="col-actions">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button link type="warning" @click="handleReset(row)">重置密钥</el-button>
@@ -101,9 +115,11 @@
       <el-table :data="signals" v-loading="signalLoading" border size="small">
         <el-table-column prop="signalId" label="信号号" min-width="180" />
         <el-table-column prop="signalType" label="类型" width="90" />
-        <el-table-column prop="qty" label="数量" width="80" />
+        <el-table-column prop="qty" label="数量" width="80" align="right" />
         <el-table-column prop="state" label="设备状态" width="100" />
-        <el-table-column prop="occurredAt" label="发生时间" min-width="170" />
+        <el-table-column prop="occurredAt" label="发生时间" min-width="170">
+          <template #default="{ row }">{{ formatDateTime(row.occurredAt) }}</template>
+        </el-table-column>
         <el-table-column prop="processStatus" label="处理结果" width="110" />
         <el-table-column prop="processMsg" label="说明" min-width="240" />
       </el-table>
@@ -118,6 +134,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { formatDateTime } from '@/utils/datetime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { collectorApi } from '@/api/collector'
 import { equipmentApi, stationApi } from '@/api/base'

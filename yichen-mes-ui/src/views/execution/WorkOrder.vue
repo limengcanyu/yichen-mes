@@ -10,16 +10,16 @@
     <el-table :data="records" v-loading="loading" border>
       <el-table-column prop="docNo" label="工单号" min-width="170" />
       <el-table-column prop="sourceOrderNo" label="来源订单" min-width="120" />
-      <el-table-column prop="planQty" label="计划数" width="90" />
-      <el-table-column prop="producedQty" label="合格数" width="90" />
-      <el-table-column prop="scrapQty" label="报废数" width="90" />
+      <el-table-column prop="planQty" label="计划数" width="90" align="right" />
+      <el-table-column prop="producedQty" label="合格数" width="90" align="right" />
+      <el-table-column prop="scrapQty" label="报废数" width="90" align="right" />
       <el-table-column label="层级" width="80">
         <template #default="{ row }">
           <el-tag v-if="row.bomLevel > 0" type="warning" size="small">L{{ row.bomLevel }}</el-tag>
           <span v-else>L0</span>
         </template>
       </el-table-column>
-      <el-table-column prop="priority" label="优先级" width="80" />
+      <el-table-column prop="priority" label="优先级" width="80" align="right" />
       <el-table-column prop="status" label="状态" width="110">
         <template #default="{ row }">
           <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
@@ -34,7 +34,9 @@
           <span v-else>—</span>
         </template>
       </el-table-column>
-      <el-table-column prop="createdTime" label="创建时间" min-width="160" />
+      <el-table-column prop="createdTime" label="创建时间" min-width="160">
+        <template #default="{ row }">{{ formatDateTime(row.createdTime) }}</template>
+      </el-table-column>
       <el-table-column label="操作" width="440" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openTasks(row)">工序</el-button>
@@ -106,12 +108,12 @@
           <el-table-column prop="bomLevel" label="层级" width="70">
             <template #default="{ row }">L{{ row.bomLevel }}</template>
           </el-table-column>
-          <el-table-column prop="materialCode" label="半成品" min-width="120" />
-          <el-table-column prop="planQty" label="计划数量" width="120" />
-          <el-table-column prop="docNo" label="工单号" min-width="150">
+          <el-table-column prop="materialCode" label="半成品" min-width="120" show-overflow-tooltip />
+          <el-table-column prop="planQty" label="计划数量" width="120" align="right" />
+          <el-table-column prop="docNo" label="工单号" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">{{ row.docNo || '-' }}</template>
           </el-table-column>
-          <el-table-column prop="message" label="说明" min-width="200">
+          <el-table-column prop="message" label="说明" min-width="200" show-overflow-tooltip>
             <template #default="{ row }">{{ row.message || '' }}</template>
           </el-table-column>
         </el-table>
@@ -138,8 +140,8 @@
           text="首个工序开工后工单进入执行中；每道工序报工完成后才能派工下一道。" />
       </div>
       <el-table :data="tasks" border v-loading="taskLoading">
-        <el-table-column prop="seq" label="序号" width="70" />
-        <el-table-column prop="operationName" label="工序" min-width="120">
+        <el-table-column prop="seq" label="序号" width="70" align="center" />
+        <el-table-column prop="operationName" label="工序" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">{{ operationName(row) }}</template>
         </el-table-column>
         <el-table-column prop="status" label="状态" width="100">
@@ -147,9 +149,9 @@
             <el-tag :type="taskStatusType(row.status)" size="small">{{ taskStatusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="planQty" label="计划" width="80" />
-        <el-table-column prop="qualifiedQty" label="合格" width="80" />
-        <el-table-column prop="scrapQty" label="报废" width="80" />
+        <el-table-column prop="planQty" label="计划" width="80" align="right" />
+        <el-table-column prop="qualifiedQty" label="合格" width="80" align="right" />
+        <el-table-column prop="scrapQty" label="报废" width="80" align="right" />
         <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.status === 'PENDING'" link type="primary" @click="taskAct(row, 'dispatch')">派工</el-button>
@@ -222,13 +224,13 @@
               <el-tag v-if="row.backflush" type="warning" size="small">倒冲</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="标准需求" width="110">
+          <el-table-column label="标准需求" width="110" align="right">
             <template #default="{ row }">{{ row.demandQty }}</template>
           </el-table-column>
-          <el-table-column label="已领" width="100">
+          <el-table-column label="已领" width="100" align="right">
             <template #default="{ row }">{{ row.issuedQty }}</template>
           </el-table-column>
-          <el-table-column label="已退" width="100">
+          <el-table-column label="已退" width="100" align="right">
             <template #default="{ row }">
               <el-tooltip v-if="(row.returnedByReason || []).length" placement="top">
                 <template #content>
@@ -239,10 +241,10 @@
               <span v-else>{{ row.returnedQty }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="净耗" width="100">
+          <el-table-column label="净耗" width="100" align="right">
             <template #default="{ row }">{{ row.netQty }}</template>
           </el-table-column>
-          <el-table-column label="已报废" width="110">
+          <el-table-column label="已报废" width="110" align="right">
             <template #default="{ row }">
               <el-tooltip v-if="(row.scrappedByReason || []).length" placement="top">
                 <template #content>
@@ -254,7 +256,7 @@
               <span v-else>{{ row.scrappedQty ?? 0 }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="净耗成本" width="110">
+          <el-table-column label="净耗成本" width="110" align="right">
             <template #default="{ row }">
               <span v-if="row.unitCost != null">{{ money(row.netCostAmount) }}</span>
               <span v-else class="cost-missing">未回填</span>
@@ -275,19 +277,19 @@
           <el-table-column label="计划外领料（BOM 里没有）" min-width="160">
             <template #default="{ row }">{{ row.materialCode || row.materialId }}</template>
           </el-table-column>
-          <el-table-column label="已领" width="110">
+          <el-table-column label="已领" width="110" align="right">
             <template #default="{ row }">{{ row.issuedQty }}</template>
           </el-table-column>
-          <el-table-column label="已退" width="110">
+          <el-table-column label="已退" width="110" align="right">
             <template #default="{ row }">{{ row.returnedQty }}</template>
           </el-table-column>
-          <el-table-column label="净耗" width="110">
+          <el-table-column label="净耗" width="110" align="right">
             <template #default="{ row }">{{ row.netQty }}</template>
           </el-table-column>
-          <el-table-column label="已报废" width="110">
+          <el-table-column label="已报废" width="110" align="right">
             <template #default="{ row }">{{ row.scrappedQty ?? 0 }}</template>
           </el-table-column>
-          <el-table-column label="净耗成本" width="110">
+          <el-table-column label="净耗成本" width="110" align="right">
             <template #default="{ row }">
               <span v-if="Number(row.issuedCostAmount ?? 0) > 0">{{ money(row.netCostAmount) }}</span>
               <span v-else class="cost-missing">未回填</span>
@@ -306,8 +308,8 @@
           缺口按「BOM 标准需求 − 净投料（已领 − 已退）」算，不补就完工会被拦。
         </el-alert>
         <el-table :data="backflushRecords" border size="small" v-loading="backflushLoading">
-          <el-table-column prop="docNo" label="倒冲流水" min-width="150" />
-          <el-table-column prop="issueDocNo" label="生成领料单" min-width="160">
+          <el-table-column prop="docNo" label="倒冲流水" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="issueDocNo" label="生成领料单" min-width="160" show-overflow-tooltip>
             <template #default="{ row }">{{ row.issueDocNo || '-' }}</template>
           </el-table-column>
           <el-table-column prop="status" label="结果" width="100">
@@ -317,16 +319,16 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="补领量" width="100">
+          <el-table-column label="补领量" width="100" align="right">
             <template #default="{ row }">{{ row.supplementedQty || '-' }}</template>
           </el-table-column>
-          <el-table-column label="已扣" width="90">
+          <el-table-column label="已扣" width="90" align="right">
             <template #default="{ row }">{{ row.issuedQty ?? '-' }}</template>
           </el-table-column>
-          <el-table-column label="已退" width="90">
+          <el-table-column label="已退" width="90" align="right">
             <template #default="{ row }">{{ row.returnedQty ?? '-' }}</template>
           </el-table-column>
-          <el-table-column label="净耗" width="90">
+          <el-table-column label="净耗" width="90" align="right">
             <template #default="{ row }">{{ row.netQty ?? '-' }}</template>
           </el-table-column>
           <el-table-column prop="message" label="说明" min-width="260" show-overflow-tooltip>
@@ -432,16 +434,16 @@
           </span>
         </div>
         <el-table :data="checkData?.lines || []" border size="small" class="check-table">
-          <el-table-column prop="materialCode" label="物料编码" width="130" />
+          <el-table-column prop="materialCode" label="物料编码" width="130" show-overflow-tooltip />
           <el-table-column prop="materialName" label="物料名称" min-width="160" show-overflow-tooltip />
-          <el-table-column prop="requiredQty" label="需求" width="110" />
-          <el-table-column label="ERP 结存" width="120">
+          <el-table-column prop="requiredQty" label="需求" width="110" align="right" />
+          <el-table-column label="ERP 结存" width="120" align="right">
             <template #default="{ row }">
               <span v-if="row.onHandQty != null">{{ row.onHandQty }}</span>
               <span v-else class="check-meta">库存未知</span>
             </template>
           </el-table-column>
-          <el-table-column label="缺口" width="110">
+          <el-table-column label="缺口" width="110" align="right">
             <template #default="{ row }">
               <span :class="shortageClass(row)">{{ row.shortage == null ? '-' : row.shortage }}</span>
             </template>
@@ -460,6 +462,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { formatDateTime } from '@/utils/datetime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { workOrderApi, taskApi, exceptionApi } from '@/api/execution'
 import { routingApi, operationApi } from '@/api/base'

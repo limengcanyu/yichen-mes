@@ -26,10 +26,10 @@
           <span v-else>{{ row.host }}:{{ row.port }} · 站号 {{ row.unitId }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="采集间隔" width="110">
+      <el-table-column label="采集间隔" width="110" align="right">
         <template #default="{ row }">{{ (row.pollIntervalMs / 1000).toFixed(0) }} 秒</template>
       </el-table-column>
-      <el-table-column prop="pointCount" label="点位" width="80" />
+      <el-table-column prop="pointCount" label="点位" width="80" align="right" />
       <el-table-column label="健康度" width="150">
         <template #default="{ row }">
           <el-tag :type="statusType(row.status)" size="small">{{ statusName(row.status) }}</el-tag>
@@ -37,7 +37,7 @@
         </template>
       </el-table-column>
       <el-table-column prop="lastOkAt" label="最近成功" min-width="170">
-        <template #default="{ row }">{{ row.lastOkAt || '—' }}</template>
+        <template #default="{ row }">{{ formatDateTime(row.lastOkAt, true, '—') }}</template>
       </el-table-column>
       <el-table-column label="最近错误" min-width="220">
         <template #default="{ row }">
@@ -261,8 +261,8 @@
       <el-table :data="probe?.points || []" border size="small" class="probe-table">
         <el-table-column prop="name" label="点位" min-width="140" />
         <el-table-column prop="address" label="地址" width="130" />
-        <el-table-column prop="raw" label="原始读数" width="110" />
-        <el-table-column prop="value" label="换算值" width="110" />
+        <el-table-column prop="raw" label="原始读数" width="110" align="right" />
+        <el-table-column prop="value" label="换算值" width="110" align="right" />
         <el-table-column prop="error" label="说明" min-width="200">
           <template #default="{ row }">
             <span :class="row.error ? 'error-text' : 'muted'">{{ row.error || '正常' }}</span>
@@ -275,6 +275,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { formatDateTime } from '@/utils/datetime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { collectorApi } from '@/api/collector'
 
