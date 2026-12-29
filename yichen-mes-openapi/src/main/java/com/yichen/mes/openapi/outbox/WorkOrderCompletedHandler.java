@@ -46,14 +46,27 @@ public class WorkOrderCompletedHandler {
         if (payload.getProductMaterialId() == null) {
             throw new ErpCallException(-1, "工单 " + payload.getDocNo() + " 缺少产出物料，无法入库", false);
         }
+        BigDecimal producedQty = payload.getProducedQty() == null ? BigDecimal.ZERO : payload.getProducedQty();
+        // M120-D2：末工序委外的工单，产成品已经由 ERP 委外收货入过库，这里只入「自制那部分」。
+        // WorkOrder.producedQty 仍是末工序合格数这个事实，扣减只发生在本 handler，报表口径不漂。
+        BigDecimal subcontractReceived = payload.getSubcontractReceivedQty() == null
+                ? BigDecimal.ZERO : payload.getSubcontractReceivedQty();
+        BigDecimal quantity = producedQty.subtract(subcontractReceived);
+        if (quantity.compareTo(BigDecimal.ZERO) <= 0) {
+            // 整单委外：产出 10、委外已收 10 → 不再入库，也不发事件给 ERP（否则同一批成品双入账）
+            log.info("工单 {} 产出 {} 已全部由委外收货入库（已收 {}），跳过 MES 完工入库",
+                    payload.getDocNo(), producedQty.toPlainString(), subcontractReceived.toPlainString());
+            return "产出已全部由委外收货入库（已收 " + subcontractReceived.toPlainString() + "），跳过重复入库";
+        }
+        // 仓库配置只在真要入库时才需要：整单委外在这里已早退，缺配置不该把它拦成 DEAD。
         Long warehouseId = properties.getDefaultWarehouseId();
         if (warehouseId == null) {
             throw new ErpCallException(-1, "未配置 yichen.mes.erp.default-warehouse-id，无法入库", false);
         }
-        BigDecimal quantity = payload.getProducedQty() == null ? BigDecimal.ZERO : payload.getProducedQty();
-        if (quantity.compareTo(BigDecimal.ZERO) <= 0) {
-            log.warn("工单 {} 产出数量为 0，跳过 ERP 入库", payload.getDocNo());
-            return "产出数量为 0，跳过入库";
+        if (subcontractReceived.signum() > 0) {
+            log.info("工单 {} 产出 {} 中 {} 已由委外收货入库，本次只入自制部分 {}",
+                    payload.getDocNo(), producedQty.toPlainString(), subcontractReceived.toPlainString(),
+                    quantity.toPlainString());
         }
 
         StockWriteRequest request = new StockWriteRequest();
@@ -92,7 +105,9 @@ public class WorkOrderCompletedHandler {
         // M66：成品序列号原样透传给 ERP（它是唯一权威，按号建 qty=1 的批次桶 + 建序列号档案）。
         // 个数不符由 ERP 拒收 → outbox 置 DEAD 人工重投，工单保持 COMPLETED 不回滚（设计 D6）
         request.setSerialNos(payload.getSerialNos());
-        request.setRemark("MES 工单完工入库" + (StringUtils.hasText(payload.getProductBatchNo())
+        request.setRemark("MES 工单完工入库（产出 " + producedQty.stripTrailingZeros().toPlainString()
+                + "，委外已收 " + subcontractReceived.stripTrailingZeros().toPlainString() + "）"
+                + (StringUtils.hasText(payload.getProductBatchNo())
                 ? "，批次 " + payload.getProductBatchNo() : ""));
 
         StockWriteResponse response = client.inbound(request);

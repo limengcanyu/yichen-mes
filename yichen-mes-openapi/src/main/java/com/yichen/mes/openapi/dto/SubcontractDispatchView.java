@@ -51,6 +51,12 @@ public class SubcontractDispatchView {
     /** ERP 侧单据状态（DRAFT/APPROVED/...），未取到为空 */
     private String erpStatus;
 
+    /** 成品已收数量（ERP 口径，M120） */
+    private BigDecimal receivedQty;
+
+    /** 成品待收量（ERP 口径，M120）：页面「收货」弹窗的默认值与上限 */
+    private BigDecimal pendingQty;
+
     /** ERP 组件待发量；未下发成功时为空 */
     private List<Component> components = new ArrayList<>();
 

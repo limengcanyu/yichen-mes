@@ -723,3 +723,23 @@ ERP 侧 `V97` 在 `base_material` 加 `min_production_qty` / `production_roundin
 
 **真机遗留（未清理，M120 一并收敛）**：`MR202612290002`（7 件）与 `MR202612290003`（10 件）在 M119 修复前已 `ISSUED` 且本地扣了批次，但 ERP 拒收、outbox 是 `DEAD`——即「MES 已发 / ERP 未发」差 17 件。**不要直接红冲**：红冲会写 `MATERIAL_RETURNED` 推 ERP 反向入库，反而虚增 ERP 库存。收敛方式留到 M120（委外收货与成本回写）时按「死信 + 本地领料单」双向核对后人工修批次或做专项补偿。另：本次验收后 ERP 侧 `MAT-002 @ WH-MES-RAW` 为 93（108 − 4 − 6 − 5）。
 
+
+## 25. M120 委外收货与成品成本闭合（2026-12-29）
+
+**范围**：末工序委外的工单，成品**唯一入库点**是 ERP 委外收货（`SUBCON_IN` + 1405/1408/2202 + 加工费应付）；MES 侧只留收货台账，生产完工时入「产出 − 委外已收」。设计文档 `docs/subcontract-receipt-design.md`（D1–D7 + §10 真机结论）。MES V62 `wo_subcontract_receipt`，ERP 无新迁移（仍 V98）。
+
+**契约**：`POST /api/v1/open/v1/purchase/subcontracts/{bizNo}/receipts`（**用 `bizNo` 不用 `externalNo`**，与下发相反——同一组接口里两个方向各用各的号，别照抄），body `{idempotencyKey, receiptDate, lines[{materialId,itemLineNo,quantity,batchNo,serialNos}]}`，回 `{receiptNo,postedLines,componentCostAmount,processingAmount,totalAmount,itemPending[],idempotent}`。MES 端点 `POST/GET /api/v1/execution/orders/{workOrderId}/subcontracts/receipts`，权限沿用 `exe:workorder`（避开 ERP 坑 49 的「新增菜单三处改」）。
+
+**成本口径**：非末次 `issued_component_amount × qty / ordered`（4 位 HALF_UP），**末次取剩余**吸收尾差；加工费 = `qty × 单价`；应付只对加工费生成（加工费 0 不生成应付，凭证也就不加该行）。真机 4+6：料钱 22.4324 + 33.6486 = 56.0810（已发组件全额摊完），加工费 63.20 + 94.80 = 158.00。
+
+**两个只有真机才暴露的坑**
+- **跨系统 `materialId` 不同源**：MES 的物料 id 与 ERP 的物料 id 是两套编号（M118/M119 手工建单用的是 ERP 自家 id）。收货若把 `workOrder.productMaterialId` 当成品行传给 ERP，ERP 按自己的 id 匹配必然落空 → `10001 该委外单没有这个成品行`。改成**先按 `externalNo` 回读 ERP 委外单、取它的 `items[0].materialId`**（同时也拿到 `pendingQty` 做前置校验），回读不到就报错、**不用 MES id 兜底**——兜底只会把真因藏进 ERP 的报错里。同源问题：任何「MES 凭证/单号传给 ERP」的地方都要问一句「这个 id 是谁的编号空间」。
+- **早退判断排在了配置校验之后**：`WorkOrderCompletedHandler` 原先先校验 `default-warehouse-id`，再算 `quantity = producedQty − subcontractReceivedQty`；整单委外的工单本该跳过入库，真机却被「未配置入库仓库」拦成 `DEAD`（`c5` 场景）。**把 `quantity <= 0` 的早退提到所有前置校验之前**，并补 `M10 fullyReceivedSkipsEvenWithoutWarehouse`（先 `setDefaultWarehouseId(null)` 再断言仍跳过）。凡「本该什么都不做」的分支，都要排在所有前置校验之前。
+
+**测试**：MES `SubcontractReceiptTest` 10 例（M1–M10）；ERP `OpenApiSubcontractReceiptTest` 10 例（T1–T10）。反向验证做过三条并已恢复：handler 去掉扣减 → M8/M9 红；末工序校验短路 `if (false && ...)` → M2 红；ERP `pendingQty` 不减 `receivedQty` → T1 红。
+
+**前端回归**：`node e2e/m120-subcontract-receipt.mjs`（回仓库根跑）**25 OK / 0 FAIL**——已收满显示 `10/0` 且「收货」按钮收起、收货台账两行（料钱/加工费/入库成本/`SCR` 单号）、待收 `0/5` 时按钮出现且弹窗默认填满待收、提交后台账 +1 行并变 `5/0`、页面零接口错误。**未下发的工单委外表根本不渲染（`v-if subcontracts.length`），脚本要先点「下发委外」再读表**，直接 `innerText()` 会等到超时。
+
+**真机数据（M121 接手须知）**：`WO202612290001` 已收货 10 件并 `COMPLETED`（outbox `WO_COMPLETED` 摘要「产出已全部由委外收货入库（已收 10.0000），跳过重复入库」，`SENT`）；回归夹具 `WO202612290003` / `-004` 各收 5 件（`SC202612-012` / `-013`，加工费应付各 79.00）。ERP 成品 `M-MKL-E2E-1 @ WH-MES-RAW` 累计 **20**。`inv_transaction.SUBCON_IN` 的 `source_biz_no` 为空、`biz_no` 才是收货单号（M118 起的既有行为，M121 可一并补齐）。M119 那 17 件死信差额本期**未收敛**（本期只做收货，不含红冲/补偿）。
+
+**启动参数**：MES 真机需 `YICHEN_MES_ERP_IN_WAREHOUSE_ID`（或 `..._DEFAULT_WAREHOUSE_ID`），否则非委外的完工入库会因缺仓库配置全成 DEAD；本期已补上该 env。

@@ -21,6 +21,8 @@ import com.yichen.mes.openapi.dto.ErpSerialDto;
 import com.yichen.mes.openapi.dto.ErpStockDto;
 import com.yichen.mes.openapi.dto.ErpSubcontractIssueRequest;
 import com.yichen.mes.openapi.dto.ErpSubcontractIssueResponse;
+import com.yichen.mes.openapi.dto.ErpSubcontractReceiptRequest;
+import com.yichen.mes.openapi.dto.ErpSubcontractReceiptResponse;
 import com.yichen.mes.openapi.dto.ErpSubcontractStatusDto;
 import com.yichen.mes.openapi.dto.ErpSubcontractWriteRequest;
 import com.yichen.mes.openapi.dto.ErpSubcontractWriteResponse;
@@ -82,6 +84,9 @@ public class ErpOpenApiClient {
 
     /** 委外发料子路径（M119）：POST {SUBCONTRACTS_PATH}/{bizNo}/issues */
     static final String SUBCONTRACT_ISSUES_SUFFIX = "/issues";
+
+    /** 委外收货子路径（M120）：POST {SUBCONTRACTS_PATH}/{bizNo}/receipts */
+    static final String SUBCONTRACT_RECEIPTS_SUFFIX = "/receipts";
 
     /** 库存结存（ERP 读接口，scope inventory:read） */
     static final String STOCKS_PATH = "/api/v1/open/v1/inventory/stocks";
@@ -221,6 +226,28 @@ public class ErpOpenApiClient {
             return objectMapper.treeToValue(data, ErpSubcontractIssueResponse.class);
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 委外发料响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * M120 委外收货：ERP 完成成品入库（{@code SUBCON_IN}）、凭证与加工费应付，MES 只落台账。
+     *
+     * <p><b>不要</b>同时调 {@link #inbound}——同一批成品会被入两次库（设计文档 D2 的整个前提）。</p>
+     */
+    public ErpSubcontractReceiptResponse subcontractReceipt(String bizNo, ErpSubcontractReceiptRequest request) {
+        if (!StringUtils.hasText(bizNo)) {
+            throw new ErpCallException(-1, "委外收货缺少 ERP 委外单号", false);
+        }
+        String path = SUBCONTRACTS_PATH + "/" + URLEncoder.encode(bizNo, StandardCharsets.UTF_8)
+                + SUBCONTRACT_RECEIPTS_SUFFIX;
+        JsonNode data = post(path, request);
+        if (data == null || data.isNull()) {
+            return new ErpSubcontractReceiptResponse();
+        }
+        try {
+            return objectMapper.treeToValue(data, ErpSubcontractReceiptResponse.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 委外收货响应解析失败：" + e.getMessage(), false);
         }
     }
 

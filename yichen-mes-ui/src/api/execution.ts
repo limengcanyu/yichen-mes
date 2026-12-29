@@ -50,7 +50,13 @@ export const workOrderApi = {
   /** M119 委外下发台账（含 ERP 组件待发量） */
   subcontracts: (id: string) => request.get(`${base}/orders/${id}/subcontracts`),
   /** M119 下发委外：把该工单所有标记委外的工序建成 ERP 委外加工单（幂等，失败可重试） */
-  dispatchSubcontracts: (id: string) => request.post(`${base}/orders/${id}/subcontracts/dispatch`)
+  dispatchSubcontracts: (id: string) => request.post(`${base}/orders/${id}/subcontracts/dispatch`),
+  /** M120 委外收货台账（金额来自 ERP 回执，MES 不重算） */
+  subcontractReceipts: (id: string) => request.get(`${base}/orders/${id}/subcontracts/receipts`),
+  /** M120 委外收货：同步调 ERP 收货入库（成功才落台账；失败原样抛 ERP 的话） */
+  receiveSubcontract: (id: string, data: {
+    dispatchId: string; quantity: number; receiptDate?: string; batchNo?: string; serialNos?: string
+  }) => request.post(`${base}/orders/${id}/subcontracts/receipts`, data)
 }
 
 /** 工序任务接口 */

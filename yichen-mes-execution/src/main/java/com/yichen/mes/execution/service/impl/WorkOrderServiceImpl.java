@@ -37,6 +37,7 @@ import com.yichen.mes.execution.event.WorkOrderCompletedEvent;
 import com.yichen.mes.execution.mapper.ExceptionEventMapper;
 import com.yichen.mes.execution.mapper.OperationTaskMapper;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
+import com.yichen.mes.execution.mapper.SubcontractReceiptMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.WorkOrderLaborCostCalculator;
 import com.yichen.mes.execution.service.WorkOrderSerialService;
@@ -86,6 +87,8 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
     private final OperationTaskMapper taskMapper;
     private final ExceptionEventMapper exceptionEventMapper;
     private final OutboxEventMapper outboxMapper;
+    /** M120：完工入库按「委外已收量」扣减，账在本地台账（收货同步落库） */
+    private final SubcontractReceiptMapper subcontractReceiptMapper;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
     private final FinishedGoodsQualityPort finishedGoodsQualityPort;
@@ -568,6 +571,22 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
         return order;
     }
 
+    /** M120：工单已由委外收货入库的数量（wo_subcontract_receipt 汇总，只算 POSTED 行） */
+    private java.math.BigDecimal subcontractReceivedQtyOf(Long workOrderId) {
+        java.util.List<com.yichen.mes.execution.entity.SubcontractReceipt> records =
+                subcontractReceiptMapper.selectList(Wrappers.<com.yichen.mes.execution.entity.SubcontractReceipt>lambdaQuery()
+                        .eq(com.yichen.mes.execution.entity.SubcontractReceipt::getWorkOrderId, workOrderId)
+                        .eq(com.yichen.mes.execution.entity.SubcontractReceipt::getStatus,
+                                com.yichen.mes.execution.entity.SubcontractReceipt.STATUS_POSTED));
+        java.math.BigDecimal total = java.math.BigDecimal.ZERO;
+        for (com.yichen.mes.execution.entity.SubcontractReceipt record : records) {
+            if (record.getQuantity() != null) {
+                total = total.add(record.getQuantity());
+            }
+        }
+        return total;
+    }
+
     /** 单号：前缀 + yyyyMMdd + 4 位当日序号。并发重号风险一期可接受，二期换 Redis 自增 */
     private String nextDocNo(String prefix) {
         String head = prefix + LocalDate.now().format(DATE);
@@ -631,6 +650,9 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
                 // M66：序列号随完工事件送到 ERP 的开放入库接口（个数已在 complete 里校验过 = 合格数）。
                 // 没有号的物料不写这个字段——空串会让下游以为「有号但为空」
                 payload.put("serialNos", serialGuard.serialNosOf(order.getId()));
+                // M120：末工序委外的成品已由 ERP 委外收货入库，完工入库要按它扣减（=0 时 handler 跳过入库）。
+                // 查本地台账而不是问 ERP：收货是同步落台账的，台账就是「已收」的事实，也不该让 ERP 可用性决定完工能不能结。
+                payload.put("subcontractReceivedQty", subcontractReceivedQtyOf(order.getId()));
                 if (overhead.hasCost()) {
                     log.info("工单 {} {}", order.getDocNo(),
                             overhead.note(labor.amount(), order.getDocNo()));

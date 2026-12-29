@@ -180,6 +180,12 @@
             <template #default="{ row }">¥{{ money(row.processingAmount) }}</template>
           </el-table-column>
           <el-table-column prop="erpBizNo" label="ERP 委外单" width="140" show-overflow-tooltip />
+          <el-table-column label="已收/待收" width="100" align="right">
+            <template #default="{ row }">
+              <span v-if="row.pendingQty === null || row.pendingQty === undefined" class="tip-sub">—</span>
+              <span v-else>{{ row.receivedQty ?? 0 }}/{{ row.pendingQty }}</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="status" label="状态" width="80">
             <template #default="{ row }">
               <el-tooltip v-if="row.errorMsg" :content="row.errorMsg" placement="top">
@@ -201,6 +207,35 @@
               </span>
             </template>
           </el-table-column>
+          <el-table-column label="收货" width="90" align="center">
+            <template #default="{ row }">
+              <el-button v-if="row.status === 'SENT' && Number(row.pendingQty) > 0" link type="primary"
+                         @click="openReceipt(row)">收货</el-button>
+              <span v-else class="tip-sub">—</span>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <el-divider content-position="left">委外收货台账（ERP 入库为准）</el-divider>
+        <div class="variance-tip">
+          <span>收货即调 ERP 委外收货：成品入库 + 凭证（1405/1408/2202）+ 加工费应付都在 ERP</span>
+          <span class="tip-sub">金额取 ERP 回执；生产完工时 MES 只入「产出 − 委外已收」那部分，整单委外不再重复入库</span>
+        </div>
+        <el-table v-if="receipts.length" :data="receipts" border size="small">
+          <el-table-column prop="seqNo" label="次" width="50" align="center" />
+          <el-table-column prop="receiptDate" label="收货日" width="100" />
+          <el-table-column prop="operationSeq" label="序" width="50" align="center" />
+          <el-table-column prop="quantity" label="数量" width="70" align="right" />
+          <el-table-column label="料钱" width="90" align="right">
+            <template #default="{ row }">¥{{ money(row.componentCostAmount) }}</template>
+          </el-table-column>
+          <el-table-column label="加工费" width="90" align="right">
+            <template #default="{ row }">¥{{ money(row.processingAmount) }}</template>
+          </el-table-column>
+          <el-table-column label="入库成本" width="100" align="right">
+            <template #default="{ row }">¥{{ money(row.totalAmount) }}</template>
+          </el-table-column>
+          <el-table-column prop="erpReceiptNo" label="ERP 收货单" min-width="140" show-overflow-tooltip />
         </el-table>
       </div>
 
@@ -463,6 +498,32 @@
       </template>
     </el-dialog>
 
+    <!-- M120 委外收货 -->
+    <el-dialog v-model="receiptVisible" title="委外收货（调 ERP 收货入库）" width="480px">
+      <el-form :model="receiptForm" label-width="110px">
+        <el-form-item label="委外工序">
+          <span>{{ receiptForm.operationSeq }} · {{ receiptForm.supplierName }}</span>
+        </el-form-item>
+        <el-form-item label="待收数量">
+          <span class="tip-sub">{{ receiptForm.pendingQty }}</span>
+        </el-form-item>
+        <el-form-item label="本次收货" required>
+          <el-input-number v-model="receiptForm.quantity" :min="0" :max="Number(receiptForm.pendingQty)"
+                           :precision="4" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="收货日期">
+          <el-date-picker v-model="receiptForm.receiptDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="批次号">
+          <el-input v-model="receiptForm.batchNo" placeholder="可选，空则按 ERP 默认" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="receiptVisible = false">取消</el-button>
+        <el-button type="primary" :loading="receiving" @click="submitReceipt">确认收货</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 齐套检查 / 下达 -->
     <el-dialog v-model="checkVisible" :title="`齐套检查 - ${currentCheck?.docNo || ''}`" width="720px">
       <div v-loading="checkLoading">
@@ -549,6 +610,13 @@ const revaluing = ref(false)
 const tasks = ref<any[]>([])
 const subcontracts = ref<any[]>([])
 const dispatching = ref(false)
+// M120 委外收货：台账倒序展示；表单只填数量/日期/批次，金额由 ERP 回执决定
+const receipts = ref<any[]>([])
+const receiptVisible = ref(false)
+const receiving = ref(false)
+const receiptForm = reactive<any>({
+  dispatchId: '', operationSeq: '', supplierName: '', pendingQty: 0, quantity: 0, receiptDate: '', batchNo: ''
+})
 const variance = ref<any>(null)
 const varianceLoading = ref(false)
 const backflushRecords = ref<any[]>([])
@@ -824,9 +892,11 @@ async function openTasks(row: Row) {
   taskDrawer.value = true
   serialInfo.value = null
   subcontracts.value = []
+  receipts.value = []
   await loadTasks()
   await loadBackflush()
   await loadSubcontracts()
+  await loadReceipts()
   // 序列号懒加载：详情打开才查，列表页不为此多打一次接口
   try {
     serialInfo.value = await workOrderApi.serialSummary(row.id)
@@ -838,6 +908,49 @@ async function loadSubcontracts() {
   try {
     subcontracts.value = await workOrderApi.subcontracts(currentOrder.value.id) as unknown as any[]
   } catch { subcontracts.value = [] }
+}
+
+async function loadReceipts() {
+  if (!currentOrder.value) return
+  try {
+    receipts.value = await workOrderApi.subcontractReceipts(currentOrder.value.id) as unknown as any[]
+  } catch { receipts.value = [] }
+}
+
+function openReceipt(row: any) {
+  receiptForm.dispatchId = row.id
+  receiptForm.operationSeq = row.operationSeq
+  receiptForm.supplierName = row.supplierName || ''
+  receiptForm.pendingQty = Number(row.pendingQty ?? 0)
+  // 默认收满：真机上外协厂一次送回全部是常态，改小比填大省事
+  receiptForm.quantity = Number(row.pendingQty ?? 0)
+  receiptForm.receiptDate = new Date().toISOString().slice(0, 10)
+  receiptForm.batchNo = ''
+  receiptVisible.value = true
+}
+
+async function submitReceipt() {
+  if (!currentOrder.value) return
+  if (!(Number(receiptForm.quantity) > 0)) {
+    ElMessage.warning('收货数量必须大于 0')
+    return
+  }
+  receiving.value = true
+  try {
+    await workOrderApi.receiveSubcontract(currentOrder.value.id, {
+      dispatchId: receiptForm.dispatchId,
+      quantity: Number(receiptForm.quantity),
+      receiptDate: receiptForm.receiptDate || undefined,
+      batchNo: receiptForm.batchNo || undefined
+    })
+    ElMessage.success('已收货，ERP 已入库并记账')
+    receiptVisible.value = false
+    // 待收量以 ERP 为准：收货后重拉下发台账（pendingQty 来自 ERP）
+    await loadSubcontracts()
+    await loadReceipts()
+  } finally {
+    receiving.value = false
+  }
 }
 
 async function doDispatch() {

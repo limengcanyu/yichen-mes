@@ -308,6 +308,12 @@ public class SubcontractDispatchService {
                 view.setErpBizNo(remote.getBizNo());
             }
             view.setComponents(componentsOf(remote));
+            // M120：成品级收货量取 ERP 行（本单只一行；多行时以首行为准，页面收货也按单行走）
+            if (remote.getItems() != null && !remote.getItems().isEmpty()) {
+                ErpSubcontractStatusDto.Item finished = remote.getItems().get(0);
+                view.setReceivedQty(finished.getReceivedQty());
+                view.setPendingQty(finished.getPendingQty());
+            }
         }
         return view;
     }

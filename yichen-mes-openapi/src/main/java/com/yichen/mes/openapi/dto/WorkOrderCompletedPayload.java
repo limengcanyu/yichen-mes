@@ -19,6 +19,13 @@ public class WorkOrderCompletedPayload {
     private String productBatchNo;
     /** 末工序合格数汇总 */
     private BigDecimal producedQty;
+
+    /**
+     * M120：该工单已由 ERP 委外收货入库的数量（末工序委外）。
+     * <p>完工入库时 handler 按 {@code producedQty − subcontractReceivedQty} 入库；相等则跳过。
+     * 单独带字段而不直接改 {@code producedQty}，是为了出问题时能看出「为什么这次入库数比产出数少」。</p>
+     */
+    private BigDecimal subcontractReceivedQty;
     private BigDecimal scrapQty;
     /** 成品质量结论：QUALIFIED / CONCESSION / UNQUALIFIED / UNINSPECTED */
     private String qualityStatus;

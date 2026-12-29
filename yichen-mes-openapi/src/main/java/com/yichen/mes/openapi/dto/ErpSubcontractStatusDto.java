@@ -29,6 +29,10 @@ public class ErpSubcontractStatusDto {
         private Long materialId;
         private BigDecimal quantity;
         private BigDecimal unitPrice;
+        /** 已收数量（M120 ERP 新增） */
+        private BigDecimal receivedQty;
+        /** 待收量 = quantity − receivedQty（M120 ERP 新增）：收货上限就用它，MES 不再自己减 */
+        private BigDecimal pendingQty;
         private List<Component> components = new ArrayList<>();
     }
 
