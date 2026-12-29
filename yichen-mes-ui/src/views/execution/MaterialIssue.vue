@@ -61,6 +61,20 @@
           </el-select>
           <span class="unit-tip">发料确认后不可修改，整单推送到 ERP 原料仓出库</span>
         </el-form-item>
+        <el-form-item label="发料场景">
+          <el-radio-group v-model="form.issueScene" @change="onSceneChange">
+            <el-radio label="NORMAL">普通领料</el-radio>
+            <el-radio label="SUBCONTRACT">委外发料</el-radio>
+          </el-radio-group>
+          <span class="unit-tip">
+            普通领料走 ERP 领料出库；委外发料走 ERP 委外发料接口（只写 SUBCON_OUT、只记一次成本），
+            每行必须挂委外工序，且数量不得超过 ERP 委外单的组件待发量
+          </span>
+        </el-form-item>
+        <el-form-item v-if="form.issueScene === 'SUBCONTRACT'" label="ERP 委外单">
+          <el-input v-model="form.subcontractNo" placeholder="在工单抽屉「委外工序下发」后得到的 SC 单号"
+            style="width: 320px" />
+        </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.remark" placeholder="可空" style="width: 480px" />
         </el-form-item>
@@ -80,6 +94,14 @@
           </template>
         </el-table-column>
         <el-table-column prop="materialCode" label="物料编码" width="130" />
+        <el-table-column v-if="form.issueScene === 'SUBCONTRACT'" label="委外工序" width="180">
+          <template #default="{ row }">
+            <el-select v-model="row.operationTaskId" clearable placeholder="选委外工序" style="width: 100%">
+              <el-option v-for="t in outsourcedTasks" :key="t.id"
+                :label="`第 ${t.seq} 道 ${t.operationName || t.operationId}`" :value="String(t.id)" />
+            </el-select>
+          </template>
+        </el-table-column>
         <el-table-column label="需求量" width="120">
           <template #default="{ row }">
             <el-input-number v-model="row.requiredQty" :min="0" :precision="4" :controls="false" style="width: 100%" />
@@ -414,7 +436,9 @@ const suggestLoading = ref(false)
 const suggestMeta = ref('')
 const formVisible = ref(false)
 const saving = ref(false)
-const form = reactive<any>({ id: null, workOrderId: null, remark: '', lines: [] })
+const form = reactive<any>({ id: null, workOrderId: null, remark: '', issueScene: 'NORMAL', subcontractNo: '', lines: [] })
+/** 委外发料可选工序（只列 isOutsourced 的任务；普通领料不用） */
+const outsourcedTasks = ref<any[]>([])
 
 const detailVisible = ref(false)
 const returns = ref<any[]>([])
@@ -634,7 +658,7 @@ async function syncMaterials() {
 
 function newLine() {
   return { materialId: '', materialCode: '', requiredQty: null, issueQty: null, batchId: null,
-    serialNos: null, tracking: null, onHandQty: null, shortage: null }
+    serialNos: null, tracking: null, onHandQty: null, shortage: null, operationTaskId: null }
 }
 
 function addLine() {
@@ -645,6 +669,9 @@ function openCreate() {
   form.id = null
   form.workOrderId = null
   form.remark = ''
+  form.issueScene = 'NORMAL'
+  form.subcontractNo = ''
+  outsourcedTasks.value = []
   form.lines = [newLine()]
   formVisible.value = true
   loadRefs()
@@ -655,6 +682,9 @@ async function openEdit(row: any) {
   form.id = row.id
   form.workOrderId = data.header.workOrderId
   form.remark = data.header.remark
+  form.issueScene = data.header.issueScene || 'NORMAL'
+  form.subcontractNo = data.header.subcontractNo || ''
+  loadOutsourcedTasks()
   form.lines = data.lines.map((l: any) => ({
     materialId: l.materialId == null ? '' : String(l.materialId),
     materialCode: l.materialCode,
@@ -871,6 +901,26 @@ async function reverseScrap(row: any) {
 function onOrderChange() {
   // 不自动灌行：BOM 建议必须由人点「按 BOM 生成明细」确认，避免覆盖手填内容
   suggestMeta.value = ''
+  loadOutsourcedTasks()
+}
+
+/** 委外发料的工序下拉：只列本工单标记委外的任务（后端会再校验一遍） */
+async function loadOutsourcedTasks() {
+  outsourcedTasks.value = []
+  if (!form.workOrderId) return
+  try {
+    const list = await workOrderApi.tasks(form.workOrderId) as unknown as any[]
+    outsourcedTasks.value = (list || []).filter((t: any) => t.isOutsourced)
+  } catch { outsourcedTasks.value = [] }
+}
+
+function onSceneChange() {
+  if (form.issueScene !== 'SUBCONTRACT') {
+    form.subcontractNo = ''
+    form.lines.forEach((l: any) => { l.operationTaskId = null })
+  } else {
+    loadOutsourcedTasks()
+  }
 }
 
 /** 按工单 BOM 生成领料明细：建议量由后端算，前端只做填充 */
@@ -990,11 +1040,17 @@ function onBatchChange(line: any, id: string) {
 async function save() {
   if (!form.workOrderId) return ElMessage.warning('请选择工单')
   if (!form.lines.length) return ElMessage.warning('至少一行领料明细')
+  if (form.issueScene === 'SUBCONTRACT') {
+    if (!form.subcontractNo) return ElMessage.warning('委外发料必须填 ERP 委外单号')
+    if (form.lines.some((l: any) => !l.operationTaskId)) return ElMessage.warning('委外发料的每一行都要选委外工序')
+  }
   saving.value = true
   try {
     const payload = {
       workOrderId: form.workOrderId,
       remark: form.remark,
+      issueScene: form.issueScene,
+      subcontractNo: form.issueScene === 'SUBCONTRACT' ? form.subcontractNo : null,
       lines: form.lines.map((l: any) => ({
         // ID 一律按字符串传输：雪花 ID 超出 JS 安全整数，转 Number 会静默丢精度
         materialId: l.materialId ? String(l.materialId) : null,

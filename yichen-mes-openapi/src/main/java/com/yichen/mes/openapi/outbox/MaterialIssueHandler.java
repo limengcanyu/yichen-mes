@@ -1,11 +1,14 @@
 package com.yichen.mes.openapi.outbox;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yichen.mes.execution.entity.MaterialIssue;
 import com.yichen.mes.execution.entity.OutboxEvent;
 import com.yichen.mes.execution.service.MaterialCostRecorder;
 import com.yichen.mes.openapi.client.ErpCallException;
 import com.yichen.mes.openapi.client.ErpOpenApiClient;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
+import com.yichen.mes.openapi.dto.ErpSubcontractIssueRequest;
+import com.yichen.mes.openapi.dto.ErpSubcontractIssueResponse;
 import com.yichen.mes.openapi.dto.MaterialIssuedPayload;
 import com.yichen.mes.openapi.dto.StockWriteRequest;
 import com.yichen.mes.openapi.dto.StockWriteResponse;
@@ -16,6 +19,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -47,6 +51,11 @@ public class MaterialIssueHandler {
         }
         if (payload.getLines() == null || payload.getLines().isEmpty()) {
             throw new ErpCallException(-1, "领料单 " + payload.getIssueDocNo() + " 没有明细行", false);
+        }
+        // M119 分流：委外发料走 ERP 委外发料接口（只写 SUBCON_OUT、只记一次 1405），
+        // 不能落到下面的逐行 /inventory/outbound —— 两条路都走等于双扣库存、双记成本
+        if (MaterialIssue.SCENE_SUBCONTRACT.equals(payload.getScene())) {
+            return handleSubcontract(payload);
         }
         Long warehouseId = properties.getDefaultIssueWarehouseId();
         if (warehouseId == null) {
@@ -98,6 +107,46 @@ public class MaterialIssueHandler {
                 + (idempotentHits > 0 ? "（幂等命中 " + idempotentHits + " 行）" : "")
                 + (fallbackRows > 0 ? "，批次降级 " + fallbackRows + " 行（MES 自造批次在 ERP 无可用量，"
                         + "已按 FIFO 跨批出库并回写 ERP 实际批次）" : "");
+    }
+
+    /**
+     * M119 委外发料：整单一次提交给 ERP，幂等键 {@code MSI:领料单号}。
+     *
+     * <p>成本回写留给 M120（收货与成本回写）：ERP 委外发料只回「本次成本合计」，
+     * 不分行；按行硬摊会把尾差摊到某一行上，等收货后按实际成本一次回写更准。</p>
+     */
+    private String handleSubcontract(MaterialIssuedPayload payload) {
+        if (!StringUtils.hasText(payload.getSubcontractNo())) {
+            throw new ErpCallException(-1, "委外发料单 " + payload.getIssueDocNo() + " 缺少 ERP 委外单号", false);
+        }
+        List<ErpSubcontractIssueRequest.Line> lines = new ArrayList<>();
+        for (MaterialIssuedPayload.Line line : payload.getLines()) {
+            if (line.getMaterialId() == null) {
+                throw new ErpCallException(-1, "委外发料单 " + payload.getIssueDocNo() + " 存在缺少物料的明细", false);
+            }
+            BigDecimal quantity = line.getQuantity() == null ? BigDecimal.ZERO : line.getQuantity();
+            if (quantity.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new ErpCallException(-1, "委外发料单 " + payload.getIssueDocNo() + " 行 " + line.getLineNo()
+                        + " 数量必须大于 0", false);
+            }
+            ErpSubcontractIssueRequest.Line req = new ErpSubcontractIssueRequest.Line();
+            req.setMaterialId(line.getMaterialId());
+            req.setQuantity(quantity);
+            req.setBatchNo(line.getBatchNo());
+            lines.add(req);
+        }
+        ErpSubcontractIssueRequest request = new ErpSubcontractIssueRequest();
+        request.setIdempotencyKey("MSI:" + payload.getIssueDocNo());
+        request.setIssueDate(LocalDate.now());
+        request.setLines(lines);
+
+        ErpSubcontractIssueResponse response = client.subcontractIssue(payload.getSubcontractNo(), request);
+        log.info("委外发料单 {} → ERP 委外单 {} 发料成功：发料单号 {}，{} 行，成本 {}",
+                payload.getIssueDocNo(), payload.getSubcontractNo(), response.getIssueNo(),
+                response.getPostedLines(), response.getTotalCostAmount());
+        return "issueNo=" + response.getIssueNo() + "，postedLines=" + response.getPostedLines()
+                + "，cost=" + response.getTotalCostAmount()
+                + (response.isIdempotent() ? "（幂等命中）" : "");
     }
 
     /**

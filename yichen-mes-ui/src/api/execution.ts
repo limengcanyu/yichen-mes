@@ -46,7 +46,11 @@ export const workOrderApi = {
   /** 直接下级子工单 */
   subOrders: (id: string) => request.get(`${base}/orders/${id}/sub-orders`),
   /** 产成品成本重估（M22-B）：把按默认价暂估入库的成品纠正到工单实际材料成本 */
-  revalueCost: (id: string) => request.post(`${base}/orders/${id}/revalue-cost`)
+  revalueCost: (id: string) => request.post(`${base}/orders/${id}/revalue-cost`),
+  /** M119 委外下发台账（含 ERP 组件待发量） */
+  subcontracts: (id: string) => request.get(`${base}/orders/${id}/subcontracts`),
+  /** M119 下发委外：把该工单所有标记委外的工序建成 ERP 委外加工单（幂等，失败可重试） */
+  dispatchSubcontracts: (id: string) => request.post(`${base}/orders/${id}/subcontracts/dispatch`)
 }
 
 /** 工序任务接口 */

@@ -19,6 +19,11 @@ import com.yichen.mes.openapi.dto.ErpSalesPromiseRequest;
 import com.yichen.mes.openapi.dto.ErpSalesPromiseResponse;
 import com.yichen.mes.openapi.dto.ErpSerialDto;
 import com.yichen.mes.openapi.dto.ErpStockDto;
+import com.yichen.mes.openapi.dto.ErpSubcontractIssueRequest;
+import com.yichen.mes.openapi.dto.ErpSubcontractIssueResponse;
+import com.yichen.mes.openapi.dto.ErpSubcontractStatusDto;
+import com.yichen.mes.openapi.dto.ErpSubcontractWriteRequest;
+import com.yichen.mes.openapi.dto.ErpSubcontractWriteResponse;
 import com.yichen.mes.openapi.dto.ErpStockSummaryDto;
 import com.yichen.mes.openapi.dto.ErpSupplierDto;
 import com.yichen.mes.openapi.dto.ErpTransactionDto;
@@ -74,6 +79,9 @@ public class ErpOpenApiClient {
 
     /** 委外加工单（ERP 写接口，scope purchase:write，M118；M119 下发用） */
     static final String SUBCONTRACTS_PATH = "/api/v1/open/v1/purchase/subcontracts";
+
+    /** 委外发料子路径（M119）：POST {SUBCONTRACTS_PATH}/{bizNo}/issues */
+    static final String SUBCONTRACT_ISSUES_SUFFIX = "/issues";
 
     /** 库存结存（ERP 读接口，scope inventory:read） */
     static final String STOCKS_PATH = "/api/v1/open/v1/inventory/stocks";
@@ -176,6 +184,62 @@ public class ErpOpenApiClient {
             return objectMapper.treeToValue(data, StockWriteResponse.class);
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * M119 建委外加工单。ERP 按 {@code (external_no, source_ref)} 业务去重：
+     * 同一张工单重复下发会回同一张单（{@code idempotent=true}），不会建出第二张。
+     */
+    public ErpSubcontractWriteResponse createSubcontract(ErpSubcontractWriteRequest request) {
+        JsonNode data = post(SUBCONTRACTS_PATH, request);
+        if (data == null || data.isNull()) {
+            return new ErpSubcontractWriteResponse();
+        }
+        try {
+            return objectMapper.treeToValue(data, ErpSubcontractWriteResponse.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 委外单响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * M119 委外发料（整单多行）。ERP 侧只写 {@code SUBCON_OUT} 流水并记账，
+     * <b>不要</b>再调 {@link #outbound}——两条路都走会双扣库存、双记 1405。
+     */
+    public ErpSubcontractIssueResponse subcontractIssue(String bizNo, ErpSubcontractIssueRequest request) {
+        if (!StringUtils.hasText(bizNo)) {
+            throw new ErpCallException(-1, "委外发料缺少 ERP 委外单号", false);
+        }
+        String path = SUBCONTRACTS_PATH + "/" + URLEncoder.encode(bizNo, StandardCharsets.UTF_8)
+                + SUBCONTRACT_ISSUES_SUFFIX;
+        JsonNode data = post(path, request);
+        if (data == null || data.isNull()) {
+            return new ErpSubcontractIssueResponse();
+        }
+        try {
+            return objectMapper.treeToValue(data, ErpSubcontractIssueResponse.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 委外发料响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /** M119 按 externalNo 查委外单（含组件待发量）。查不到返回空列表，不抛错 */
+    public List<ErpSubcontractStatusDto> fetchSubcontracts(List<String> externalNos) {
+        if (externalNos == null || externalNos.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("externalNos", String.join(",", externalNos));
+        JsonNode data = get(SUBCONTRACTS_PATH, query);
+        if (data == null || data.isNull() || !data.isArray()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, ErpSubcontractStatusDto.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 委外单查询响应解析失败：" + e.getMessage(), false);
         }
     }
 

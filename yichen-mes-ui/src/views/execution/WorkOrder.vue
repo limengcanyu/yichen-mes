@@ -161,6 +161,49 @@
           </template>
         </el-table-column>
       </el-table>
+      <div class="subcontract-box">
+        <el-divider content-position="left">委外工序下发（ERP 委外加工单）</el-divider>
+        <div class="variance-tip">
+          <span>下发只建 ERP 委外单：不动库存、不记账；发料在领料单里选「委外发料」场景，走 ERP 委外发料接口（只记一次成本）</span>
+          <span class="tip-sub">组件取 BOM 中挂在该工序的用料行；该工序没有用料行时生成纯加工费委外单（不拦）</span>
+        </div>
+        <div class="subcontract-actions">
+          <el-button type="primary" size="small" :loading="dispatching" @click="doDispatch">下发委外</el-button>
+          <span v-if="!subcontracts.length" class="tip-sub">本工单没有标记委外的工序</span>
+        </div>
+        <el-table v-if="subcontracts.length" :data="subcontracts" border size="small">
+          <el-table-column prop="operationSeq" label="序" width="50" align="center" />
+          <el-table-column prop="operationName" label="工序" min-width="100" show-overflow-tooltip />
+          <el-table-column prop="supplierName" label="外协厂" min-width="100" show-overflow-tooltip />
+          <el-table-column prop="qty" label="数量" width="70" align="right" />
+          <el-table-column prop="processingAmount" label="加工费" width="88" align="right">
+            <template #default="{ row }">¥{{ money(row.processingAmount) }}</template>
+          </el-table-column>
+          <el-table-column prop="erpBizNo" label="ERP 委外单" width="140" show-overflow-tooltip />
+          <el-table-column prop="status" label="状态" width="80">
+            <template #default="{ row }">
+              <el-tooltip v-if="row.errorMsg" :content="row.errorMsg" placement="top">
+                <el-tag :type="row.status === 'SENT' ? 'success' : row.status === 'FAILED' ? 'danger' : 'info'"
+                        size="small">{{ subcontractStatusLabel(row.status) }}</el-tag>
+              </el-tooltip>
+              <el-tag v-else :type="row.status === 'SENT' ? 'success' : row.status === 'FAILED' ? 'danger' : 'info'"
+                      size="small">{{ subcontractStatusLabel(row.status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="组件待发（ERP）" min-width="160">
+            <template #default="{ row }">
+              <span v-if="!(row.components || []).length" class="tip-sub">无组件</span>
+              <span v-else class="component-chips">
+                <el-tag v-for="c in row.components" :key="c.materialId" size="small"
+                        :type="Number(c.pendingQty) > 0 ? 'warning' : 'success'">
+                  {{ c.materialCode || c.materialId }} 待发 {{ c.pendingQty }}
+                </el-tag>
+              </span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+
       <div class="variance-box">
         <el-divider content-position="left">用料差异（BOM 标准需求 vs 实耗 = 已发 − 已退）</el-divider>
         <div class="variance-tip">
@@ -504,6 +547,8 @@ const taskLoading = ref(false)
 const currentOrder = ref<Row | null>(null)
 const revaluing = ref(false)
 const tasks = ref<any[]>([])
+const subcontracts = ref<any[]>([])
+const dispatching = ref(false)
 const variance = ref<any>(null)
 const varianceLoading = ref(false)
 const backflushRecords = ref<any[]>([])
@@ -778,12 +823,43 @@ async function openTasks(row: Row) {
   currentOrder.value = row
   taskDrawer.value = true
   serialInfo.value = null
+  subcontracts.value = []
   await loadTasks()
   await loadBackflush()
+  await loadSubcontracts()
   // 序列号懒加载：详情打开才查，列表页不为此多打一次接口
   try {
     serialInfo.value = await workOrderApi.serialSummary(row.id)
   } catch { serialInfo.value = null }
+}
+
+async function loadSubcontracts() {
+  if (!currentOrder.value) return
+  try {
+    subcontracts.value = await workOrderApi.subcontracts(currentOrder.value.id) as unknown as any[]
+  } catch { subcontracts.value = [] }
+}
+
+async function doDispatch() {
+  if (!currentOrder.value) return
+  dispatching.value = true
+  try {
+    subcontracts.value = await workOrderApi.dispatchSubcontracts(currentOrder.value.id) as unknown as any[]
+    const failed = subcontracts.value.filter((r: any) => r.status === 'FAILED').length
+    if (!subcontracts.value.length) {
+      ElMessage.warning('本工单没有标记委外的工序')
+    } else if (failed > 0) {
+      ElMessage.warning(`已下发 ${subcontracts.value.length - failed} 道，${failed} 道失败（悬停状态查看原因）`)
+    } else {
+      ElMessage.success('委外单已下发到 ERP')
+    }
+  } finally {
+    dispatching.value = false
+  }
+}
+
+function subcontractStatusLabel(status: string) {
+  return { NEW: '未下发', SENT: '已下发', FAILED: '失败' }[status] || status
 }
 
 async function doRevalue() {
@@ -999,6 +1075,8 @@ onMounted(async () => {
 .finished-cost .tip-sub { color: var(--el-text-color-secondary); }
 .variance-tip { display: flex; gap: 12px; align-items: baseline; margin-bottom: 8px; font-size: 13px; }
 .variance-tip .tip-sub { color: var(--el-text-color-secondary); }
+.subcontract-actions { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.component-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .reason-summary { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 13px; color: var(--el-text-color-secondary); }
 .reason-summary .reason-tag { margin-right: 2px; }
 .reason-cell { border-bottom: 1px dashed var(--el-border-color); cursor: help; }

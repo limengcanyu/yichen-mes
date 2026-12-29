@@ -698,3 +698,28 @@ ERP 侧 `V97` 在 `base_material` 加 `min_production_qty` / `production_roundin
 - **ERP `base_supplier` 没有启停列**，设计里「供应商已停用 → 拦」不可实现，测试与文档都改成「供应商不存在 → 10001」。
 - **UI 美化后老 e2e 的登录选择器会整片失效**：登录页 placeholder 成了「请输入用户名 / 请输入密码」、按钮文案是「登 录」（带空格），`getByRole('button', {name:'登录'})` 与 `placeholder="用户名"` 都匹配不到。新脚本用 `input[placeholder="请输入用户名"]` 与 `button.submit`，改页面时同步核一遍 `e2e/*.mjs` 的登录段。
 - **给既有表加 `NOT NULL DEFAULT` 列，实体字段必须同时给默认值，否则老代码造数会插 null**：V60 的 `base_operation.is_outsourced` 是 `NOT NULL DEFAULT false`，但实体写 `Boolean isOutsourced;` 就是 null，`ApsWorkshopPoolFlowTest` 用 `new Operation()` 造工序时并不设这几列 → `null value in column "is_outsourced" violates not-null constraint`，**本地只跑新测试类全绿、CI 跑全量 781 例才红**。修法是在实体上 `= Boolean.FALSE` / `= BigDecimal.ZERO` / `= 0`，让 Java 侧默认值与 DDL 一致（不是改测试迁就代码）。**判据：凡新增 `NOT NULL DEFAULT` 列，就要问「有没有别的代码路径 new 这个实体」，答不出来就先把默认值写上；并且新组件收尾必须跑一次全量，别只跑新类。**
+
+## 24. M119 委外下发与委外发料（2026-12-29）
+
+**范围**：MES 把「标记了委外的工序」下发成 ERP 委外加工单，发料走 ERP 委外发料接口（只记一次成本）。设计文档 `docs/subcontract-issue-design.md`（D1–D6 + T1–T11 + 反向验证 A–D + §9 真机踩坑六条）。ERP 侧无新迁移（仍是 V98），MES 侧 V61。
+
+**下发（D1/D2）**：工单详情页手动点「下发委外」，只为 `is_outsourced` 的工序建单，组件取 `BomLine.operationSeq == 工序 seq`；该工序没挂组件不拦（生成纯加工费委外单）。台账表 `wo_subcontract_dispatch`，`external_no = 工单号-工序号`、`biz_no = ERP 回单号`，`(tenant_id, operation_task_id)` 部分唯一索引保证一工序一单。**`sourceType` 只能传 `MES_WO`**——首轮下发全 FAILED 就栽在发了 `WRO`（真机才有，单测两边用各自常量永远对得上）。
+
+**发料（D3/D4/D5）**：复用 `wo_material_issue`（V61 加 `issue_scene` / `subcontract_no`），**不新增 outbox topic**：仍发 `MATERIAL_ISSUED`，payload 加 `scene` / `subcontractNo`，`MaterialIssueHandler` 分流——`NORMAL` 走 `outbound`，`SUBCONTRACT` 调 ERP 委外发料（ERP 内部记 `SUBCON_OUT` + 1405），**不发 `MES_OUT`**（发了就是双扣库存双记账）。校验三道：本地累计 ≤ 工序需求量、**ERP 待发量（`SubcontractPendingPort` 前置同步拦）**、ERP 兜底。
+
+**待发量前置校验是可选依赖**：`MaterialIssueServiceImpl` 注入 `ObjectProvider<SubcontractPendingPort>`（execution 模块不能反依赖 openapi），`assertSubcontractPending` 放在 `assertCumulative` 之后、扣批次之前；端口查不到/未启用 → 空 Map 放行（交给 ERP 兜底），`ErpCallException` → `10005` 不放行。
+
+**⛔ ERP 只认 externalNo、不认 bizNo**：页面给用户看的是 SC 单号（bizNo），`GET /open/v1/purchase/subcontracts?externalNos=` 只按 externalNo 过滤。`SubcontractPendingPortImpl.externalNoOf()` 先用台账的 `erp_biz_no` 反查本地 `doc_no` 再查 ERP。第一版直接把 SC 号传过去 → 查不到 → 空 Map → **校验被静默跳过**，超发照样发出去进 DEAD（真机两笔）。
+
+**测试**：`SubcontractDispatchTest` 17 例全绿（V61 两列、场景校验、工序归属、下发 sourceType/幂等/失败后成功清 error_msg、超发同步拦、待发内放行、bizNo→externalNo 换算）。用 `@TestConfiguration` + `@Primary` 的 `StubErpClient extends ErpOpenApiClient` 与 `StubPendingPort` 替换外部依赖（不 mock，避开 ERP 坑 26）。**`-pl ...-admin` 不带 `-am` 会跑本地仓库旧 SNAPSHOT → 报「程序包不存在」，改代码后一律 `-am`。**
+
+**前端回归**：`node e2e/m119-subcontract-dispatch.mjs`（回仓库根跑）**21 OK / 0 FAIL**：工单抽屉委外区（下发按钮 / ERP 单号 / 已下发 / 待发 0）与领料页场景切换（切委外出现「ERP 委外单」与「委外工序」列，切回普通消失）。
+
+**本轮四个坑**
+- **「物料 null」**：`Map.putIfAbsent(id, line.getMaterialCode())` 在页面只传 `materialId` 时 value 就是 null，`getOrDefault` 对「key 存在、value 为 null」不触发默认值 → 提示成「物料 null 本次 9」。改落 `materialLabel(line)` 兜底；单测补 `SET material_code = NULL` 才复现（原先测试自带 code，断言抓不到）。
+- **成功后 `error_msg` 不清**：`updateById` 跳 null（ERP 坑 16 的 MES 版），改成 `lambdaUpdate().set(errorMsg, null).set(updatedTime, now)`。表现为「下发成功了页面还显示上次失败原因」。
+- **`sys_outbox` 的 `status` 是死列**：代码与索引都用 `send_status`，`status` 全是 `NEW`。排障按 `status` 查会得出「事件都没发」；`last_error` 在成功时也写回执摘要，页面别当失败展示。两处都先记账未清理。
+- **ERP 回执的 `issueNo` 取的是最旧单**：`SubcontractView.issues` 是 `issue_date desc, id desc`，`latestIssueNo` 却取 `get(size-1)`。已在 ERP 侧加 `lastIssueNo`（本次单号显式回填）+ 兜底改 `get(0)`，MES 拿到的就是本次发料单号。**「列表取最后一条当最新」先看 SQL 排序方向。**
+
+**真机遗留（未清理，M120 一并收敛）**：`MR202612290002`（7 件）与 `MR202612290003`（10 件）在 M119 修复前已 `ISSUED` 且本地扣了批次，但 ERP 拒收、outbox 是 `DEAD`——即「MES 已发 / ERP 未发」差 17 件。**不要直接红冲**：红冲会写 `MATERIAL_RETURNED` 推 ERP 反向入库，反而虚增 ERP 库存。收敛方式留到 M120（委外收货与成本回写）时按「死信 + 本地领料单」双向核对后人工修批次或做专项补偿。另：本次验收后 ERP 侧 `MAT-002 @ WH-MES-RAW` 为 93（108 − 4 − 6 − 5）。
+

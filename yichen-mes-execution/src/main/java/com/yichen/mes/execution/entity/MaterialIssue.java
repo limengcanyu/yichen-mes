@@ -39,4 +39,17 @@ public class MaterialIssue extends BaseEntity {
 
     /** 红冲操作人 */
     private Long reversedBy;
+
+    /**
+     * M119 发料场景：NORMAL 普通领料（→ ERP /inventory/outbound，MES_OUT）/
+     * SUBCONTRACT 委外发料（→ ERP /purchase/subcontracts/{bizNo}/issues，SUBCON_OUT）。
+     * <p>两条路都会写库存流水与记账，混用会双扣库存、双记 1405。</p>
+     */
+    private String issueScene = SCENE_NORMAL;
+
+    /** M119 委外发料对应的 ERP 委外单号（SC...），普通领料为空 */
+    private String subcontractNo;
+
+    public static final String SCENE_NORMAL = "NORMAL";
+    public static final String SCENE_SUBCONTRACT = "SUBCONTRACT";
 }

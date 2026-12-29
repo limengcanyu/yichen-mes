@@ -16,6 +16,15 @@ public class MaterialIssuedPayload {
 
     private String workOrderDocNo;
 
+    /**
+     * M119 发料场景：NORMAL / SUBCONTRACT。老载荷没有该字段 → 一律按 NORMAL 处理
+     * （历史领料单都是普通领料，不能因为多了个字段就把老事件判成委外）。
+     */
+    private String scene;
+
+    /** M119 委外发料对应的 ERP 委外单号（SC...），普通领料为空 */
+    private String subcontractNo;
+
     private List<Line> lines;
 
     @Data

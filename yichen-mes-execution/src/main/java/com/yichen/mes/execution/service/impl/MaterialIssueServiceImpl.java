@@ -15,6 +15,7 @@ import com.yichen.mes.execution.entity.MaterialIssue;
 import com.yichen.mes.execution.entity.MaterialIssueLine;
 import com.yichen.mes.execution.entity.MaterialReturnLine;
 import com.yichen.mes.execution.entity.MaterialScrapLine;
+import com.yichen.mes.execution.entity.OperationTask;
 import com.yichen.mes.execution.entity.OutboxEvent;
 import com.yichen.mes.execution.entity.WorkOrder;
 import com.yichen.mes.execution.mapper.MaterialIssueLineMapper;
@@ -22,15 +23,18 @@ import com.yichen.mes.execution.mapper.MaterialIssueMapper;
 import com.yichen.mes.execution.mapper.MaterialReturnLineMapper;
 import com.yichen.mes.execution.mapper.MaterialReturnMapper;
 import com.yichen.mes.execution.mapper.MaterialScrapLineMapper;
+import com.yichen.mes.execution.mapper.OperationTaskMapper;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.MaterialIssueService;
 import com.yichen.mes.execution.support.SerialIssueSupport;
 import com.yichen.mes.execution.support.SerialNos;
+import com.yichen.mes.execution.subcontract.SubcontractPendingPort;
 import com.yichen.mes.execution.trace.MaterialConsumePort;
 import com.yichen.mes.framework.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -43,6 +47,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Objects;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -70,7 +76,11 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
 
     private final MaterialIssueLineMapper lineMapper;
     private final WorkOrderMapper workOrderMapper;
+    private final OperationTaskMapper operationTaskMapper;
     private final MaterialConsumePort consumePort;
+
+    /** M119：委外待发量端口（openapi 模块实现；execution 单模块测试时没有实现，按「跳过校验」处理） */
+    private final ObjectProvider<SubcontractPendingPort> subcontractPendingPort;
     private final OutboxEventMapper outboxMapper;
     private final MaterialReturnMapper returnMapper;
     private final MaterialReturnLineMapper returnLineMapper;
@@ -86,10 +96,15 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         // 倒冲守卫必须在 validateLines 之前：序列号物料在行校验里会先报「必须逐件指定序列号（30043）」，
         // 而倒冲根本没有「填号」这个入口，用户按 30043 的提示去填号只会撞上另一条错。先判「这条路走不通」。
         assertNoSerialOnBackflush(issueType, request.getLines());
+        String scene = resolveScene(request.getIssueScene(), order.getId());
+        assertSubcontractScene(scene, request.getSubcontractNo(), request.getLines(), order.getId());
         List<MaterialIssueLineRequest> lines = validateLines(request.getLines());
 
         MaterialIssue header = new MaterialIssue();
         header.setIssueType(issueType);
+        header.setIssueScene(scene);
+        header.setSubcontractNo(MaterialIssue.SCENE_SUBCONTRACT.equals(scene)
+                ? request.getSubcontractNo() : null);
         header.setSourceTaskId(request.getSourceTaskId());
         header.setDocNo(nextDocNo(issueType));
         header.setWorkOrderId(order.getId());
@@ -107,10 +122,23 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
     public MaterialIssueDetail update(Long id, MaterialIssueCreateRequest request) {
         MaterialIssue header = mustGet(id);
         assertDraft(header);
+        String scene = resolveScene(request.getIssueScene(), header.getWorkOrderId());
+        assertSubcontractScene(scene, request.getSubcontractNo(), request.getLines(), header.getWorkOrderId());
         List<MaterialIssueLineRequest> lines = validateLines(request.getLines());
 
         header.setRemark(request.getRemark());
+        header.setIssueScene(scene);
+        // updateById 跳 null（AGENTS 坑 16）：普通领料要把原委外单号显式清掉，不能只「不设置」
         updateById(header);
+        if (!MaterialIssue.SCENE_SUBCONTRACT.equals(scene)) {
+            update(Wrappers.<MaterialIssue>lambdaUpdate()
+                    .eq(MaterialIssue::getId, id)
+                    .set(MaterialIssue::getSubcontractNo, null));
+        } else {
+            update(Wrappers.<MaterialIssue>lambdaUpdate()
+                    .eq(MaterialIssue::getId, id)
+                    .set(MaterialIssue::getSubcontractNo, request.getSubcontractNo()));
+        }
 
         lineMapper.delete(Wrappers.<MaterialIssueLine>lambdaQuery()
                 .eq(MaterialIssueLine::getIssueId, id));
@@ -160,8 +188,14 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         if (lines.isEmpty()) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "领料单没有明细行，无法发料");
         }
+        if (MaterialIssue.SCENE_SUBCONTRACT.equals(header.getIssueScene())
+                && !StringUtils.hasText(header.getSubcontractNo())) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "委外发料单没有 ERP 委外单号，无法发料");
+        }
         // 先校验累计需求，再扣批次：失败时不产生任何副作用
         assertCumulative(header, lines);
+        // M119：委外发料先拿 ERP 待发量同步校验——本地扣批次是不可回滚的，ERP 异步拒绝会留下两边不一致
+        assertSubcontractPending(header, lines);
 
         for (MaterialIssueLine line : lines) {
             // M67：序列号物料不占本地批次账（D3）——号在 ERP 是 qty=1 的桶，本地 tr_batch 里没有这些桶
@@ -437,6 +471,97 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         }
     }
 
+    /** M119：缺省 NORMAL，只接受两个合法值；非法值直接拒，避免写成脏场景 */
+    private String resolveScene(String rawScene, Long workOrderId) {
+        if (!StringUtils.hasText(rawScene)) {
+            return MaterialIssue.SCENE_NORMAL;
+        }
+        String scene = rawScene.trim().toUpperCase();
+        if (!MaterialIssue.SCENE_NORMAL.equals(scene) && !MaterialIssue.SCENE_SUBCONTRACT.equals(scene)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "发料场景只能是 NORMAL 或 SUBCONTRACT");
+        }
+        return scene;
+    }
+
+    /**
+     * M119 委外发料的准入：必须有 ERP 委外单号，且每行都挂「本工单的委外工序任务」。
+     *
+     * <p>发料量上限不在这里算——需求量由下发时建好的 ERP 委外单组件行（qtyPerUnit × 数量）权威给出，
+     * MES 再算一遍只会与 ERP 口径漂移（设计文档 D3）。超量由 ERP 返 10001，消息原样透传给用户。</p>
+     */
+    private void assertSubcontractScene(String scene, String subcontractNo,
+                                       List<MaterialIssueLineRequest> lines, Long workOrderId) {
+        if (!MaterialIssue.SCENE_SUBCONTRACT.equals(scene)) {
+            return;
+        }
+        if (!StringUtils.hasText(subcontractNo)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "委外发料必须指定 ERP 委外单号");
+        }
+        if (lines == null || lines.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "委外发料没有明细行");
+        }
+        Set<Long> taskIds = new LinkedHashSet<>();
+        for (MaterialIssueLineRequest line : lines) {
+            if (line.getOperationTaskId() == null) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR, "委外发料的每一行都要挂工序任务（发给哪道委外工序）");
+            }
+            taskIds.add(line.getOperationTaskId());
+        }
+        Map<Long, OperationTask> tasks = operationTaskMapper.selectBatchIds(taskIds).stream()
+                .collect(Collectors.toMap(OperationTask::getId, t -> t));
+        for (Long taskId : taskIds) {
+            OperationTask task = tasks.get(taskId);
+            if (task == null || !Objects.equals(task.getWorkOrderId(), workOrderId)) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR, "工序任务不属于本工单：" + taskId);
+            }
+            if (!Boolean.TRUE.equals(task.getIsOutsourced())) {
+                throw new BusinessException(ErrorCode.PARAM_ERROR,
+                        "第 " + task.getSeq() + " 道工序不是委外工序，不能走委外发料");
+            }
+        }
+    }
+
+    /**
+     * 委外发料的数量上限校验：按物料汇总本次发料量，逐项比对 ERP 委外单的组件待发量。
+     *
+     * <p>端口拿不到（未装配实现）、ERP 未启用或单查不到时一律跳过——委外发料本来就要 ERP 可写，
+     * 由 ERP 发料接口的权威校验兜底；只有「查得到却读失败」才由端口抛异常让用户重试。</p>
+     */
+    private void assertSubcontractPending(MaterialIssue header, List<MaterialIssueLine> lines) {
+        if (!MaterialIssue.SCENE_SUBCONTRACT.equals(header.getIssueScene())) {
+            return;
+        }
+        SubcontractPendingPort port = subcontractPendingPort.getIfAvailable();
+        if (port == null) {
+            log.warn("未装配 SubcontractPendingPort，委外发料跳过待发量前置校验：{}", header.getDocNo());
+            return;
+        }
+        Map<Long, BigDecimal> pending = port.pendingOf(header.getSubcontractNo());
+        if (pending == null || pending.isEmpty()) {
+            log.warn("ERP 委外单 {} 没有可用的组件待发量，委托 ERP 发料接口兜底校验", header.getSubcontractNo());
+            return;
+        }
+        Map<Long, BigDecimal> want = new LinkedHashMap<>();
+        Map<Long, String> labels = new LinkedHashMap<>();
+        for (MaterialIssueLine line : lines) {
+            if (line.getMaterialId() == null || line.getIssueQty() == null) {
+                continue;
+            }
+            want.merge(line.getMaterialId(), line.getIssueQty(), BigDecimal::add);
+            // 行上的 materialCode 可空（页面只传 materialId），先落兜底标签，避免提示里出现「物料 null」
+            labels.putIfAbsent(line.getMaterialId(), materialLabel(line));
+        }
+        for (Map.Entry<Long, BigDecimal> entry : want.entrySet()) {
+            BigDecimal available = pending.getOrDefault(entry.getKey(), BigDecimal.ZERO);
+            if (entry.getValue().compareTo(available) > 0) {
+                String code = labels.get(entry.getKey());
+                throw new BusinessException(ErrorCode.PARAM_ERROR,
+                        "委外发料超出应发数量（物料 " + code + " 本次 " + entry.getValue().stripTrailingZeros().toPlainString()
+                                + "，ERP 还可发 " + available.stripTrailingZeros().toPlainString() + "）");
+            }
+        }
+    }
+
     private void writeOutbox(MaterialIssue header, List<MaterialIssueLine> lines, String topic) {
         try {
             // LinkedHashMap：batchNo 可空，Map.of 不接受 null
@@ -445,6 +570,10 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
             // 退料/红冲按原发料成本回冲 ERP：红冲时被冲的就是这张单
             payload.put("sourceIssueDocNo", header.getDocNo());
             payload.put("workOrderDocNo", header.getWorkOrderDocNo());
+            // M119：场景决定 ERP 走哪条出库链路——NORMAL 逐行 /inventory/outbound，
+            // SUBCONTRACT 整单 /purchase/subcontracts/{bizNo}/issues。老载荷无 scene 视为 NORMAL
+            payload.put("scene", header.getIssueScene() == null ? MaterialIssue.SCENE_NORMAL : header.getIssueScene());
+            payload.put("subcontractNo", header.getSubcontractNo());
             List<Map<String, Object>> linePayloads = new ArrayList<>();
             for (MaterialIssueLine line : lines) {
                 Map<String, Object> item = new LinkedHashMap<>();
