@@ -52,13 +52,13 @@ public class OperationTask extends BaseEntity {
     private LocalDateTime finishedAt;
 
     /** 下达快照：本工序是否委外（M118，之后改工序主数据不影响在制工单） */
-    private Boolean isOutsourced;
+    private Boolean isOutsourced = Boolean.FALSE;
     /** 下达快照：外协供应商 id */
     private Long subcontractSupplierId;
     /** 下达快照：外协供应商名称 */
     private String subcontractSupplierName;
     /** 下达快照：加工费单价（元/件，不含税） */
-    private BigDecimal subcontractPrice;
+    private BigDecimal subcontractPrice = BigDecimal.ZERO;
     /** 下达快照：外协提前期（天） */
-    private Integer subcontractLeadDays;
+    private Integer subcontractLeadDays = 0;
 }

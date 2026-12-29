@@ -41,13 +41,13 @@ public class Operation extends BaseEntity {
     private String workInstruction;
 
     /** 是否委外加工（M118）：外协厂执行本工序，我方供料、付加工费 */
-    private Boolean isOutsourced;
+    private Boolean isOutsourced = Boolean.FALSE;
     /** 外协供应商 id（ERP base_supplier.id，MES 不落镜像） */
     private Long subcontractSupplierId;
     /** 外协供应商名称（冗余，仅展示） */
     private String subcontractSupplierName;
     /** 加工费单价（元/件，不含税），0 = 未定价（M118） */
-    private java.math.BigDecimal subcontractPrice;
+    private java.math.BigDecimal subcontractPrice = java.math.BigDecimal.ZERO;
     /** 外协提前期（天），0 = 不按提前期提示（M118） */
-    private Integer subcontractLeadDays;
+    private Integer subcontractLeadDays = 0;
 }
