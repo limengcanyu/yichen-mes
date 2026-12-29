@@ -673,3 +673,27 @@ ERP 侧 `V97` 在 `base_material` 加 `min_production_qty` / `production_roundin
 - 纯 curl 发现不了前端传参/解包/换行问题，UI 改动以真实浏览器截图或上述脚本为准；`npm run build` 含 `vue-tsc` 与雪花 ID 精度 prebuild，是最低类型闸门（项目未配 ESLint）。
 
 **本地起后端做真机验收**：PG `15433`、Redis `16380` 容器在运行时，直接 `java -jar yichen-mes-admin/target/yichen-mes-admin-*.jar` 即可（默认 JWT 密钥能验 `/tmp/mes.token`），健康检查 `http://localhost:18081/api/v1/health`，前端 dev `5174`。注意检验单列表是 `/api/v1/quality/orders`（不是 `inspection-orders`）。ERP 集成关闭时 ATP/对账类接口返回 `40001 ERP 不可用` 属预期降级，不是前端 bug。
+
+## 23. M118 委外工序：工序委外标记 + 任务快照（2026-12-29）
+
+**范围**：本期只做「工序能标记外协 + 下达时快照」，不做下发委外单、不发料、不回写成本（M119/M120）。设计文档 `docs/subcontract-operation-design.md`（D1–D6 + T1–T13 + 反向验证 A–D）。
+
+**五列挂工序、不下沉 BOM**：`base_operation` 与 `wo_operation_task` 各加 `is_outsourced` / `subcontract_supplier_id` / `subcontract_supplier_name` / `subcontract_price` / `subcontract_lead_days`（V60，均带 COMMENT）。委外是「这道工序在哪做」的问题，不是「这个件由什么构成」，所以不写 BOM 行；任务表加 `(work_order_id, is_outsourced)` 索引供 M119 按工单捞外协任务。
+
+**供应商不建镜像（D2）**：MES 只存 id + 名字冗余，下拉走 `GET /api/v1/base/suppliers/options` 实时调 ERP `/open/v1/base/suppliers`，ERP 抖动时**降级空列表 + warn 日志**而不是报错——主数据查不到不该阻断工序维护（同 ERP 坑 65 的放行原则）。
+
+**校验与清零一起写在 `OperationController.normalizeOutsource`**：勾委外但没选供应商 → `10001 委外工序必须选择外协供应商`；单价负数 → `10001 委外加工费单价不能为负数`；提前期负数同理；**不勾委外时四列强制清零**（null/null/0/0），并把这个方法接进 `create`；`update` 因为走 `lambdaUpdate` 显式 set，五列都在，规避 `updateById` 跳 null（ERP 坑 61 的 MES 版本）。真机验过：勾选→保存→列表显示 `鑫达五金厂 · ¥15.8/件`；取消勾选→保存→库内四列真为 `null/null/0/0`，列表回 `—`。
+
+**下达时快照**：`WorkOrderServiceImpl.release()` 生成 `OperationTask` 时按工序复制五列（null 归 0）。真机另验了一条语义：**改工序不影响已下达任务**——把工序改成未委外后，已下达任务的 `is_outsourced=true / 鑫达五金厂 / 15.8 / 5` 原样保留。快照存在的意义就是「下达那一刻认下的外协条件不随后续主数据漂移」。
+
+**前端共用组件两处向后兼容扩展（`base/CrudList.vue`）**：① `FormField` 加 `filterable` / `remote` / `remoteMethod` / `loading` / `visibleWhen`；模板从「`v-for` + `v-if` 同元素」改成 `<template v-for>` 包内层 `el-form-item v-if`——**Vue 3 里 `v-if` 优先级高于 `v-for`，同元素上二者不可用**；② 新增可选 prop `beforeSave`，`save()` 里先整形再提交（工序页用它把供应商名冗余进 payload）。原先想「只改工序页不动 CrudList」，但远程下拉与条件字段没法在页面侧实现，扩展保持默认行为不变，其它用 CrudList 的页面零改动。
+
+**测试**：`OperationOutsourceTest` 8 例全绿（V60 五列、勾选校验三条、清零、下达快照、非委外任务四列归 0）。反向验证 3 条实红后恢复：B 去掉清零 → `clearingOutsourceResetsColumns` 红在「供应商必须清空 expected null but was 900001」；C 不去复制快照 → `releaseSnapshotsOutsourceFields` 红 `expected true but was false`。**A/B/C 三条都要先 install 对应模块（`yichen-mes-base` / `yichen-mes-execution`）**，否则跑的是旧 jar，会得到「假绿」。
+
+**前端回归**：`node e2e/m118-outsource-operation.mjs`（回仓库根跑）**12 OK / 0 FAIL**，覆盖「未勾时三字段不出现 → 勾上出现 → 远程选 ERP 供应商 → 保存后列显示 `鑫达五金厂 · ¥15.8/件` → 取消后回 `—`」。
+
+**本轮三个坑**
+- **反向验证 patch 写成 `if (...) { return; // 反向验证 }` 且后面还有语句 → Java unreachable，编译失败**；若只看 `tail -3` 就当成绿，实际跑的是上一个 jar。改判据用 `if (false) { ... }`，且 install 的返回码要看全。
+- **工单测试造数必须直接写 `status='SCHEDULED'`**：`wo_order` 状态机 `CREATED→{SCHEDULED,CANCELED}`、`release()` 要求 `SCHEDULED→RELEASED`，直插 `CREATED` 再 release 会报「工单不允许从 CREATED 迁移到 RELEASED」（首跑 8 例挂 2 例就是这个）。
+- **ERP `base_supplier` 没有启停列**，设计里「供应商已停用 → 拦」不可实现，测试与文档都改成「供应商不存在 → 10001」。
+- **UI 美化后老 e2e 的登录选择器会整片失效**：登录页 placeholder 成了「请输入用户名 / 请输入密码」、按钮文案是「登 录」（带空格），`getByRole('button', {name:'登录'})` 与 `placeholder="用户名"` 都匹配不到。新脚本用 `input[placeholder="请输入用户名"]` 与 `button.submit`，改页面时同步核一遍 `e2e/*.mjs` 的登录段。

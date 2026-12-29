@@ -90,3 +90,11 @@ export const serialOptionApi = {
   available: (params: { materialId: string | number; keyword?: string; limit?: number }) =>
     request.get('/v1/base/serials/available', { params })
 }
+
+/**
+ * 供应商下拉（M118 委外工序）：数据在 ERP（MES 不落供应商镜像），这里只是转发。
+ * ERP 拉不到时后端降级为空列表，页面给「暂时拉不到」的提示。
+ */
+export const supplierOptionApi = {
+  options: (params: { keyword?: string }) => request.get('/v1/base/suppliers/options', { params })
+}

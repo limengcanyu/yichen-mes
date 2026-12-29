@@ -33,6 +33,7 @@
       :form-fields="formFields"
       :empty-form="emptyForm"
       :extra-query="extraQuery"
+      :before-save="beforeSave"
     >
       <template #toolbar>
         <span v-if="currentRoutingLabel" class="current-routing">{{ currentRoutingLabel }}</span>
@@ -44,8 +45,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import CrudList from './CrudList.vue'
-import { operationApi, routingApi, workshopApi } from '@/api/base'
+import { operationApi, routingApi, supplierOptionApi, workshopApi } from '@/api/base'
 
 const route = useRoute()
 const router = useRouter()
@@ -53,6 +55,9 @@ const router = useRouter()
 const listRef = ref<any>(null)
 const routings = ref<any[]>([])
 const workshops = ref<any[]>([])
+/** 外协供应商候选（M118）：来自 ERP 实时查询，首屏拉前 50 个，输入时按关键词远程筛 */
+const suppliers = ref<any[]>([])
+const supplierLoading = ref(false)
 /** 当前筛选的路线（null = 全部）；初始值来自 URL 的 routingId，便于从工艺路线页带参跳进来 */
 const routingId = ref<any>(route.query.routingId ? String(route.query.routingId) : null)
 
@@ -98,6 +103,12 @@ const columns: any[] = [
     minWidth: 64,
     format: (row: any) => (row.inspectionRequired ? '是' : '否')
   },
+  {
+    prop: 'isOutsourced',
+    label: '委外',
+    minWidth: 150,
+    format: (row: any) => outsourceText(row)
+  },
   { prop: 'status', label: '状态', minWidth: 84 }
 ]
 
@@ -124,6 +135,36 @@ const formFields = computed<any[]>(() => [
   { prop: 'laborRate', label: '人工费率', type: 'number', precision: 4, suffix: '元/小时' },
   { prop: 'isKeyOperation', label: '关键工序', type: 'switch' },
   { prop: 'inspectionRequired', label: '必检', type: 'switch' },
+  // M118 委外：勾了才出供应商/单价/提前期；供应商下拉实时拉 ERP（MES 不落镜像）
+  { prop: 'isOutsourced', label: '委外加工', type: 'switch' },
+  {
+    prop: 'subcontractSupplierId',
+    label: '外协供应商',
+    required: true,
+    type: 'select',
+    clearable: true,
+    filterable: true,
+    remote: true,
+    loading: supplierLoading.value,
+    remoteMethod: (keyword: string) => loadSuppliers(keyword),
+    options: suppliers.value.map((s) => ({ label: `${s.code} / ${s.name}`, value: s.id })),
+    visibleWhen: (f: any) => f.isOutsourced === true
+  },
+  {
+    prop: 'subcontractPrice',
+    label: '加工费单价',
+    type: 'number',
+    precision: 4,
+    suffix: '元/件',
+    visibleWhen: (f: any) => f.isOutsourced === true
+  },
+  {
+    prop: 'subcontractLeadDays',
+    label: '外协提前期',
+    type: 'number',
+    suffix: '天',
+    visibleWhen: (f: any) => f.isOutsourced === true
+  },
   { prop: 'workInstruction', label: '作业指导' },
   { prop: 'remark', label: '备注' }
 ])
@@ -138,8 +179,55 @@ const emptyForm = {
   laborRate: null,
   isKeyOperation: false,
   inspectionRequired: false,
+  isOutsourced: false,
+  subcontractSupplierId: null,
+  subcontractSupplierName: '',
+  subcontractPrice: 0,
+  subcontractLeadDays: 0,
   workInstruction: '',
   remark: ''
+}
+
+/**
+ * 保存前把供应商名冗余进表（列表要显示名字，MES 不落供应商镜像只能存冗余）。
+ * 取消委外时四列清零：与后端 normalizeOutsource 一致，避免残留单价被 M119 当成在用委外价。
+ */
+function beforeSave(form: Record<string, any>) {
+  if (form.isOutsourced !== true) {
+    return {
+      ...form,
+      subcontractSupplierId: null,
+      subcontractSupplierName: '',
+      subcontractPrice: 0,
+      subcontractLeadDays: 0
+    }
+  }
+  const hit = suppliers.value.find((s) => String(s.id) === String(form.subcontractSupplierId))
+  return { ...form, subcontractSupplierName: hit ? hit.name : form.subcontractSupplierName || '' }
+}
+
+async function loadSuppliers(keyword = '') {
+  supplierLoading.value = true
+  try {
+    const data: any = await supplierOptionApi.options({ keyword: keyword || undefined })
+    suppliers.value = Array.isArray(data) ? data : []
+    if (!suppliers.value.length && keyword) {
+      ElMessage.warning('ERP 没查到匹配的供应商（或暂时不可用），可换个关键词再试')
+    }
+  } catch {
+    /* 请求拦截器已统一提示：供应商拉不到不影响工序列表，只是下拉为空 */
+  } finally {
+    supplierLoading.value = false
+  }
+}
+
+/** 委外列：未委外显示 —；委外显示「供应商 · ¥单价/件」 */
+function outsourceText(row: any) {
+  if (!row.isOutsourced) {
+    return '—'
+  }
+  const name = row.subcontractSupplierName || (row.subcontractSupplierId == null ? '未选供应商' : String(row.subcontractSupplierId))
+  return `${name} · ¥${row.subcontractPrice == null ? 0 : row.subcontractPrice}/件`
 }
 
 function onRoutingChange() {
@@ -178,6 +266,7 @@ async function loadRoutings() {
 onMounted(() => {
   loadRoutings()
   loadWorkshops()
+  loadSuppliers()
   // URL 里带了路线就把它预选上（列表由 CrudList 自己按 extraQuery 加载）
 })
 </script>

@@ -54,6 +54,7 @@ public class OperationController {
         }
         checkLaborRate(entity.getLaborRate());
         checkWorkshop(entity.getWorkshopId());
+        normalizeOutsource(entity);
         service.save(entity);
         return Result.ok(entity);
     }
@@ -64,14 +65,51 @@ public class OperationController {
         entity.setCode(null); // 编码创建后不允许修改
         checkLaborRate(entity.getLaborRate());
         checkWorkshop(entity.getWorkshopId());
+        normalizeOutsource(entity);
         service.updateById(entity);
         // 费率的「空」是有语义的（= 取全局默认 default-labor-rate），而 updateById 会跳过 null 字段，
         // 导致「把费率清空」不生效、界面显示清掉了但成本仍按旧费率算。PUT 是整单覆盖，这里显式落 null。
+        // M118 委外四列同理：取消委外要真的清成 null/0，否则 M119 会把残留单价当成在用的委外价（坑 61）。
         service.lambdaUpdate().eq(Operation::getId, id)
                 .set(Operation::getLaborRate, entity.getLaborRate())
                 .set(Operation::getWorkshopId, entity.getWorkshopId())
+                .set(Operation::getIsOutsourced, entity.getIsOutsourced())
+                .set(Operation::getSubcontractSupplierId, entity.getSubcontractSupplierId())
+                .set(Operation::getSubcontractSupplierName, entity.getSubcontractSupplierName())
+                .set(Operation::getSubcontractPrice, entity.getSubcontractPrice())
+                .set(Operation::getSubcontractLeadDays, entity.getSubcontractLeadDays())
                 .update();
         return Result.ok();
+    }
+
+    /**
+     * 委外四列校验与清零（M118）：
+     * - 勾委外：供应商必填，单价/提前期不得为负（空按 0，未定价是合法状态）；
+     * - 不勾委外：四列一律清零，避免「取消委外后残留单价」让下发委外单时误判。
+     */
+    private void normalizeOutsource(Operation entity) {
+        if (!Boolean.TRUE.equals(entity.getIsOutsourced())) {
+            entity.setSubcontractSupplierId(null);
+            entity.setSubcontractSupplierName(null);
+            entity.setSubcontractPrice(java.math.BigDecimal.ZERO);
+            entity.setSubcontractLeadDays(0);
+            return;
+        }
+        if (entity.getSubcontractSupplierId() == null) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "委外工序必须选择外协供应商");
+        }
+        if (entity.getSubcontractPrice() == null) {
+            entity.setSubcontractPrice(java.math.BigDecimal.ZERO);
+        }
+        if (entity.getSubcontractPrice().signum() < 0) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "委外加工费单价不能为负数");
+        }
+        if (entity.getSubcontractLeadDays() == null) {
+            entity.setSubcontractLeadDays(0);
+        }
+        if (entity.getSubcontractLeadDays() < 0) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "外协提前期不能为负数");
+        }
     }
 
     /** 车间必须存在；空 = 不限车间（APS 全厂按类型挑工位） */

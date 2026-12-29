@@ -20,6 +20,7 @@ import com.yichen.mes.openapi.dto.ErpSalesPromiseResponse;
 import com.yichen.mes.openapi.dto.ErpSerialDto;
 import com.yichen.mes.openapi.dto.ErpStockDto;
 import com.yichen.mes.openapi.dto.ErpStockSummaryDto;
+import com.yichen.mes.openapi.dto.ErpSupplierDto;
 import com.yichen.mes.openapi.dto.ErpTransactionDto;
 import com.yichen.mes.openapi.dto.QualityReleaseRequest;
 import com.yichen.mes.openapi.dto.QualityReleaseResponse;
@@ -67,6 +68,12 @@ public class ErpOpenApiClient {
 
     /** 物料主数据（ERP 读接口，scope base:read） */
     static final String MATERIALS_PATH = "/api/v1/open/v1/base/materials";
+
+    /** 供应商简表（ERP 读接口，scope base:read，M118 委外工序下拉用） */
+    static final String SUPPLIERS_PATH = "/api/v1/open/v1/base/suppliers";
+
+    /** 委外加工单（ERP 写接口，scope purchase:write，M118；M119 下发用） */
+    static final String SUBCONTRACTS_PATH = "/api/v1/open/v1/purchase/subcontracts";
 
     /** 库存结存（ERP 读接口，scope inventory:read） */
     static final String STOCKS_PATH = "/api/v1/open/v1/inventory/stocks";
@@ -421,6 +428,35 @@ public class ErpOpenApiClient {
             return page.getRecords().isEmpty() ? null : page.getRecords().get(0);
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 库存响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * 拉供应商简表（M118 委外工序下拉）：按关键词取前 50 个，MES 不落镜像。
+     *
+     * <p>ERP 抖动时抛 {@code ErpCallException}，由调用方决定降级（工序页按「暂时拉不到，
+     * 可先手工填已存在供应商」处理，不阻塞工序保存）。</p>
+     */
+    public List<ErpSupplierDto> fetchSuppliers(String keyword) {
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("pageNum", "1");
+        query.put("pageSize", "50");
+        if (StringUtils.hasText(keyword)) {
+            query.put("keyword", keyword.trim());
+        }
+        JsonNode data = get(SUPPLIERS_PATH, query);
+        if (data == null || data.isNull()) {
+            return List.of();
+        }
+        JsonNode records = data.get("records");
+        if (records == null || !records.isArray()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.convertValue(records, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, ErpSupplierDto.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 供应商响应解析失败：" + e.getMessage(), false);
         }
     }
 

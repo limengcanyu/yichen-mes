@@ -183,6 +183,12 @@ public class WorkOrderServiceImpl extends ServiceImpl<WorkOrderMapper, WorkOrder
             task.setQualifiedQty(BigDecimal.ZERO);
             task.setScrapQty(BigDecimal.ZERO);
             task.setStatus("PENDING");
+            // M118 委外快照：下达那一刻把工序的委外归属复制到任务，主数据后续改动不影响在制工单
+            task.setIsOutsourced(Boolean.TRUE.equals(op.getIsOutsourced()));
+            task.setSubcontractSupplierId(op.getSubcontractSupplierId());
+            task.setSubcontractSupplierName(op.getSubcontractSupplierName());
+            task.setSubcontractPrice(op.getSubcontractPrice() == null ? BigDecimal.ZERO : op.getSubcontractPrice());
+            task.setSubcontractLeadDays(op.getSubcontractLeadDays() == null ? 0 : op.getSubcontractLeadDays());
             // APS：把排程方案里的计划时间带进任务（找不到方案就照旧下达，排程不能卡住下达）
             SchedulePlanItem planItem = apsScheduleService.findAppliedItem(id, op.getSeq());
             if (planItem != null) {
