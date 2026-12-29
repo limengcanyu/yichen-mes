@@ -1,0 +1,224 @@
+/* ============================================================
+   易宸 MES · 主题适配层
+   在 ERP 通用 tokens.css / theme.css 之后加载，
+   只放 MES 与 ERP 结构不同、或车间特殊页面的覆盖。
+   ============================================================ */
+
+/* ---- 车间大屏（Board）等自带全屏深色背景的路由 ----
+   旧页面用 margin:-20px 抵消 el-main 内边距；新框架页边距不同，
+   改为路由级 bare：el-main 不留白、不铺页面底色，大屏自行铺满。 */
+.el-main.is-bare {
+  padding: 0;
+  background: #070c16;
+}
+.el-main.is-bare .board {
+  margin: 0;
+  min-height: calc(100vh - 64px);
+  border-radius: 0;
+}
+@media (max-width: 900px) {
+  .el-main.is-bare .board { min-height: calc(100vh - 56px); }
+}
+
+/* ---- PDA 工位端是独立全屏路由（无 el-main），保持其原有移动端观感。
+   桌面宽屏下 .pda 是 480px 居中列，两侧恢复改造前的中性底，
+   避免透出管理端带绿调的 --bg-page 形成明显色差。 ---- */
+.pda { background: #f5f6f8; }
+body:has(.pda) { background: #ffffff; }
+
+/* ---- MES 列表页分页：ERP 主题已统一 el-pagination，
+   .pager 是 MES 历史 class，补一个上间距兜底（与 ERP 口径一致） ---- */
+.el-main .pager { margin-top: 14px; justify-content: flex-end; }
+
+/* ============================================================
+   指标条统一（MES 多页历史 class="stats"）
+   生产模块（安灯/MRP/粗能力/需求汇总/ATP）原本是裸 el-statistic
+   或 flex 大间距数字排，且各页 grid/flex 口径不一。
+   统一为 el-card 内的自适应浅底指标块；auto-fit 自带响应式，
+   因此用 !important 覆盖页面 scoped 的列数/gap（仅布局属性）。
+   ============================================================ */
+.el-main .stats {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)) !important;
+  gap: 12px !important;
+  margin: 4px 0 16px !important;
+  align-items: stretch;
+}
+.el-main .stats > * {
+  min-width: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--border-color-light);
+  border-radius: var(--radius-md);
+  background: var(--bg-muted);
+}
+/* el-statistic 排版对齐 ERP 指标卡：小标签 + 22px 等宽数字 */
+.el-main .stats .el-statistic { width: 100%; }
+.el-main .stats .el-statistic__head {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+.el-main .stats .el-statistic__content {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+/* 自定义文本指标块（交期区间/窗口等）的标签与 el-statistic 对齐 */
+.el-main .stats .stat-title {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+/* 指标块内的区间文本不抢数值字号，保持可读 */
+.el-main .stats .range-text {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.5;
+}
+
+/* ============================================================
+   第二批：页面自建 KPI 卡（.metric / Outbox .card）
+   覆盖成本缺口、ERP 对账、OEE 趋势、设备损失/可靠性、SPC 分析。
+   这些块原本各写 6px 圆角、8~12px 留白、18~24px 数值，统一到
+   与 .stats 同一套卡片语言；语义数值色（.danger/.ok/.bad/.good
+   及内联 value-style）特异性更高或为内联，均保留。
+   ============================================================ */
+.el-main .cards { gap: 12px !important; }
+.el-main .metrics { margin-bottom: 16px !important; }
+
+.el-main .metric {
+  height: 100%;
+  padding: 12px 16px !important;
+  background: var(--bg-muted) !important;
+  border: 1px solid var(--border-color-light) !important;
+  border-radius: var(--radius-md) !important;
+  box-sizing: border-box;
+}
+/* 标签：CostGap=.label，报表=.metric-label，SPC=.m-label */
+.el-main .metric .label,
+.el-main .metric .metric-label,
+.el-main .metric .m-label {
+  margin: 0 0 6px !important;
+  font-size: 12px !important;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+/* 主数值：CostGap=.v，报表=.metric-value，SPC=.m-value。
+   颜色不使用 !important：让 .danger/.ok/.bad/.good 等语义类
+   （特异性更高）与内联色继续生效，基础色仅覆盖硬编码灰。 */
+.el-main .metric .v,
+.el-main .metric .metric-value,
+.el-main .metric .m-value {
+  margin: 0 !important;
+  font-size: 22px !important;
+  font-weight: 600 !important;
+  line-height: 1.25 !important;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+/* SPC 规格限等长文本用小数值，不被 22px 挤换行 */
+.el-main .metric .m-value.small { font-size: 14px !important; }
+.el-main .metric .metric-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-placeholder);
+}
+
+/* ---- 事件投递 Outbox：四态计数卡，保留红/黄/绿/中性语义底色 ---- */
+.el-main .cards > .card {
+  padding: 12px 16px !important;
+  background: var(--bg-muted) !important;
+  border: 1px solid var(--border-color-light) !important;
+  border-radius: var(--radius-md) !important;
+}
+.el-main .cards > .card.card-dead {
+  background: var(--el-color-danger-light-9) !important;
+  border-color: var(--el-color-danger-light-5) !important;
+}
+.el-main .cards > .card.card-failed {
+  background: var(--el-color-warning-light-9) !important;
+  border-color: var(--el-color-warning-light-5) !important;
+}
+.el-main .cards > .card.card-sent {
+  background: var(--el-color-success-light-9) !important;
+  border-color: var(--el-color-success-light-5) !important;
+}
+.el-main .cards .card-label {
+  margin-bottom: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.el-main .cards .card-value {
+  font-size: 22px !important;
+  font-weight: 600;
+  line-height: 1.25 !important;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.el-main .cards .card-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-placeholder);
+}
+
+/* ============================================================
+   第三批：页首长口径说明（base 模块 .toolbar > span.tip）
+   历史颜色硬编码 #909399，暗色主题不跟随；统一到次级文本令牌。
+   字号/行高/最大宽度各页按文本量单独调过，保留。
+   :not(.el-alert) 避免把语义警告条的文字色一并盖掉。
+   ============================================================ */
+.el-main .toolbar > .tip:not(.el-alert) {
+  color: var(--text-secondary) !important;
+}
+
+/* ============================================================
+   表格内主/次双行单元格：用于把两个长 ID（设备/工位等）合并成
+   一列，省横向空间；键名弱化、值单行省略（原生 title 看全）。
+   ============================================================ */
+.el-main .cell-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.el-main .cell-stack .stack-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.el-main .cell-stack .stack-k {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-placeholder);
+}
+.el-main .cell-stack .stack-v {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 通用间距原子类：弹窗/抽屉内提示条、备注框、相邻小表的统一节奏。
+   弹窗与抽屉 teleport 到 body，不能加 .el-main 前缀。 */
+.mt8 { margin-top: 8px; }
+.mt12 { margin-top: 12px; }
+.mt16 { margin-top: 16px; }
+.mb8 { margin-bottom: 8px; }
+.mb12 { margin-bottom: 12px; }
+.mb16 { margin-bottom: 16px; }
+
+/* 操作列：按钮始终一行，宽度由各表按按钮数给足（120~280），不依赖换行 */
+.el-table td.col-actions .cell {
+  white-space: nowrap;
+}
