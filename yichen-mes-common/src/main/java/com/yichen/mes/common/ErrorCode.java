@@ -71,6 +71,8 @@ public enum ErrorCode {
     SERIAL_INVALID(30046, "序列号非法"),
     BACKFLUSH_SERIAL_NOT_SUPPORTED(30047, "按序列号管理的物料不支持倒冲"),
     OUTBOX_REVOKE_REJECTED(30048, "该事件不允许撤销本地单据"),
+    BATCH_VOID_REJECTED(30049, "该批次不允许停用"),
+    BATCH_ERP_BUCKET_MISSING(30050, "批次在 ERP 无此批号桶，请改选 ERP 批次"),
 
     ERP_UNAVAILABLE(40001, "ERP 不可用"),
     ERP_AUTH_FAILED(40002, "ERP 认证失败"),

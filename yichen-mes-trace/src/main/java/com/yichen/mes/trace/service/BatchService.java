@@ -2,6 +2,7 @@ package com.yichen.mes.trace.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.yichen.mes.trace.dto.BatchCreateRequest;
+import com.yichen.mes.trace.dto.BatchVoidResult;
 import com.yichen.mes.trace.dto.ConsumeRequest;
 import com.yichen.mes.trace.dto.RestoreRequest;
 import com.yichen.mes.trace.entity.Batch;
@@ -49,4 +50,13 @@ public interface BatchService extends IService<Batch> {
 
     /** 按批次号查询 */
     Batch getByBatchNo(String batchNo);
+
+    /**
+     * 停用批次（M123）：只允许「本地手工建（{@code source=MANUAL}）+ ERP 明确无此批号桶（{@code erp_bucket=NO}）」。
+     *
+     * <p>停用 = 置 {@code VOID} + 账面余量清零 + 写一条 {@code VOID} 谱系边留痕。
+     * 这类批次在 ERP 从未存在过，留着只会被再次选中去撞 30001；清零不是「抹平差额」，
+     * 而是把它标成已知差异并退出流转（差额本身仍在对账看板里可见）。
+     */
+    BatchVoidResult voidBatch(Long id, String reason);
 }

@@ -50,4 +50,12 @@ public class BatchCandidate {
 
     /** 上次从 ERP 同步的时刻 */
     private LocalDateTime erpSyncedTime;
+
+    /**
+     * ERP 是否有该批号桶（M123）：YES / NO / UNKNOWN。
+     *
+     * <p>页面据此把 {@code NO} 的候选<b>置灰不可选</b>：它只存在于 MES 台账，ERP 按批号扣桶必报 30001。
+     * 这类批次的正解是「停用」（{@code POST /trace/batches/{id}/void}），不是换个批号再试。
+     */
+    private String erpBucket;
 }

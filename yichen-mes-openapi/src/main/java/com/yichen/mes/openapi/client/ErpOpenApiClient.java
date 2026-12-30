@@ -511,22 +511,45 @@ public class ErpOpenApiClient {
      * 调用方应据此走「不选批次、ERP 自动 FIFO」，而不是报错。
      */
     public List<ErpBatchDto> fetchBatches(Long materialId, Long warehouseId) {
-        Map<String, String> query = new LinkedHashMap<>();
-        query.put("materialIds", String.valueOf(materialId));
-        if (warehouseId != null) {
-            query.put("warehouseId", String.valueOf(warehouseId));
-        }
-        JsonNode data = get(BATCHES_PATH, query);
-        if (data == null || data.isNull()) {
+        return fetchBatches(java.util.List.of(materialId), warehouseId);
+    }
+
+    /**
+     * M123：一次拉多个物料的真实批次桶（ERP 侧 {@code materialIds} 逗号分隔，上限 50）。
+     *
+     * <p>领料/倒冲建单前要问清整单组件——逐物料请求会把一次报工拖成 N 次往返；
+     * 超过 50 个物料时按 50 一批切分（超限整批报 10001，会让整张单发不出去）。
+     */
+    public List<ErpBatchDto> fetchBatches(java.util.List<Long> materialIds, Long warehouseId) {
+        if (materialIds == null || materialIds.isEmpty()) {
             return List.of();
         }
-        try {
-            return objectMapper.convertValue(data, objectMapper.getTypeFactory()
-                    .constructCollectionType(List.class, ErpBatchDto.class));
-        } catch (Exception e) {
-            throw new ErpCallException(-1, "ERP 批次响应解析失败：" + e.getMessage(), false);
+        java.util.List<Long> wanted = materialIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        java.util.List<ErpBatchDto> result = new java.util.ArrayList<>();
+        for (int from = 0; from < wanted.size(); from += BATCHES_BATCH_SIZE) {
+            java.util.List<Long> chunk = wanted.subList(from,
+                    Math.min(from + BATCHES_BATCH_SIZE, wanted.size()));
+            Map<String, String> query = new LinkedHashMap<>();
+            query.put("materialIds", chunk.stream().map(String::valueOf)
+                    .collect(java.util.stream.Collectors.joining(",")));
+            if (warehouseId != null) {
+                query.put("warehouseId", String.valueOf(warehouseId));
+            }
+            JsonNode data = get(BATCHES_PATH, query);
+            if (data != null && !data.isNull()) {
+                try {
+                    result.addAll(objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                            .constructCollectionType(List.class, ErpBatchDto.class)));
+                } catch (Exception e) {
+                    throw new ErpCallException(-1, "ERP 批次响应解析失败：" + e.getMessage(), false);
+                }
+            }
         }
+        return result;
     }
+
+    /** ERP 批次查询的物料上限（开放接口 MAX_MATERIALS = 50） */
+    private static final int BATCHES_BATCH_SIZE = 50;
 
     /** 查某物料在某仓的结存；无记录返回 null（不是 0，调用方按“未知”处理） */    public ErpStockDto fetchStock(Long materialId, Long warehouseId) {
         Map<String, String> query = new LinkedHashMap<>();

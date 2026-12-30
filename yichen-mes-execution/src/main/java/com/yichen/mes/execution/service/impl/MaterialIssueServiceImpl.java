@@ -32,6 +32,8 @@ import com.yichen.mes.execution.support.SerialIssueSupport;
 import com.yichen.mes.execution.support.SerialNos;
 import com.yichen.mes.execution.subcontract.SubcontractPending;
 import com.yichen.mes.execution.subcontract.SubcontractPendingPort;
+import com.yichen.mes.execution.trace.ErpBatchScope;
+import com.yichen.mes.execution.trace.ErpBatchScopePort;
 import com.yichen.mes.execution.trace.MaterialConsumePort;
 import com.yichen.mes.framework.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
@@ -83,6 +85,14 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
 
     /** M119：委外待发量端口（openapi 模块实现；execution 单模块测试时没有实现，按「跳过校验」处理） */
     private final ObjectProvider<SubcontractPendingPort> subcontractPendingPort;
+
+    /**
+     * M123：ERP 批次范围端口（trace 模块实现，内部会落库镜像批次）。
+     *
+     * <p>用 {@code ObjectProvider} 懒解析：实现方要落批次台账，而批次台账与领料单在同一事务链上，
+     * 构造期直接注入会形成「领料 → 批次 → 领料」的隐式环。
+     */
+    private final ObjectProvider<ErpBatchScopePort> erpBatchScopePort;
     private final OutboxEventMapper outboxMapper;
     private final MaterialReturnMapper returnMapper;
     private final MaterialReturnLineMapper returnLineMapper;
@@ -198,6 +208,9 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         assertCumulative(header, lines);
         // M119：委外发料先拿 ERP 待发量同步校验——本地扣批次是不可回滚的，ERP 异步拒绝会留下两边不一致
         assertSubcontractPending(header, lines);
+        // M123：写事件之前问一次 ERP「这些批次到底存不存在」——本地自造批次硬推必然 30001，
+        // 与其让它变成死信再撤销，不如在这里就拦下（手工领料）或改成不带批号（ERP 不按批管理的物料）
+        Set<Long> suppressBatchNoLineIds = assertErpBatchScope(header, lines);
 
         for (MaterialIssueLine line : lines) {
             // M67：序列号物料不占本地批次账（D3）——号在 ERP 是 qty=1 的桶，本地 tr_batch 里没有这些桶
@@ -215,7 +228,7 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         header.setIssuedBy(SecurityUtils.currentUserId());
         updateById(header);
 
-        writeOutbox(header, lines, TOPIC_MATERIAL_ISSUED);
+        writeOutbox(header, lines, TOPIC_MATERIAL_ISSUED, suppressBatchNoLineIds);
     }
 
     @Override
@@ -631,7 +644,134 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         }
     }
 
+    /**
+     * M123：写事件前问一次 ERP「这些批次到底有没有桶」，返回「不可带批号」的行 id 集合。
+     *
+     * <p>三种处理，对应三种事实：
+     * <ol>
+     *   <li><b>ERP 有桶且本地批号在集合里</b> → 正常带批号；</li>
+     *   <li><b>该物料 ERP 零个桶</b>（不按批管理）→ 本地照常记账记谱系，但 payload 不带批号，
+     *       让 ERP 走 {@code DEFAULT} 桶 FIFO——带一个它不认的批号必被 30001 拒；</li>
+     *   <li><b>该物料有桶、但本地批号不在其中</b> → 直接拒绝。这不是可以顺手改写的场景：
+     *       手工领料该让人重新选批，倒冲出现这种行说明分配逻辑坏了，两者都不该把假批号推给 ERP。</li>
+     * </ol>
+     *
+     * <p>ERP 不可达 / 集成未启用 → 放行（返回空集合），但把「这批料没校验过」写进单据备注留痕。
+     * 查询类校验默认「查不到就放行」，否则 ERP 一次抖动车间就开不出领料单。
+     */
+    private Set<Long> assertErpBatchScope(MaterialIssue header, List<MaterialIssueLine> lines) {
+        ErpBatchScopePort port = erpBatchScopePort == null ? null : erpBatchScopePort.getIfAvailable();
+        if (port == null) {
+            return Set.of();
+        }
+        List<Long> materialIds = lines.stream().map(MaterialIssueLine::getMaterialId)
+                .filter(Objects::nonNull).distinct().toList();
+        if (materialIds.isEmpty()) {
+            return Set.of();
+        }
+        ErpBatchScope scope;
+        try {
+            scope = port.resolve(materialIds, null);
+        } catch (Exception e) {
+            // 端口约定不抛；真的抛了也不能让领料发不出去
+            log.warn("领料单 {} 查询 ERP 批次范围异常，按未校验放行：{}", header.getDocNo(), e.getMessage());
+            return Set.of();
+        }
+        if (scope == null) {
+            return Set.of();
+        }
+        if (!scope.isQueried()) {
+            String reason = scope.getReason();
+            boolean notEnabled = reason != null && reason.contains("未启用");
+            if (!notEnabled) {
+                // 真不可达（超时/签名错/ERP 500）：按 D4 走「最不可能失败的路」——
+                // 批次一律不写进 payload，让 ERP 自己按 FIFO 分配；本地批号只留谱系
+                String note = truncateRemark("[M123] ERP 批次未校验："
+                        + (StringUtils.hasText(reason) ? reason : "未知原因"));
+                header.setRemark(StringUtils.hasText(header.getRemark())
+                        ? truncateRemark(header.getRemark() + " | " + note) : note);
+                updateById(header);
+                return lines.stream().map(MaterialIssueLine::getId).collect(Collectors.toSet());
+            }
+            // 集成未启用（单机部署 / 测试上下文）：维持 M112 之前的老行为，照带本地批号
+            return Set.of();
+        }
+
+        Set<Long> suppress = new HashSet<>();
+        Map<Long, BigDecimal> needByMaterial = new LinkedHashMap<>();
+        for (MaterialIssueLine line : lines) {
+            needByMaterial.merge(line.getMaterialId(), line.getIssueQty(), BigDecimal::add);
+        }
+        for (Map.Entry<Long, BigDecimal> entry : needByMaterial.entrySet()) {
+            Long materialId = entry.getKey();
+            if (scope.noBucketOf(materialId)) {
+                continue;
+            }
+            BigDecimal available = scope.availableOf(materialId);
+            if (available.compareTo(entry.getValue()) < 0) {
+                throw new BusinessException(ErrorCode.INSUFFICIENT_MATERIAL,
+                        "物料 " + materialLabel(lines, materialId) + " ERP 可用 " + plain(available)
+                                + "，本次需 " + plain(entry.getValue())
+                                + "（本地台账另有未在 ERP 建桶的批次，不能用于出库）");
+            }
+        }
+        for (MaterialIssueLine line : lines) {
+            // 判据必须落在物料上，不能落在 line.getBatchNo() 上：倒冲建单时 batchNo 在
+            // issue() 的扣批次循环里才回填，此处读到的还是 null——
+            // 老写法先判 null 再 continue，于是「ERP 不按批管理」的物料一个都没被抑制，
+            // payload 照样带着 ERP 不认的批号推出去（N2 用例抓到的就是这个）
+            if (scope.noBucketOf(line.getMaterialId())) {
+                suppress.add(line.getId());
+                log.info("领料单 {} 行 {}：物料 {} 在 ERP 不按批管理，payload 不带批号（本地批号 {} 只用于本地谱系）",
+                        header.getDocNo(), line.getLineNo(), line.getMaterialCode(), line.getBatchNo());
+                continue;
+            }
+            if (!StringUtils.hasText(line.getBatchNo())) {
+                continue;
+            }
+            if (!scope.containsBatchNo(line.getMaterialId(), line.getBatchNo())) {
+                throw new BusinessException(ErrorCode.BATCH_ERP_BUCKET_MISSING,
+                        "物料 " + line.getMaterialCode() + " 的批次 " + line.getBatchNo()
+                                + " 在 ERP 无此批号桶（ERP 现有：" + bucketNos(scope, line.getMaterialId())
+                                + "），请改选 ERP 批次");
+            }
+        }
+        return suppress;
+    }
+
+    private static String bucketNos(ErpBatchScope scope, Long materialId) {
+        List<ErpBatchScope.ErpBatchBucket> buckets = scope.bucketsOf(materialId);
+        if (buckets == null || buckets.isEmpty()) {
+            return "无";
+        }
+        return buckets.stream().map(ErpBatchScope.ErpBatchBucket::getBatchNo)
+                .collect(Collectors.joining("，"));
+    }
+
+    private static String materialLabel(List<MaterialIssueLine> lines, Long materialId) {
+        return lines.stream().filter(l -> Objects.equals(l.getMaterialId(), materialId))
+                .map(MaterialIssueLine::getMaterialCode).filter(Objects::nonNull)
+                .findFirst().orElse(String.valueOf(materialId));
+    }
+
+    private static String plain(BigDecimal value) {
+        return value == null ? "0" : value.stripTrailingZeros().toPlainString();
+    }
+
+    private static String truncateRemark(String remark) {
+        return remark != null && remark.length() > 500 ? remark.substring(0, 500) : remark;
+    }
+
     private void writeOutbox(MaterialIssue header, List<MaterialIssueLine> lines, String topic) {
+        writeOutbox(header, lines, topic, Set.of());
+    }
+
+    /**
+     * @param suppressBatchNoLineIds 这些行的批次<b>不写进 payload</b>（M123：ERP 不按批管理的物料，
+         *                             本地必须记账记谱系，但推给 ERP 时不能带一个它不认的批号）
+     */
+    private void writeOutbox(MaterialIssue header, List<MaterialIssueLine> lines, String topic,
+                             Set<Long> suppressBatchNoLineIds) {
         try {
             // LinkedHashMap：batchNo 可空，Map.of 不接受 null
             Map<String, Object> payload = new LinkedHashMap<>();
@@ -651,7 +791,8 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
                 // M121：委外退货在 ERP 按物料编码校验组件行（跨系统只有编码同源）
                 item.put("materialCode", line.getMaterialCode());
                 item.put("quantity", line.getIssueQty());
-                item.put("batchNo", line.getBatchNo());
+                // M123：ERP 不按批管理的物料不带批号，让 ERP 走 DEFAULT 桶 FIFO；带了必被 30001 拒
+                item.put("batchNo", suppressBatchNoLineIds.contains(line.getId()) ? null : line.getBatchNo());
                 // M67：序列号物料必须带号（ERP 出库逐件校验），批次物料为空
                 item.put("serialNos", line.getSerialNos());
                 // M21-B：带上领料行主键，ERP 回传成本后 handler 直接按 id 回写

@@ -6,6 +6,7 @@ import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.statemachine.States;
 import com.yichen.mes.trace.dto.BatchCreateRequest;
+import com.yichen.mes.trace.dto.BatchVoidResult;
 import com.yichen.mes.trace.dto.ConsumeRequest;
 import com.yichen.mes.trace.dto.RestoreRequest;
 import com.yichen.mes.trace.entity.Batch;
@@ -15,6 +16,7 @@ import com.yichen.mes.trace.mapper.GenealogyEdgeMapper;
 import com.yichen.mes.trace.service.BatchService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -171,6 +173,63 @@ public class BatchServiceImpl extends ServiceImpl<BatchMapper, Batch> implements
     @Override
     public Batch getByBatchNo(String batchNo) {
         return getOne(Wrappers.<Batch>lambdaQuery().eq(Batch::getBatchNo, batchNo), false);
+    }
+
+    /**
+     * M123 停用批次：`MANUAL + ERP 无桶` → `VOID`，账面余量清零并留一条 VOID 谱系边。
+     *
+     * <p>三道守卫都不是形式主义：
+     * <ul>
+     *   <li>{@code source=ERP} 是真桶，停用等于把 ERP 的货停掉——绝不允许；</li>
+     *   <li>{@code erp_bucket} 必须是 {@code NO}：{@code UNKNOWN}（没校验过）就停用，
+     *       等于用「不知道」当「不存在」，会把真料误停；</li>
+     *   <li>已 {@code VOID} 直接拒，避免重复清零写两套流水。</li>
+     * </ul>
+     *
+     * <p>清零而不要求人先手工调量：这类批次在 ERP 从不存在，账面挂着的量本来就是虚的；
+     * 留一个「停用了但还挂着库存」的中间态只会让下一个操作再次选中它。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BatchVoidResult voidBatch(Long id, String reason) {
+        Batch batch = mustGet(id);
+        if (!StringUtils.hasText(reason)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "请填写停用原因");
+        }
+        if (Batch.SOURCE_ERP.equals(batch.getSource())) {
+            throw new BusinessException(ErrorCode.BATCH_VOID_REJECTED,
+                    "批次 " + batch.getBatchNo() + " 是 ERP 镜像批次（真桶），不能停用");
+        }
+        if (Batch.STATUS_VOID.equals(batch.getStatus())) {
+            throw new BusinessException(ErrorCode.BATCH_VOID_REJECTED,
+                    "批次 " + batch.getBatchNo() + " 已停用");
+        }
+        if (!Batch.ERP_BUCKET_NO.equals(batch.getErpBucket())) {
+            throw new BusinessException(ErrorCode.BATCH_VOID_REJECTED,
+                    "批次 " + batch.getBatchNo() + " 的 ERP 桶标记为 "
+                            + (batch.getErpBucket() == null ? Batch.ERP_BUCKET_UNKNOWN : batch.getErpBucket())
+                            + "，只有确认「ERP 无此批号桶」的批次才能停用（先让领料/选批触发一次 ERP 校验）");
+        }
+        States.assertTransition(States.BATCH, "批次", batch.getStatus(), Batch.STATUS_VOID);
+
+        BigDecimal cleared = batch.getRemainingQty() == null ? BigDecimal.ZERO : batch.getRemainingQty();
+        String note = "[M123] 停用：" + reason + (cleared.compareTo(BigDecimal.ZERO) > 0
+                ? "（账面余量 " + cleared.stripTrailingZeros().toPlainString() + " 清零）" : "");
+        batch.setStatus(Batch.STATUS_VOID);
+        batch.setRemainingQty(BigDecimal.ZERO);
+        String remark = StringUtils.hasText(batch.getRemark()) ? batch.getRemark() + " | " + note : note;
+        batch.setRemark(remark.length() > 500 ? remark.substring(0, 500) : remark);
+        updateById(batch);
+
+        if (cleared.compareTo(BigDecimal.ZERO) > 0) {
+            // 谱系只表达「投入 → 产出」，这里用 input=该批次、output 空、qty=清零量记录「整体核销」，
+            // 不写 output 同一个批次——那会成环（newEdge 有环检测）
+            GenealogyEdge edge = newEdge(id, null, cleared, batch.getWorkOrderId(), null, "VOID");
+            edge.setRemark(reason);
+            edgeMapper.insert(edge);
+        }
+        return new BatchVoidResult(batch.getId(), batch.getBatchNo(), batch.getMaterialCode(),
+                cleared, batch.getStatus(), reason);
     }
 
     /**

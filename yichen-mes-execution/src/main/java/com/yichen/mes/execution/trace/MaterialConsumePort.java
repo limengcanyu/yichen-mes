@@ -50,4 +50,18 @@ public interface MaterialConsumePort {
      * @return 分配结果，可能为空列表（一件都没有）
      */
     List<BatchAllocation> allocate(Long materialId, BigDecimal qty);
+
+    /**
+     * M123：按 ERP 批次范围选批——只有 {@code scope} 里确有该批号的本地行才可参与分配。
+     *
+     * <p>{@code source=MANUAL} 且 ERP 无桶的自造批次从此不再被选中（这正是死信
+     * {@code MB202612170002} 的成因）。{@code scope} 未查询（ERP 不可用）时退回
+     * {@link #allocate(Long, BigDecimal)} 的老行为：查询不到就放行，但调用方会把
+     * {@code batchNo} 置空让 ERP 自己 FIFO，避免拿假批号硬推。
+     *
+     * <p>默认实现只做转发，实现方可选择覆写；这样既有实现与测试里的假端口都不会被破坏。
+     */
+    default List<BatchAllocation> allocate(Long materialId, BigDecimal qty, ErpBatchScope scope) {
+        return allocate(materialId, qty);
+    }
 }

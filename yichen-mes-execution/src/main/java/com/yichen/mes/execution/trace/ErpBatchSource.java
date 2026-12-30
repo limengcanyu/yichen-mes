@@ -20,4 +20,27 @@ public interface ErpBatchSource {
      * @return 空列表表示「该物料在本仓不按批次管理或已清零」，不是错误
      */
     List<ErpBatchSnapshot> fetch(Long materialId, Long warehouseId);
+
+    /**
+     * M123：批量拉多个物料的批次桶（ERP 侧 {@code materialIds} 支持 50 个一批）。
+     *
+     * <p>领料/倒冲建单前要一次问清整单组件——逐物料请求会把一次报工拖成 N 次往返。
+     * 默认实现逐物料转发（给测试与实现方留后路），真实适配器覆写为一次 HTTP。
+     *
+     * @return 物料 ID → 桶清单（入参物料一律有 key，空清单 = ERP 不按批管理）；
+     *         <b>null 表示「没查」</b>（ERP 集成未启用），与「查了零桶」严格区分
+     */
+    default java.util.Map<Long, List<ErpBatchSnapshot>> fetchAll(java.util.List<Long> materialIds, Long warehouseId) {
+        java.util.Map<Long, List<ErpBatchSnapshot>> result = new java.util.LinkedHashMap<>();
+        if (materialIds == null) {
+            return result;
+        }
+        for (Long materialId : materialIds) {
+            if (materialId == null || result.containsKey(materialId)) {
+                continue;
+            }
+            result.put(materialId, fetch(materialId, warehouseId));
+        }
+        return result;
+    }
 }

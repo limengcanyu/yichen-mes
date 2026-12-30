@@ -61,11 +61,14 @@ public final class States {
 
     /** 批次状态迁移白名单（与 docs/state-machine.md 对齐） */
     public static final Map<String, Set<String>> BATCH = Map.of(
-            "AVAILABLE", Set.of("LOCKED", "EXPIRED", "CONSUMED"),
-            "LOCKED", Set.of("AVAILABLE", "CONSUMED"),
+            // M123：停用（VOID）是「ERP 无此批号桶」的收口终态，只能从还有量的三种状态进入
+            "AVAILABLE", Set.of("LOCKED", "EXPIRED", "CONSUMED", "VOID"),
+            "LOCKED", Set.of("AVAILABLE", "CONSUMED", "VOID"),
             // 红冲回补：批次数量复原后要能重新投料，否则数量不为 0 却是终态
-            "CONSUMED", Set.of("AVAILABLE"),
-            "EXPIRED", Set.of());
+            "CONSUMED", Set.of("AVAILABLE", "VOID"),
+            "EXPIRED", Set.of("VOID"),
+            // 停用是终态：不再参与分配，也不允许被任何同步改回
+            "VOID", Set.of());
 
     /** 领料发料单状态迁移白名单 */
     public static final Map<String, Set<String>> MATERIAL_ISSUE = Map.of(

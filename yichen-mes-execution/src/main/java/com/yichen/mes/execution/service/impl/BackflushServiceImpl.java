@@ -31,9 +31,12 @@ import com.yichen.mes.execution.service.MaterialIssueService;
 import com.yichen.mes.execution.service.WorkOrderService;
 import com.yichen.mes.execution.support.SerialIssueSupport;
 import com.yichen.mes.execution.trace.BatchAllocation;
+import com.yichen.mes.execution.trace.ErpBatchScope;
+import com.yichen.mes.execution.trace.ErpBatchScopePort;
 import com.yichen.mes.execution.trace.MaterialConsumePort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -88,6 +91,15 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
     private final BackflushGapCalculator gapCalculator;
     private final SerialIssueSupport serialIssueSupport;
 
+    /**
+     * M123：ERP 批次范围端口（trace 实现）。
+     *
+     * <p>倒冲不经过选批弹窗，旧逻辑直接按本地 FEFO 挑批——本地自造批次被挑中后，
+     * ERP 那边根本没有这个桶，只能靠 M111 降级或变成死信。现在挑批前先问 ERP。
+     * 懒解析原因同 {@code MaterialIssueServiceImpl}：实现方要落批次台账，构造期直连会成环。
+     */
+    private final ObjectProvider<ErpBatchScopePort> erpBatchScopePort;
+
     @Override
     public BackflushRecord run(Long reportId) {
         BackflushRecord existing = findByReport(reportId);
@@ -139,6 +151,10 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
             }
         }
 
+        // M123：先问 ERP「这批组件在这个仓有哪些真桶」——倒冲没有人工选批环节，
+        // 不问就只能拿本地自造批次硬推（真机 MB202612170002 的成因）
+        ErpBatchScope scope = resolveErpBatchScope(backflushLines);
+
         Map<Long, BigDecimal> alreadyIssued = gapCalculator.netBackflushIssued(order.getId());
         List<MaterialIssueLineRequest> lines = new ArrayList<>();
         List<String> shortages = new ArrayList<>();
@@ -156,12 +172,23 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
             if (need.compareTo(BigDecimal.ZERO) <= 0) {
                 continue;
             }
-            List<BatchAllocation> allocations = consumePort.allocate(line.getComponentMaterialId(), need);
+            // M123：ERP 可用量不够就整行不扣、直接报缺料。
+            // 不让「先扣 14 再建单、由 assertErpBatchScope 抛 30002」发生：那条路会把整张倒冲单
+            // 回滚成 BACKFLUSH_FAILED（"倒冲失败：…"），车间看到的是技术错误而不是「缺 6 件料」。
+            if (erpInsufficient(scope, line.getComponentMaterialId(), need)) {
+                String detail = erpShortageDetail(scope, line.getComponentMaterialId(), need, BigDecimal.ZERO);
+                shortages.add(label(line) + " 需 " + plain(need) + detail);
+                continue;
+            }
+            List<BatchAllocation> allocations = consumePort.allocate(line.getComponentMaterialId(), need, scope);
             BigDecimal allocated = allocations.stream()
                     .map(BatchAllocation::getQty).reduce(BigDecimal.ZERO, BigDecimal::add);
             if (allocated.compareTo(need) < 0) {
+                // M123：缺料文案要能让人一眼分清「ERP 真没货」还是「本地记着但 ERP 没桶」，
+                // 否则车间补料补错方向（真机就是本地 80、ERP 14，补错等于继续错）
+                String shortageDetail = erpShortageDetail(scope, line.getComponentMaterialId(), need, allocated);
                 shortages.add(label(line) + " 需 " + plain(need) + " 实扣 " + plain(allocated)
-                        + "（差 " + plain(need.subtract(allocated)) + "）");
+                        + "（差 " + plain(need.subtract(allocated)) + "）" + shortageDetail);
             }
             boolean first = true;
             for (BatchAllocation allocation : allocations) {
@@ -249,6 +276,9 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
             }
         }
 
+        // M123：补领同样只从 ERP 真桶里挑批（理由同倒冲主链路）
+        ErpBatchScope scope = resolveErpBatchScope(bomService.detail(bom.getId()).getLines());
+
         Map<Long, BigDecimal> alreadyIssued = gapCalculator.netBackflushIssued(order.getId());
         List<MaterialIssueLineRequest> lines = new ArrayList<>();
         List<String> remaining = new ArrayList<>();
@@ -264,11 +294,12 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
                 continue;
             }
             planned = planned.add(gap);
-            List<BatchAllocation> allocations = consumePort.allocate(line.getComponentMaterialId(), gap);
+            List<BatchAllocation> allocations = consumePort.allocate(line.getComponentMaterialId(), gap, scope);
             BigDecimal allocated = allocations.stream()
                     .map(BatchAllocation::getQty).reduce(BigDecimal.ZERO, BigDecimal::add);
             if (allocated.compareTo(gap) < 0) {
-                remaining.add(label(line) + " 仍缺 " + plain(gap.subtract(allocated)));
+                remaining.add(label(line) + " 仍缺 " + plain(gap.subtract(allocated))
+                        + erpShortageDetail(scope, line.getComponentMaterialId(), gap, allocated));
             }
             boolean first = true;
             for (BatchAllocation allocation : allocations) {
@@ -470,5 +501,60 @@ public class BackflushServiceImpl extends ServiceImpl<BackflushRecordMapper, Bac
         long count = count(Wrappers.<BackflushRecord>lambdaQuery()
                 .likeRight(BackflushRecord::getDocNo, head));
         return head + String.format("%04d", count + 1);
+    }
+
+    /**
+     * M123：一次问清整单组件的 ERP 批次范围。
+     *
+     * <p>没有实现（execution 单模块测试）或查询失败 → {@code UNKNOWN}，回到本地 FEFO 放行，
+     * 但由 {@code MaterialIssueServiceImpl} 把「未校验」写进备注并在 payload 上不带批号，
+     * 避免拿本地批号硬推成死信。
+     */
+    private ErpBatchScope resolveErpBatchScope(List<BomLineView> lines) {
+        ErpBatchScopePort port = erpBatchScopePort == null ? null : erpBatchScopePort.getIfAvailable();
+        if (port == null) {
+            return ErpBatchScope.unknown("ERP 集成未启用");
+        }
+        List<Long> materialIds = lines.stream().map(BomLineView::getComponentMaterialId)
+                .filter(Objects::nonNull).distinct().toList();
+        if (materialIds.isEmpty()) {
+            return ErpBatchScope.unknown("没有组件物料可查");
+        }
+        try {
+            ErpBatchScope scope = port.resolve(materialIds, null);
+            return scope == null ? ErpBatchScope.unknown("ERP 批次范围为空") : scope;
+        } catch (Exception e) {
+            log.warn("倒冲前查询 ERP 批次范围异常，按未校验放行：{}", e.getMessage());
+            return ErpBatchScope.unknown(e.getMessage());
+        }
+    }
+
+    /**
+     * 缺料文案的补充说明：把「ERP 有没有货」和「本地台账记了多少」分开说。
+     *
+     * <p>三条对应三种根因：ERP 真没货（该补采购/入库）、ERP 有货但本地没镜像（该先选批镜像）、
+     * 本地记着但 ERP 没桶（自造批次，撤销/停用才是解法）。
+     */
+    private String erpShortageDetail(ErpBatchScope scope, Long materialId, BigDecimal need, BigDecimal allocated) {
+        if (scope == null) {
+            return "";
+        }
+        if (!scope.isQueried()) {
+            return "（ERP 批次未校验" + (StringUtils.hasText(scope.getReason()) ? "：" + scope.getReason() : "")
+                    + "，按本地台账分配）";
+        }
+        if (scope.noBucketOf(materialId)) {
+            return "（ERP 该物料不按批管理，缺料是 ERP 真没货）";
+        }
+        BigDecimal available = scope.availableOf(materialId);
+        return "（ERP 可用 " + plain(available) + "，本次需 " + plain(need) + "）";
+    }
+
+    /** ERP 查过了、该物料按批管理、且真桶可用量合计不够本次需求 */
+    private boolean erpInsufficient(ErpBatchScope scope, Long materialId, BigDecimal need) {
+        if (scope == null || !scope.isQueried() || scope.noBucketOf(materialId)) {
+            return false;
+        }
+        return scope.availableOf(materialId).compareTo(need) < 0;
     }
 }

@@ -3,11 +3,13 @@ package com.yichen.mes.trace.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
+import com.yichen.mes.execution.trace.ErpBatchScope;
+import com.yichen.mes.execution.trace.ErpBatchScopePort;
+import com.yichen.mes.execution.trace.ErpBatchSnapshot;
+import com.yichen.mes.execution.trace.ErpBatchSource;
 import com.yichen.mes.trace.dto.BatchCandidate;
 import com.yichen.mes.trace.dto.BatchCandidateView;
 import com.yichen.mes.trace.entity.Batch;
-import com.yichen.mes.execution.trace.ErpBatchSnapshot;
-import com.yichen.mes.execution.trace.ErpBatchSource;
 import com.yichen.mes.trace.service.BatchService;
 import com.yichen.mes.trace.service.ErpBatchMirrorService;
 import lombok.RequiredArgsConstructor;
@@ -21,7 +23,11 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -43,7 +49,7 @@ import java.util.Set;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class ErpBatchMirrorServiceImpl implements ErpBatchMirrorService {
+public class ErpBatchMirrorServiceImpl implements ErpBatchMirrorService, ErpBatchScopePort {
 
     /** tr_batch.batch_no 列宽；ERP 批号超长只截断留痕，不拒整单 */
     private static final int BATCH_NO_MAX = 64;
@@ -159,6 +165,7 @@ public class ErpBatchMirrorServiceImpl implements ErpBatchMirrorService {
             created.setSource(Batch.SOURCE_ERP);
             created.setWarehouseId(warehouseId);
             created.setErpSyncedTime(now);
+            created.setErpBucket(Batch.ERP_BUCKET_YES);
             batchService.save(created);
             return created;
         }
@@ -171,6 +178,7 @@ public class ErpBatchMirrorServiceImpl implements ErpBatchMirrorService {
             existing.setSource(Batch.SOURCE_ERP);
             existing.setWarehouseId(warehouseId);
             existing.setErpSyncedTime(now);
+            existing.setErpBucket(Batch.ERP_BUCKET_YES);
             existing.setStatus(mapStatus(snapshot.getBatchStatus(), existing.getStatus()));
             if (snapshot.getExpiryDate() != null) {
                 existing.setExpireDate(snapshot.getExpiryDate());
@@ -187,8 +195,89 @@ public class ErpBatchMirrorServiceImpl implements ErpBatchMirrorService {
         existing.setStatus(mapStatus(snapshot.getBatchStatus(), existing.getStatus()));
         existing.setWarehouseId(warehouseId);
         existing.setErpSyncedTime(now);
+        existing.setErpBucket(Batch.ERP_BUCKET_YES);
         batchService.updateById(existing);
         return existing;
+    }
+
+    /**
+     * M123：一次性问清整单组件的 ERP 批次范围，并把结果落成本地批次台账。
+     *
+     * <p>三件必须一起做，缺一件分配就会选错批次：
+     * <ol>
+     *   <li><b>镜像 ERP 真桶</b>（{@link #upsert}）——本地要有 batch_id 才能记谱系，且要把可用量刷成 ERP 真值；</li>
+     *   <li><b>打标</b>：出现的批号 {@code erp_bucket=YES}，本物料其余 {@code MANUAL} 行 {@code NO}；</li>
+     *   <li><b>组范围</b>：物料有桶 → 返回桶清单（分配只从这些批号里挑）；物料零桶 → 空清单（ERP 不按批管理）。</li>
+     * </ol>
+     *
+     * <p>查询失败一律返回 {@code UNKNOWN} 并带原因，不抛：领料前的查询类校验默认「查不到就放行 + 留痕」。
+     */
+    @Override
+    public ErpBatchScope resolve(List<Long> materialIds, Long warehouseId) {
+        if (materialIds == null || materialIds.isEmpty()) {
+            return ErpBatchScope.unknown("没有物料可查");
+        }
+        List<Long> wanted = materialIds.stream().filter(Objects::nonNull).distinct().toList();
+        ErpBatchSource source = erpBatchSource.orderedStream().findFirst().orElse(null);
+        if (source == null) {
+            return ErpBatchScope.unknown("ERP 集成未启用");
+        }
+        Map<Long, List<ErpBatchSnapshot>> fetched;
+        try {
+            fetched = source.fetchAll(wanted, warehouseId);
+        } catch (Exception e) {
+            log.warn("领料前拉取 ERP 批次范围失败，按未校验放行：materials={}, 原因={}", wanted.size(), e.getMessage());
+            return ErpBatchScope.unknown(e.getMessage());
+        }
+        if (fetched == null) {
+            // 约定：null = 「没查」（集成未启用）。绝不能退化成「每个物料零桶」——
+            // 那会把所有领料事件的批号都置空，本地谱系与 ERP 实际出库批次从此对不上
+            return ErpBatchScope.unknown("ERP 集成未启用");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        Map<Long, List<ErpBatchScope.ErpBatchBucket>> byMaterial = new LinkedHashMap<>();
+        for (Long materialId : wanted) {
+            List<ErpBatchSnapshot> snapshots = fetched.getOrDefault(materialId, List.of());
+            Set<String> erpBatchNos = new LinkedHashSet<>();
+            List<ErpBatchScope.ErpBatchBucket> buckets = new ArrayList<>(snapshots.size());
+            for (ErpBatchSnapshot snapshot : snapshots) {
+                if (snapshot == null || snapshot.getBatchNo() == null || snapshot.getBatchNo().isBlank()) {
+                    continue;
+                }
+                String batchNo = truncate(snapshot.getBatchNo());
+                erpBatchNos.add(batchNo);
+                upsert(snapshot, batchNo, materialId, warehouseId, now, false);
+                buckets.add(new ErpBatchScope.ErpBatchBucket(batchNo, snapshot.getQuantity(),
+                        snapshot.getExpiryDate()));
+            }
+            markMissingManual(materialId, erpBatchNos);
+            byMaterial.put(materialId, buckets);
+        }
+        log.info("领料前 ERP 批次范围：物料 {} 个，桶合计 {}", wanted.size(),
+                byMaterial.values().stream().mapToInt(List::size).sum());
+        return ErpBatchScope.queried(byMaterial);
+    }
+
+    /**
+     * 本物料里 ERP 这次没返回的 {@code MANUAL} 行标 {@code erp_bucket=NO}——它们不能参与分配。
+     *
+     * <p>只动 {@code MANUAL}：{@code ERP} 镜像行本次没出现意味着「ERP 那边已经清空了」，
+     * 但它的处置是「可用量归零」而不是「标成无桶」（它是真桶，只是空了）；
+     * {@code VOID} 行跳过——停用是终态，不该被一次同步改写。
+     */
+    private void markMissingManual(Long materialId, Set<String> erpBatchNos) {
+        List<Batch> manuals = batchService.list(Wrappers.<Batch>lambdaQuery()
+                .eq(Batch::getMaterialId, materialId)
+                .eq(Batch::getSource, Batch.SOURCE_MANUAL)
+                .ne(Batch::getStatus, Batch.STATUS_VOID));
+        for (Batch manual : manuals) {
+            String expected = erpBatchNos.contains(manual.getBatchNo())
+                    ? Batch.ERP_BUCKET_YES : Batch.ERP_BUCKET_NO;
+            if (!expected.equals(manual.getErpBucket())) {
+                manual.setErpBucket(expected);
+                batchService.updateById(manual);
+            }
+        }
     }
 
     /**
@@ -277,6 +366,7 @@ public class ErpBatchMirrorServiceImpl implements ErpBatchMirrorService {
         candidate.setExpireDate(batch.getExpireDate());
         candidate.setWarehouseId(batch.getWarehouseId());
         candidate.setErpSyncedTime(batch.getErpSyncedTime());
+        candidate.setErpBucket(batch.getErpBucket());
         candidate.setConflict(conflict);
         return candidate;
     }

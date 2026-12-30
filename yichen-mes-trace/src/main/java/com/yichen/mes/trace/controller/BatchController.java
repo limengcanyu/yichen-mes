@@ -6,10 +6,14 @@ import com.yichen.mes.common.Result;
 import com.yichen.mes.trace.dto.BatchCandidate;
 import com.yichen.mes.trace.dto.BatchCandidateView;
 import com.yichen.mes.trace.dto.BatchCreateRequest;
+import com.yichen.mes.trace.dto.BatchVoidRequest;
+import com.yichen.mes.trace.dto.BatchVoidResult;
 import com.yichen.mes.trace.dto.ConsumeRequest;
 import com.yichen.mes.trace.entity.Batch;
 import com.yichen.mes.trace.entity.GenealogyEdge;
 import com.yichen.mes.trace.service.BatchService;
+import com.yichen.mes.execution.trace.ErpBatchScope;
+import com.yichen.mes.execution.trace.ErpBatchScopePort;
 import com.yichen.mes.trace.service.ErpBatchMirrorService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -26,11 +30,40 @@ public class BatchController {
 
     private final BatchService service;
     private final ErpBatchMirrorService mirrorService;
+    private final ErpBatchScopePort erpBatchScopePort;
 
+    /**
+     * 批次台账分页。
+     *
+     * <p>M123 加三个筛选：状态（含新终态 {@code VOID 已停用}）、ERP 桶标记（YES/NO/UNKNOWN）、
+     * 批号/物料编码关键字。车间要能一眼筛出「本地有、ERP 无桶」的那些批次去清理。
+     */
     @GetMapping
     public Result<IPage<Batch>> list(@RequestParam(defaultValue = "1") long pageNum,
-                                     @RequestParam(defaultValue = "20") long pageSize) {
-        return Result.ok(service.page(new Page<>(pageNum, pageSize)));
+                                     @RequestParam(defaultValue = "20") long pageSize,
+                                     @RequestParam(required = false) String status,
+                                     @RequestParam(required = false) String erpBucket,
+                                     @RequestParam(required = false) String keyword) {
+        return Result.ok(service.page(new Page<>(pageNum, pageSize),
+                com.baomidou.mybatisplus.core.toolkit.Wrappers.<Batch>lambdaQuery()
+                        .eq(org.springframework.util.StringUtils.hasText(status), Batch::getStatus, status)
+                        .eq(org.springframework.util.StringUtils.hasText(erpBucket),
+                                Batch::getErpBucket, erpBucket)
+                        .and(org.springframework.util.StringUtils.hasText(keyword), w -> w
+                                .like(Batch::getBatchNo, keyword).or().like(Batch::getMaterialCode, keyword))
+                        .orderByDesc(Batch::getId)));
+    }
+
+    /**
+     * 停用批次（M123）：{@code MANUAL} 且 ERP 确认无此批号桶的批次 → {@code VOID} + 余量清零。
+     *
+     * <p>这是「本地自造批次」的唯一出口。它与 M122 的死信撤销配合使用：
+     * 先撤销那张推不过去的领料单（料回补到自造批次上），再把这些批次停用，差额就退出流转了。
+     */
+    @PostMapping("/{id}/void")
+    public Result<BatchVoidResult> voidBatch(@PathVariable Long id,
+                                            @Valid @RequestBody BatchVoidRequest request) {
+        return Result.ok(service.voidBatch(id, request.getReason()));
     }
 
     /**
@@ -43,6 +76,34 @@ public class BatchController {
     public Result<BatchCandidateView> available(@RequestParam Long materialId,
                                                @RequestParam(required = false) Long warehouseId) {
         return Result.ok(mirrorService.listForIssue(materialId, warehouseId));
+    }
+
+    /**
+     * 与 ERP 核对某物料的批次桶（M123）：把 ERP 真桶镜像进台账，并给本地手工批次打
+     * {@code YES/NO} 标记，返回该物料「在 ERP 无桶」的批号清单。
+     *
+     * <p>为什么需要这个端点：{@code erp_bucket} 只在「发起领料/倒冲」时被动刷新，
+     * 而清理自造批次恰恰要在没单可发的时候做——没有主动核对入口，{@code NO} 永远打不上，
+     * 停用按钮就永远不出现（真机验收第一轮就卡在这里）。
+     */
+    @PostMapping("/verify-erp")
+    public Result<Map<String, Object>> verifyErp(@RequestParam Long materialId) {
+        ErpBatchScope scope = erpBatchScopePort.resolve(List.of(materialId), null);
+        List<String> erpBatchNos = scope.isQueried() && scope.bucketsOf(materialId) != null
+                ? scope.bucketsOf(materialId).stream().map(ErpBatchScope.ErpBatchBucket::getBatchNo).toList()
+                : List.of();
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("materialId", materialId);
+        result.put("queried", scope.isQueried());
+        result.put("describe", scope.describe());
+        result.put("erpBatchNos", erpBatchNos);
+        result.put("noBucketBatchNos", service.list(com.baomidou.mybatisplus.core.toolkit.Wrappers
+                        .<Batch>lambdaQuery()
+                        .eq(Batch::getMaterialId, materialId)
+                        .eq(Batch::getErpBucket, Batch.ERP_BUCKET_NO)
+                        .ne(Batch::getStatus, Batch.STATUS_VOID))
+                .stream().map(Batch::getBatchNo).toList());
+        return Result.ok(result);
     }
 
     @GetMapping("/{id}")
