@@ -133,7 +133,8 @@
                 :disabled="!row.materialId" style="width: 100%"
                 @change="(id: string) => onBatchChange(row, id)">
                 <el-option v-for="b in batchOptions(row)" :key="b.batchId"
-                  :label="batchLabel(b)" :value="String(b.batchId)">
+                  :label="batchLabel(b)" :value="String(b.batchId)"
+                  :disabled="b.erpBucket === 'NO'">
                   <span>{{ batchLabel(b) }}</span>
                   <span v-if="b.source === 'ERP'" class="batch-src src-erp">ERP</span>
                   <span v-else class="batch-src src-manual">手工</span>
@@ -975,12 +976,18 @@ function batchOptions(line: any): any[] {
   }))
 }
 
-/** 下拉文案：来源前缀 + 余量 + 快照/冲突标记；冲突与过期要一眼能看出来 */
+/**
+ * 下拉文案：来源前缀 + 余量 + 快照/冲突/无桶标记。
+ *
+ * <p>{@code erpBucket=NO}（M123）要写明「ERP 无桶」：这类批次只存在于 MES 台账，
+ * 选中后 ERP 按批号精确扣桶必报库存不足，所以下拉里直接 disable，别让人选了再失败。
+ */
 function batchLabel(b: any): string {
   const prefix = b.source === 'ERP' ? 'ERP · ' : ''
   const stale = b.stale ? '（上次同步值）' : ''
   const conflict = b.conflict ? ' ⚠与本地手工批次同名' : ''
-  return `${prefix}${b.batchNo}（剩 ${b.remainingQty ?? '-'}）${stale}${conflict}`
+  const noBucket = b.erpBucket === 'NO' ? ' ⛔ ERP 无桶，不可发料' : ''
+  return `${prefix}${b.batchNo}（剩 ${b.remainingQty ?? '-'}）${stale}${conflict}${noBucket}`
 }
 
 /** 选批下拉下方的一行提示：三种空态各说一句话，别让用户以为「没批次＝不能发料」 */

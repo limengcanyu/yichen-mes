@@ -787,3 +787,27 @@ ERP 侧 `V97` 在 `base_material` 加 `min_production_qty` / `production_roundin
 **前端回归**：`node e2e/m122-outbox-revoke-local.mjs`（回仓库根跑）**16 OK / 0 FAIL**：五张卡（已撤销=2、死信=1）、主题表「已撤销」列、状态下拉含「已撤销」且筛出 2 行、IGNORED 行无撤销按钮、弹窗三件事文案、空原因被拦且不发请求、取消后数据未动。反向验证：把 `card-ignored` 的 `card-value` 改成 `0` → 第 2 条实红。
 
 **e2e 两个自身坑**：① 登录按钮文案是「**登 录**」（中间空格，美化后的排版），`filter({hasText:/登录/})` 永远匹配不到，用 `button.submit`；② 断言「IGNORED 行没有撤销按钮」**不能按行文本**判断——撤销原因本身会写进 `last_error`（「…已本地撤销：…撤销本地单据」），必须数行内按钮。
+
+## 28. M123 领料批次分配只认「ERP 有桶」的批次（2026-12-30）
+
+**范围**：`MB202612170002`（`NORMAL/BACKFLUSH`，MAT-001 80 + MAT-002 50）指向两个 `source=MANUAL`、`warehouse_id` 空的自造批次，ERP 按批号精确扣桶报 30001 → M111 跨批降级总量也不够 → DEAD。**根因不是重试，是分配**：`MaterialConsumePortImpl.allocate` 只看本地 `status=AVAILABLE + remaining_qty>0 + 未过期`，**从不看这个批号在 ERP 是否存在**。「本地有」不等于「ERP 有」。设计 `docs/issue-batch-erp-first-design.md`（D1–D6 + §8/§10）。迁移 MES **V64**（`tr_batch.erp_bucket`）；ERP 无改动（V99）。
+
+**D1/D2：建单前一次批量问 ERP，分配按三档可选**。`GET /open/v1/inventory/batches?materialIds=`（ERP 侧 50 物料一批，`ErpOpenApiClient.fetchBatches`）→ 复用 M112 的镜像落地 + 刷新 `erp_bucket` → 每行 `ErpBatchScope` = `BATCHED`（只从 ERP 集合内挑，含同名 `MANUAL`）/ `NO_BUCKET`（按本地 FEFO 但 **payload 不带批号**）/ `UNKNOWN`（不可达，同样不带批号 + `[M123]` 留痕）。排序仍是 FEFO，只多一层「可选集合」过滤。
+
+**D3：数量判据换成 ERP 可用量，且「整行不扣」**。`BATCHED` 下用集合内 `remaining_qty` 之和；`NO_BUCKET`/`UNKNOWN` 拿不到总量 → **不做前置拦截**（硬拦会误杀本地有账的常规场景）。倒冲不足落 `BACKFLUSH_SHORTAGE`（安灯），手工领料同口径抛 **`30002`**（MES 的 `30001` 是工单状态码，别混）。
+
+**D5/D6：打标 + 停用**。`erp_bucket`（YES/NO/UNKNOWN）+ 新状态 `VOID`（`status` 是 varchar 无 CHECK，只加代码支）；`POST /trace/batches/{id}/void`（守卫 `source=MANUAL` + `erp_bucket=NO` + 未 `VOID`，一次性**停用 + 余量清零 + 留痕**，不给人留「停用了还挂库存」的中间态）；`POST /trace/batches/verify-erp?materialId=` 是实施中补的——`erp_bucket` 原先只在发起领料/倒冲时被动刷新，「清理自造批次」没有单可发，`NO` 永远打不上、停用按钮永不出现。
+
+**实施中修出的四个缺陷（都由测试抓到，记下来别重踩）**：
+1. `assertErpBatchScope` 判「ERP 不按批管理」时**不能先看 `line.getBatchNo()` 为空就 continue**——倒冲的 `batchNo` 是在 `issue()` 的扣批次循环里才回填，此处读到 null，零桶物料的 payload 照样带 ERP 不认的批号。判据必须落 `materialId`。
+2. `ErpBatchSourceAdapter.fetchAll` 集成未启用时**返回 `null`（约定 null=没查），不能返回空 map**——空 map 会被当成「已查询且每物料零桶」，把全部领料事件的批号置空。
+3. `erpInsufficient` 必须**先判再扣**：先扣 14 再抛 30002 会让整单回滚成 `BACKFLUSH_FAILED`（安灯看到「技术失败」而非「缺料」）。
+4. 测试桩必须 `implements Ordered` + `HIGHEST_PRECEDENCE`：`ErpBatchMirrorServiceImpl` 用 `orderedStream().findFirst()` 择一，**`@Primary` 不参与这个排序**（坑 53 延伸）。
+
+**测试**：`IssueBatchErpFirstTest` 10 例（N1 桶优先 / N2 零桶抑制批号 / N3 不足落安灯 / N4 手工 30002 / N5 不可达留痕 / N6 镜像打标 / N7 void happy / N8 三守卫 / N9 VOID 不进候选 / N10 两参兼容）；回归批 6 类 **65 例全绿**。反向验证实红后恢复：忽略白名单 → N1 红；判据退回本地 → N3 红；VOID 参与分配 → N9 红（脏数据要改成「VOID 但仍剩 50」才有意义）；零桶不抑制批号 → N2 红。
+
+**真机验收（2026-12-30）**：撤销 `MB202612170002` → 回补 80/52 → `verify-erp` 给两个物料打标（MAT-001 4 个无桶、MAT-002 1 个）→ `void` 两个自造批次（清 80 / 52 + 两条 `VOID` 谱系边）→ 造 `WO202612300004`（planQty 2、两序）逐序报工：`MB202612300001/002`（MAT-001 2 @ `C-2128703411397332993-20261226-0001`）、`MB202612300003`（MAT-002 2 @ `C-2128703411653185538-20261226-0001`），三张 outbox 全 `SENT`，ERP `inv_transaction 610→613`、`fin_voucher 657→660`（MES_OUT 批号即 ERP 桶）→ 手工领料 MAT-002 需求 20 / ERP 可用 13 被 `30002` 拦下、单据停 `DRAFT`、零 outbox。**「ERP 总量不足的倒冲」只由单测 N3 覆盖**（真机要造 planQty≫ERP 库存的工单，会真扣数十件）。
+
+**前端**：`BatchTrace.vue` 加「ERP 桶」列（`YES` 绿 / `NO` 红 / `UNKNOWN` 灰 + tooltip）、状态下拉「已停用」、`erpBucket` 与 `keyword` 筛选、「与 ERP 核对」按钮（多物料逐个调、汇总一条 warning）、停用弹窗（三件事文案）；`MaterialIssue.vue` 选批下拉 `:disabled="erpBucket==='NO'"` + 「⛔ ERP 无桶，不可发料」。
+
+**e2e 三个自身坑**：① 领料表单是 **`el-drawer` 不是 `el-dialog`**（`新建领料单` 按钮打开的是 70% 宽抽屉）；② Element Plus 新版**把 placeholder 渲染到 `.el-select__placeholder` 的 span，input 的 `placeholder` 属性是空**，`input[placeholder="搜编码 / 名称"]` 永远匹配不到；③ 抽屉里还有别的 `el-select`（工单、隐藏占位），按文字 `hasText` 过滤也不稳——**按表格列序号定位**（`td.nth(5)` = 批次/序列号）最可靠。

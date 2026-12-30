@@ -12,6 +12,18 @@ export const batchApi = {
     request.get(`${base}/batches/available`, { params }),
   /** 同名冲突的人工解法：向 ERP 核实后把手工批次认领为 ERP 行（M112） */
   adoptErp: (id: string) => request.post(`${base}/batches/${id}/adopt-erp`),
+  /**
+   * 停用批次（M123）：只有「本地手工建 + ERP 确认无此批号桶」的批次能停用。
+   * 停用 = 状态 VOID + 账面余量清零 + 一条 VOID 谱系边留痕；reason 必填。
+   */
+  voidBatch: (id: string, reason: string) =>
+    request.post(`${base}/batches/${id}/void`, { reason }),
+  /**
+   * 与 ERP 核对某物料（M123）：镜像真桶并给本地手工批次打 YES/NO，返回「在 ERP 无桶」的批号。
+   * 清理自造批次前必须先核对，否则 erp_bucket 一直是 UNKNOWN，停用按钮不出现。
+   */
+  verifyErp: (materialId: string) =>
+    request.post(`${base}/batches/verify-erp`, null, { params: { materialId } }),
   get: (id: string) => request.get(`${base}/batches/${id}`),
   getByNo: (batchNo: string) => request.get(`${base}/batches/by-no/${batchNo}`),
   create: (data: any) => request.post(`${base}/batches`, data),

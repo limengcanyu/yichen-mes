@@ -1,6 +1,22 @@
 <template>
   <el-card>
     <div class="toolbar">
+      <el-select v-model="filters.status" clearable placeholder="全部状态" style="width: 130px" @change="load(1)">
+        <el-option label="可用" value="AVAILABLE" />
+        <el-option label="已锁定" value="LOCKED" />
+        <el-option label="已消耗" value="CONSUMED" />
+        <el-option label="已过期" value="EXPIRED" />
+        <el-option label="已停用" value="VOID" />
+      </el-select>
+      <el-select v-model="filters.erpBucket" clearable placeholder="全部 ERP 桶" style="width: 150px" @change="load(1)">
+        <el-option label="ERP 有桶" value="YES" />
+        <el-option label="ERP 无桶" value="NO" />
+        <el-option label="未校验" value="UNKNOWN" />
+      </el-select>
+      <el-input v-model="filters.keyword" clearable placeholder="批次号 / 物料编码"
+        style="width: 220px" @keyup.enter="load(1)" @clear="load(1)" />
+      <el-button @click="load(1)">查询</el-button>
+      <el-button :loading="verifyLoading" @click="verifyErp">与 ERP 核对</el-button>
       <el-button type="primary" @click="createVisible = true">新建批次</el-button>
       <el-button @click="produceVisible = true">产出成品</el-button>
       <el-button @click="consumeVisible = true">投料消耗</el-button>
@@ -19,6 +35,13 @@
           <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
+      <el-table-column label="ERP 桶" width="130">
+        <template #default="{ row }">
+          <el-tooltip :content="bucketHint(row.erpBucket)" placement="top">
+            <el-tag :type="bucketType(row.erpBucket)" size="small">{{ bucketLabel(row.erpBucket) }}</el-tag>
+          </el-tooltip>
+        </template>
+      </el-table-column>
       <el-table-column prop="sourceOrderNo" label="来源单号" min-width="120" />
       <el-table-column label="操作" width="260" fixed="right" class-name="col-actions">
         <template #default="{ row }">
@@ -26,6 +49,7 @@
           <el-button v-if="row.status === 'AVAILABLE'" link type="primary" @click="act(row, 'lock')">锁定</el-button>
           <el-button v-if="row.status === 'LOCKED'" link type="primary" @click="act(row, 'unlock')">解锁</el-button>
           <el-button v-if="row.status === 'AVAILABLE'" link type="warning" @click="act(row, 'expire')">过期</el-button>
+          <el-button v-if="canVoid(row)" link type="danger" @click="openVoid(row)">停用</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -94,6 +118,32 @@
       </template>
     </el-dialog>
 
+    <!-- 停用批次（M123）：只对「本地手工建 + ERP 确认无此批号桶」开放 -->
+    <el-dialog v-model="voidVisible" title="停用批次" width="520px">
+      <el-alert type="warning" :closable="false" show-icon
+        title="停用后该批次不再参与任何领料分配，账面余量清零并留一条谱系流水">
+        <template #default>
+          <div class="void-tip">
+            ① 批次状态置为「已停用」；② 账面余量清零（这些量在 ERP 从未存在过）；
+            ③ 写一条 VOID 谱系边留痕。差额本身仍在对账看板可见，不会被抹平。
+          </div>
+        </template>
+      </el-alert>
+      <el-form label-width="90px" style="margin-top: 12px">
+        <el-form-item label="批次">
+          <span class="void-batch">{{ voidTarget?.batchNo }}（{{ voidTarget?.materialCode }}，账面余量 {{ voidTarget?.remainingQty }}）</span>
+        </el-form-item>
+        <el-form-item label="停用原因" required>
+          <el-input v-model="voidReason" type="textarea" :rows="3"
+            placeholder="例如：ERP 无此批号桶，本地期初自造，已由 M122 撤销对应领料单" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="voidVisible = false">取消</el-button>
+        <el-button type="danger" :loading="voidLoading" @click="confirmVoid">确认停用</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 追溯抽屉 -->
     <el-drawer v-model="traceVisible" :title="`批次追溯 - ${currentBatch?.batchNo || ''}`" size="55%">
       <el-tabs v-model="traceTab">
@@ -150,6 +200,12 @@ const loading = ref(false)
 const createVisible = ref(false)
 const produceVisible = ref(false)
 const consumeVisible = ref(false)
+const filters = reactive({ status: '', erpBucket: '', keyword: '' })
+const verifyLoading = ref(false)
+const voidVisible = ref(false)
+const voidLoading = ref(false)
+const voidReason = ref('')
+const voidTarget = ref<Batch | null>(null)
 const createForm = reactive({ materialCode: '', batchType: 'INCOMING', qty: 1, sourceOrderNo: '' })
 const produceForm = reactive({ materialCode: '', qty: 1, workOrderId: null as number | null, inputBatchIds: [] as number[] })
 const consumeForm = reactive({ batchId: null as number | null, qty: 1, workOrderId: null as number | null })
@@ -162,14 +218,82 @@ const backward = ref<any[]>([])
 const graphNodes = ref<any[]>([])
 
 const typeLabel = (t: string) => ({ INCOMING: '来料', PRODUCTION: '在制品', PRODUCT: '成品' }[t] || t)
-const statusLabel = (s: string) => ({ AVAILABLE: '可用', LOCKED: '已锁定', CONSUMED: '已消耗', EXPIRED: '已过期' }[s] || s)
-const statusType = (s: string) => ({ AVAILABLE: 'success', LOCKED: 'warning', CONSUMED: 'info', EXPIRED: 'danger' }[s] || 'info') as any
+const statusLabel = (s: string) => ({ AVAILABLE: '可用', LOCKED: '已锁定', CONSUMED: '已消耗', EXPIRED: '已过期', VOID: '已停用' }[s] || s)
+const statusType = (s: string) => ({ AVAILABLE: 'success', LOCKED: 'warning', CONSUMED: 'info', EXPIRED: 'danger', VOID: 'danger' }[s] || 'info') as any
+
+/** ERP 桶标记（M123）：YES 真有桶 / NO ERP 里没有这个批号 / UNKNOWN 还没校验过 */
+const bucketLabel = (b: string) => ({ YES: 'ERP 有桶', NO: 'ERP 无桶', UNKNOWN: '未校验' }[b] || '未校验')
+const bucketType = (b: string) => ({ YES: 'success', NO: 'danger', UNKNOWN: 'info' }[b] || 'info') as any
+const bucketHint = (b: string) => ({
+  YES: 'ERP 有同名批次桶，发料时按批号精确出库',
+  NO: 'ERP 里没有这个批号（本地自造），发料必报库存不足，应停用',
+  UNKNOWN: '还没和 ERP 核对过；发起一次领料/选批后会自动打标'
+}[b] || '还没和 ERP 核对过')
+
+/** 只有「本地手工建 + ERP 确认无桶 + 还没停用」的批次能停用（与后端守卫一致） */
+const canVoid = (row: Batch) => row.source !== 'ERP' && row.erpBucket === 'NO' && row.status !== 'VOID'
+
+/**
+ * 与 ERP 核对：对当前页涉及的物料逐个打一次 ERP 批次接口。
+ * 核对结果不做二次加工——标记由后端落库，这里只负责提示「哪些批号在 ERP 没有桶」。
+ */
+async function verifyErp() {
+  const materialIds = Array.from(new Set(records.value.map((b: Batch) => b.materialId).filter(Boolean)))
+  if (!materialIds.length) return ElMessage.warning('当前页没有可核对的物料')
+  verifyLoading.value = true
+  try {
+    const noBucket: string[] = []
+    let checked = 0
+    for (const mid of materialIds) {
+      const res: any = await batchApi.verifyErp(String(mid))
+      if (res?.queried) checked++
+      if (Array.isArray(res?.noBucketBatchNos)) noBucket.push(...res.noBucketBatchNos)
+    }
+    await load(pageNum.value)
+    if (noBucket.length) {
+      ElMessage.warning(`已核对 ${checked} 个物料：${noBucket.length} 个批号在 ERP 无桶（${noBucket.join('、')}），可停用`)
+    } else {
+      ElMessage.success(`已核对 ${checked} 个物料，未发现 ERP 无桶的批次`)
+    }
+  } catch {
+    /* 请求拦截器已统一提示 */
+  } finally {
+    verifyLoading.value = false
+  }
+}
+
+function openVoid(row: Batch) {
+  voidTarget.value = row
+  voidReason.value = ''
+  voidVisible.value = true
+}
+
+async function confirmVoid() {
+  if (!voidTarget.value) return
+  if (!voidReason.value.trim()) return ElMessage.warning('请填写停用原因')
+  voidLoading.value = true
+  try {
+    const res: any = await batchApi.voidBatch(voidTarget.value.id, voidReason.value.trim())
+    ElMessage.success(`已停用 ${res?.batchNo || ''}，清零 ${res?.clearedQty ?? 0}`)
+    voidVisible.value = false
+    await load(pageNum.value)
+  } catch {
+    /* 请求拦截器已统一提示 */
+  } finally {
+    voidLoading.value = false
+  }
+}
 
 async function load(page = 1) {
   pageNum.value = page
   loading.value = true
   try {
-    const data: any = await batchApi.list({ pageNum: pageNum.value, pageSize })
+    const data: any = await batchApi.list({
+      pageNum: pageNum.value, pageSize,
+      status: filters.status || undefined,
+      erpBucket: filters.erpBucket || undefined,
+      keyword: filters.keyword || undefined
+    })
     records.value = data.records as Batch[]
     total.value = Number(data.total)
     allBatches.value = records.value.filter(b => b.status === 'AVAILABLE' || b.status === 'LOCKED')
@@ -257,4 +381,6 @@ onMounted(() => load())
 .node-title { font-weight: 600; margin-bottom: 6px; }
 .node-sub { font-size: 12px; color: #606266; }
 .graph-empty { color: #909399; }
+.void-tip { font-size: 13px; line-height: 1.7; }
+.void-batch { font-weight: 600; }
 </style>
