@@ -20,13 +20,17 @@ public class OutboxSummaryView {
 
     private List<TopicStat> topics = new ArrayList<>();
 
-    /** 四态总数 */
+    /**
+     * 总数分布。M122 起是五态：{@code ignored} 是「撤销本地单据」后的归档态，
+     * 语义上不是「待处理」——页面的待处理计数必须把它排除，否则撤销完数字还在。
+     */
     @Data
     public static class Total {
         private int dead;
         private int failed;
         private int pending;
         private int sent;
+        private int ignored;
     }
 
     /** 单个主题的四态分布 */
@@ -37,6 +41,8 @@ public class OutboxSummaryView {
         private int failed;
         private int pending;
         private int sent;
+        /** M122：已撤销本地单据的归档数 */
+        private int ignored;
         /** 该主题最早一条死信的创建时间；没有死信时为 null（告诉运维「这个问题挂了多久」） */
         private LocalDateTime earliestDeadTime;
     }

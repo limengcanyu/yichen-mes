@@ -10,6 +10,7 @@ import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.dto.MaterialIssueCreateRequest;
 import com.yichen.mes.execution.dto.MaterialIssueDetail;
+import com.yichen.mes.execution.dto.MaterialIssueReverseResult;
 import com.yichen.mes.execution.dto.MaterialIssueLineRequest;
 import com.yichen.mes.execution.entity.MaterialIssue;
 import com.yichen.mes.execution.entity.MaterialIssueLine;
@@ -231,22 +232,41 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void reverse(Long id) {
+    public MaterialIssueReverseResult reverse(Long id) {
         MaterialIssue header = mustGet(id);
+        // M122：ERP 从未记账的单不能「通知它退货」（等于退回一笔它没收到过的料）
+        boolean erpSynced = erpIssuedSynced(header.getDocNo());
+        return doReverse(header, erpSynced, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public MaterialIssueReverseResult reverseLocal(Long id, String reason) {
+        return doReverse(mustGet(id), false, reason);
+    }
+
+    /**
+     * 红冲主体：{@code erpSynced} 决定要不要推 {@code MATERIAL_RETURNED}。
+     *
+     * <p>不推事件的两种情形：① 原发料从未过账（{@code MATERIAL_ISSUED} 最新一条不是 SENT）；
+     * ② 死信台账主动撤销（{@code reverseLocal}，理由写进 remark）。
+     * 其余一律按 M21 起的老行为推反向入库，委外场景由 handler 分流到 ERP 委外退货接口。
+     */
+    private MaterialIssueReverseResult doReverse(MaterialIssue header, boolean erpSynced, String localReason) {
         if (!ISSUED.equals(header.getStatus())) {
             throw new BusinessException(ErrorCode.MATERIAL_ISSUE_STATUS_ERROR,
                     "领料单 " + header.getDocNo() + " 当前状态 " + header.getStatus() + "，只有已发料才能红冲");
         }
         // 与部分退料互斥：已有退料记录再整单红冲会把同一批料回补两次
         long returns = returnMapper.selectCount(Wrappers.<com.yichen.mes.execution.entity.MaterialReturn>lambdaQuery()
-                .eq(com.yichen.mes.execution.entity.MaterialReturn::getIssueId, id));
+                .eq(com.yichen.mes.execution.entity.MaterialReturn::getIssueId, header.getId()));
         if (returns > 0) {
             throw new BusinessException(ErrorCode.MATERIAL_RETURN_CONFLICT,
                     "领料单 " + header.getDocNo() + " 已有 " + returns + " 笔退料记录，不能整单红冲；"
                             + "剩余已领未用请继续按行退料");
         }
         List<MaterialIssueLine> lines = lineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
-                .eq(MaterialIssueLine::getIssueId, id).orderByAsc(MaterialIssueLine::getLineNo));
+                .eq(MaterialIssueLine::getIssueId, header.getId()).orderByAsc(MaterialIssueLine::getLineNo));
         if (lines.isEmpty()) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "领料单没有明细行，无法红冲");
         }
@@ -265,9 +285,45 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
         header.setStatus(REVERSED);
         header.setReverseTime(LocalDateTime.now());
         header.setReversedBy(SecurityUtils.currentUserId());
+        if (StringUtils.hasText(localReason)) {
+            String merged = StringUtils.hasText(header.getRemark())
+                    ? header.getRemark() + " | 撤销：" + localReason
+                    : "撤销：" + localReason;
+            header.setRemark(merged.length() > 500 ? merged.substring(0, 500) : merged);
+        }
         updateById(header);
 
-        writeOutbox(header, lines, TOPIC_MATERIAL_RETURNED);
+        if (erpSynced) {
+            writeOutbox(header, lines, TOPIC_MATERIAL_RETURNED);
+        } else {
+            // 这里刻意不写 outbox：写了就会推一笔 ERP 没收到过的反向入库
+            log.info("领料单 {} 红冲为本地撤销（ERP 未记账，未推送反向入库）{}", header.getDocNo(),
+                    StringUtils.hasText(localReason) ? "，原因：" + localReason : "");
+        }
+        String reason = erpSynced
+                ? "原发料已过账，已按老口径推送反向入库/委外退货"
+                : "原发料未过账（ERP 从未记账），只做本地红冲";
+        return new MaterialIssueReverseResult(header.getId(), header.getDocNo(), true, erpSynced, reason);
+    }
+
+    /**
+     * ERP 是否真的接过这张单的发料（M122 判据）：取 {@code sys_outbox} 中
+     * {@code doc_no + topic=MATERIAL_ISSUED} 的最新一条，只有 {@code SENT} 算过账。
+     *
+     * <p>查不到也按「未过账」处理：宁可只撤本地（ERP 少一笔业务，可人工补），
+     * 也不要在 ERP 凭空多出一笔入库（账更难修）。
+     */
+    private boolean erpIssuedSynced(String docNo) {
+        if (!StringUtils.hasText(docNo)) {
+            return false;
+        }
+        com.yichen.mes.execution.entity.OutboxEvent issued = outboxMapper.selectOne(
+                Wrappers.<com.yichen.mes.execution.entity.OutboxEvent>lambdaQuery()
+                        .eq(com.yichen.mes.execution.entity.OutboxEvent::getDocNo, docNo)
+                        .eq(com.yichen.mes.execution.entity.OutboxEvent::getTopic, TOPIC_MATERIAL_ISSUED)
+                        .orderByDesc(com.yichen.mes.execution.entity.OutboxEvent::getId)
+                        .last("LIMIT 1"));
+        return issued != null && "SENT".equals(issued.getSendStatus());
     }
 
     @Override

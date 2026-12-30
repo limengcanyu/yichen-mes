@@ -11,10 +11,14 @@ import com.yichen.mes.execution.dto.OutboxEventView;
 import com.yichen.mes.execution.dto.OutboxRepushRequest;
 import com.yichen.mes.execution.dto.OutboxRepushResult;
 import com.yichen.mes.execution.dto.OutboxRetryResult;
+import com.yichen.mes.execution.dto.OutboxRevokeResult;
 import com.yichen.mes.execution.dto.OutboxStatusCount;
 import com.yichen.mes.execution.dto.OutboxSummaryView;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yichen.mes.execution.entity.OutboxEvent;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
+import com.yichen.mes.execution.service.MaterialIssueService;
 import com.yichen.mes.execution.service.OutboxOpsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -42,6 +46,9 @@ public class OutboxOpsServiceImpl extends ServiceImpl<OutboxEventMapper, OutboxE
     private static final String SENT = "SENT";
     private static final String FAILED = "FAILED";
     private static final String DEAD = "DEAD";
+    /** M122：撤销本地单据后的事件归档态（不参与调度，也不参与一键重推） */
+    public static final String IGNORED = "IGNORED";
+    private static final String TOPIC_MATERIAL_ISSUED = "MATERIAL_ISSUED";
     private static final int BATCH_LIMIT = 50;
     private static final int SAMPLE_LIMIT = 3;
 
@@ -52,6 +59,11 @@ public class OutboxOpsServiceImpl extends ServiceImpl<OutboxEventMapper, OutboxE
      * 「只重置不投递」（回执 dispatched = -1），不会因为找不到 Bean 起不来。
      */
     private final ObjectProvider<OutboxDispatchTrigger> dispatchTrigger;
+
+    /** M122：撤销本地单据要回查事件载荷里的 issueDocNo 并按 id 红冲 */
+    private final MaterialIssueService materialIssueService;
+
+    private final ObjectMapper objectMapper;
 
     @Override
     public IPage<OutboxEventView> page(long pageNum, long pageSize, String status, String topic, String keyword) {
@@ -132,6 +144,7 @@ public class OutboxOpsServiceImpl extends ServiceImpl<OutboxEventMapper, OutboxE
                         stat.setEarliestDeadTime(earliest);
                     }
                 }
+                case IGNORED -> stat.setIgnored(stat.getIgnored() + row.getCnt());
                 case FAILED -> stat.setFailed(stat.getFailed() + row.getCnt());
                 case SENT -> stat.setSent(stat.getSent() + row.getCnt());
                 default -> stat.setPending(stat.getPending() + row.getCnt());
@@ -151,6 +164,7 @@ public class OutboxOpsServiceImpl extends ServiceImpl<OutboxEventMapper, OutboxE
             total.setFailed(total.getFailed() + stat.getFailed());
             total.setPending(total.getPending() + stat.getPending());
             total.setSent(total.getSent() + stat.getSent());
+            total.setIgnored(total.getIgnored() + stat.getIgnored());
         }
         view.setTotal(total);
         return view;
@@ -269,6 +283,80 @@ public class OutboxOpsServiceImpl extends ServiceImpl<OutboxEventMapper, OutboxE
 
     private String normalize(String status) {
         return status == null ? "" : status;
+    }
+
+    // ---------------------------------------------------------------- M122
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public OutboxRevokeResult revokeLocal(Long id, String reason) {
+        if (!StringUtils.hasText(reason)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "撤销原因必填");
+        }
+        OutboxEvent event = mustGet(id);
+        if (!TOPIC_MATERIAL_ISSUED.equals(event.getTopic())) {
+            throw new BusinessException(ErrorCode.OUTBOX_REVOKE_REJECTED,
+                    "主题 " + event.getTopic() + " 暂不支持撤销本地单据（本期只放开 MATERIAL_ISSUED）");
+        }
+        String status = normalize(event.getSendStatus());
+        if (SENT.equals(status)) {
+            throw new BusinessException(ErrorCode.OUTBOX_REVOKE_REJECTED,
+                    "该事件已过账（ERP 已记账），要撤销请走退货/委外退货链路");
+        }
+        if (IGNORED.equals(status)) {
+            throw new BusinessException(ErrorCode.OUTBOX_REVOKE_REJECTED, "该事件已撤销过，请勿重复操作");
+        }
+        String issueDocNo = issueDocNoOf(event);
+        if (!StringUtils.hasText(issueDocNo)) {
+            throw new BusinessException(ErrorCode.OUTBOX_REVOKE_REJECTED, "事件载荷里没有领料单号，无法定位单据");
+        }
+        com.yichen.mes.execution.entity.MaterialIssue issue = materialIssueService.list(
+                        new LambdaQueryWrapper<com.yichen.mes.execution.entity.MaterialIssue>()
+                                .eq(com.yichen.mes.execution.entity.MaterialIssue::getDocNo, issueDocNo)
+                                .last("LIMIT 1"))
+                .stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND,
+                        "找不到领料单 " + issueDocNo + "（可能已被删除）"));
+
+        // 先红冲（状态守卫在里面：非 ISSUED / 有退料记录都会拦），再归档事件
+        materialIssueService.reverseLocal(issue.getId(), reason);
+
+        event.setSendStatus(IGNORED);
+        event.setNextRetryAt(null);
+        event.setRemark(trim("撤销本地单据：" + reason));
+        String base = StringUtils.hasText(event.getLastError()) ? event.getLastError() : "";
+        event.setLastError(trim(base + " | 已本地撤销：" + reason));
+        updateById(event);
+        // updateById 跳过 null：退避时间必须显式清，否则「已归档」的行还挂着下次重试时间
+        lambdaUpdate().eq(OutboxEvent::getId, id).set(OutboxEvent::getNextRetryAt, null).update();
+
+        log.warn("Outbox 事件 {}（{} / {}）已本地撤销：{}", id, event.getTopic(), issueDocNo, reason);
+        OutboxRevokeResult result = new OutboxRevokeResult();
+        result.setOutboxId(id);
+        result.setIssueDocNo(issueDocNo);
+        result.setIssueId(issue.getId());
+        result.setStatus(IGNORED);
+        result.setErpNotified(false);
+        result.setReason(reason);
+        return result;
+    }
+
+    private String issueDocNoOf(OutboxEvent event) {
+        if (!StringUtils.hasText(event.getPayload())) {
+            return null;
+        }
+        try {
+            JsonNode node = objectMapper.readTree(event.getPayload());
+            JsonNode docNo = node.get("issueDocNo");
+            return docNo == null ? null : docNo.asText();
+        } catch (Exception e) {
+            log.warn("解析 Outbox 事件 {} 载荷失败：{}", event.getId(), e.getMessage());
+            return null;
+        }
+    }
+
+    private String trim(String text) {
+        return text.length() > 500 ? text.substring(0, 500) : text;
     }
 
     // ---------------------------------------------------------------- 内部

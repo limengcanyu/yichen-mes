@@ -15,6 +15,7 @@ import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.dto.MaterialIssueCreateRequest;
 import com.yichen.mes.execution.dto.MaterialIssueDetail;
 import com.yichen.mes.execution.dto.MaterialIssueLineRequest;
+import com.yichen.mes.execution.dto.MaterialIssueReverseResult;
 import com.yichen.mes.execution.entity.MaterialIssue;
 import com.yichen.mes.execution.entity.MaterialIssueLine;
 import com.yichen.mes.execution.entity.OutboxEvent;
@@ -225,17 +226,20 @@ class MaterialIssueFlowTest extends PostgresIntegrationTest {
     // ---------------------------------------------------------------- 辅助
 
     @Test
-    @DisplayName("红冲：单据与行 REVERSED、批次回补、写 RETURN 谱系与 MATERIAL_RETURNED 事件")
-    void reverseRestoresBatchAndWritesOutbox() throws Exception {
+    @DisplayName("红冲（发料已过账）：单据与行 REVERSED、批次回补、写 RETURN 谱系与 MATERIAL_RETURNED 事件")
+    void reverseAfterIssuedSyncedWritesOutbox() throws Exception {
         WorkOrder order = createWorkOrder("100");
         Batch batch = createBatch(MATERIAL_A, "50");
         Long issueId = issueService.create(request(order.getId(),
                 line(MATERIAL_A, "10", "8", batch.getId()))).getHeader().getId();
         issueService.issue(issueId);
+        // M122 判据：只有发料事件 SENT 过（ERP 已记账）才走老口径推反向入库
+        markIssuedSent(issueService.detail(issueId).getHeader().getDocNo());
         assertEquals(0, batchService.getById(batch.getId()).getRemainingQty()
                 .compareTo(new BigDecimal("42")));
 
-        issueService.reverse(issueId);
+        MaterialIssueReverseResult reverseResult = issueService.reverse(issueId);
+        assertTrue(reverseResult.isErpNotified(), "发料已过账，红冲必须通知 ERP");
 
         MaterialIssueDetail reversed = issueService.detail(issueId);
         assertEquals("REVERSED", reversed.getHeader().getStatus());
@@ -269,6 +273,26 @@ class MaterialIssueFlowTest extends PostgresIntegrationTest {
         assertBiz(() -> issueService.reverse(issueId), ErrorCode.MATERIAL_ISSUE_STATUS_ERROR);
         assertEquals(0, batchService.getById(batch.getId()).getRemainingQty()
                 .compareTo(new BigDecimal("50")), "重复红冲不应二次回补");
+    }
+
+    @Test
+    @DisplayName("红冲（发料未过账）：只做本地红冲，不写 MATERIAL_RETURNED（M122）")
+    void reverseUnsyncedIssueStaysLocal() {
+        WorkOrder order = createWorkOrder("100");
+        Batch batch = createBatch(MATERIAL_A, "50");
+        Long issueId = issueService.create(request(order.getId(),
+                line(MATERIAL_A, "10", "8", batch.getId()))).getHeader().getId();
+        issueService.issue(issueId);
+        // 事件停在 NEW（ERP 不知道这张单发过料）
+
+        MaterialIssueReverseResult result = issueService.reverse(issueId);
+
+        assertFalse(result.isErpNotified(), "发料未过账时不通知 ERP");
+        assertEquals("REVERSED", issueService.detail(issueId).getHeader().getStatus());
+        assertNull(outboxByTopicOrNull("MATERIAL_RETURNED"),
+                "不推反向入库：否则 ERP 会退回一笔它从没收到过的料");
+        assertEquals(0, batchService.getById(batch.getId()).getRemainingQty()
+                .compareTo(new BigDecimal("50")), "本地红冲仍要回补批次");
     }
 
     @Test
@@ -311,6 +335,20 @@ class MaterialIssueFlowTest extends PostgresIntegrationTest {
         BusinessException ex = assertThrows(BusinessException.class, action::run);
         assertEquals(code.getCode(), ex.getCode(), "错误码不符: " + ex.getCode() + " " + ex.getMessage());
         return ex;
+    }
+
+    /** M122：把某张领料单的发料事件置为 SENT，模拟 ERP 已记账（判据只看这一条） */
+    private void markIssuedSent(String docNo) {
+        InterceptorIgnoreHelper.handle(IgnoreStrategy.builder().tenantLine(true).build());
+        try {
+            OutboxEvent issued = outboxMapper.selectOne(new LambdaQueryWrapper<OutboxEvent>()
+                    .eq(OutboxEvent::getDocNo, docNo).eq(OutboxEvent::getTopic, "MATERIAL_ISSUED"));
+            assertNotNull(issued, "找不到 " + docNo + " 的发料事件");
+            issued.setSendStatus("SENT");
+            outboxMapper.updateById(issued);
+        } finally {
+            InterceptorIgnoreHelper.clearIgnoreStrategy();
+        }
     }
 
     private WorkOrder createWorkOrder(String planQty) {

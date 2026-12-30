@@ -58,10 +58,12 @@ public class MaterialIssueController {
         return Result.ok();
     }
 
-    /** 红冲（退料）：回补批次、写 RETURN 谱系、推 ERP 反向入库 */
+    /**
+     * 红冲（退料）：回补批次、写 RETURN 谱系；M122 起自动判定要不要通知 ERP
+     * （原发料未过账的单只做本地红冲，回执里 erpNotified=false 并在 reason 说明）。
+     */
     @PostMapping("/{id}/reverse")
-    public Result<Void> reverse(@PathVariable Long id) {
-        service.reverse(id);
-        return Result.ok();
+    public Result<com.yichen.mes.execution.dto.MaterialIssueReverseResult> reverse(@PathVariable Long id) {
+        return Result.ok(service.reverse(id));
     }
 }

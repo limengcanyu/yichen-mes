@@ -7,6 +7,8 @@ import com.yichen.mes.execution.dto.OutboxRepushRequest;
 import com.yichen.mes.execution.dto.OutboxRepushResult;
 import com.yichen.mes.execution.dto.OutboxRetryRequest;
 import com.yichen.mes.execution.dto.OutboxRetryResult;
+import com.yichen.mes.execution.dto.OutboxRevokeRequest;
+import com.yichen.mes.execution.dto.OutboxRevokeResult;
 import com.yichen.mes.execution.dto.OutboxSummaryView;
 import com.yichen.mes.execution.service.OutboxOpsService;
 import lombok.RequiredArgsConstructor;
@@ -54,6 +56,18 @@ public class OutboxOpsController {
     @PostMapping("/retry")
     public Result<OutboxRetryResult> retryBatch(@RequestBody OutboxRetryRequest request) {
         return Result.ok(service.retryBatch(request.getIds()));
+    }
+
+    /**
+     * 撤销本地单据（M122）：把「ERP 从未记账的发料死信」对应的领料单本地红冲，事件归档为 IGNORED。
+     *
+     * <p>它与重推是两条互斥的出路：重推是「单是对的、链路坏了」；撤销是「单本身就是错的」。
+     * 超发的单重推一万次也还是超发，只能撤。
+     */
+    @PostMapping("/{id}/revoke-local")
+    public Result<OutboxRevokeResult> revokeLocal(@PathVariable Long id,
+                                                  @RequestBody(required = false) OutboxRevokeRequest request) {
+        return Result.ok(service.revokeLocal(id, request == null ? null : request.getReason()));
     }
 
     /** 一键重推死信（M110）：重置 + 同步投递一轮 + 回查结果 */

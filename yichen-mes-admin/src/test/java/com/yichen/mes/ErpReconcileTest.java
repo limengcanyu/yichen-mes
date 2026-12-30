@@ -401,6 +401,23 @@ class ErpReconcileTest extends PostgresIntegrationTest {
     }
 
     @Test
+    @DisplayName("M122 撤销本地单据：事件 IGNORED 判 OK，不打扰 ERP、不计入不一致")
+    void ignoredEventCountsAsOk() {
+        issue("MR-M122-1", "REVERSED", "WO-M122-1", "10", "0");
+        event("MR-M122-1", "MATERIAL_ISSUED", "IGNORED", "ERP 业务错误：发料数量超过应发数量（已本地撤销：错单作废）");
+
+        ErpReconcileResult result = service.reconcile(DAY, DAY, ISSUE, false);
+
+        ErpReconcileRow row = rowOf(result, "MR-M122-1");
+        assertEquals(ErpReconcileRow.OK, row.getDiffCode(),
+                "撤销本地单据的单据从未在 ERP 记账，不该被当成「ERP 丢了流水」");
+        assertEquals("IGNORED", row.getEventStatus(), "状态要如实显示 IGNORED，不能伪装成 SENT");
+        assertTrue(row.getDiffNote().contains("不参与比对"), row.getDiffNote());
+        assertTrue(port.calls.isEmpty(), "IGNORED 的单号不该送去 ERP 查流水");
+        assertEquals(0, result.getSummary().getDiffCount());
+    }
+
+    @Test
     @DisplayName("区间内没有单据：返回空结果且标记 ERP 可达，不发请求")
     void emptyRange() {
         ErpReconcileResult result = service.reconcile(DAY, DAY, null, true);

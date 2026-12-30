@@ -42,6 +42,16 @@ public class ErpReconcileService {
     private static final BigDecimal QTY_TOLERANCE = new BigDecimal("0.0001");
 
     private static final String STATUS_SENT = "SENT";
+
+    /**
+     * M122 第五态：撤销本地单据（本地红冲）后的事件归档态。
+     *
+     * <p>这类单据<strong>从未在 ERP 记账过</strong>，比对它等于拿「不存在的业务」对「不存在的流水」，
+     * 只会得到一排 ERP_TX_MISSING。正确口径是「单据已作废，不参与比对」——
+     * 所以事件全为 IGNORED 时直接判 OK，并在 eventStatus 上如实显示 IGNORED，
+     * 不能让用户从看板上以为「事件送达了但 ERP 丢了流水」。
+     */
+    private static final String STATUS_IGNORED = "IGNORED";
     private static final String STATUS_MISSING = "MISSING";
 
     private final ErpReconcileQueryMapper queryMapper;
@@ -155,7 +165,14 @@ public class ErpReconcileService {
         row.setMesAmount(doc.getMesAmount());
         row.setDocStatus(doc.getDocStatus());
 
-        // ---- 事件层 ----
+        // ---- 事件层：已撤销本地单据的单据不参与比对（M122）----
+        if (events != null && !events.isEmpty()
+                && events.stream().allMatch(e -> STATUS_IGNORED.equals(e.getSendStatus()))) {
+            row.setEventStatus(STATUS_IGNORED);
+            row.setDiffCode(ErpReconcileRow.OK);
+            row.setDiffNote("单据已撤销本地作废（ERP 从未记账），不参与比对");
+            return row;
+        }
         if (events == null || events.isEmpty()) {
             row.setEventStatus(STATUS_MISSING);
             return fail(row, ErpReconcileRow.EVENT_MISSING, "单据已过账，但库里没有对应的 Outbox 事件");
