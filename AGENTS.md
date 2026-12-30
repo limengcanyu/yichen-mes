@@ -765,3 +765,25 @@ ERP 侧 `V97` 在 `base_material` 加 `min_production_qty` / `production_roundin
 **前端回归**：`node e2e/m121-subcontract-return.mjs`（回仓库根跑）**10 OK / 0 FAIL**：`MAT-002 待发 0 · 可退 0`、委外表「已退（组件）」= 2、退料弹窗填 1 后只出 error（文案含「还可退 0」「已收货消耗」）无 success、退料台账条数不变、零接口错误。
 
 **重启踩到的自身问题**：`pkill -f "yichen-mes-admin-0.1.0-SNAPSHOT.jar"` 会**匹配到执行 pkill 的那个 bash 自己**（命令行里含同样的字符串），结果把自己杀了、旧进程仍在，接着「Port 18081 was already in use」而新进程退出、`/api/v1/health` 回 500 且日志仍在刷（是旧进程在写）。按端口杀才对：`P=$(lsof -tiTCP:18081 -sTCP:LISTEN); kill -9 $P`。
+
+## 27. M122 发料死信差额就地撤销：`reverse` 自动判据 + `IGNORED` 第五态（2026-12-30）
+
+**范围**：`MR202612290002`（7 件）/`MR202612290003`（10 件）都是 `SUBCONTRACT/SC202612-010` 发料单，`MATERIAL_ISSUED` 死在 ERP「发料数量超过应发数量」。**它们是真超发**：另一张单已把 `SC202612-010` 组件发满 10 件且全收（`issued 56.0810 / received 10`），所以 ERP 拒得没错，重推一万次也还是超发。这类「单据本身就是错单」的死信唯一出路是**承认它、本地红冲、别去烦 ERP**。设计文档 `docs/issue-reverse-local-design.md`（D1–D5 + §11 实测）。**无迁移**（`send_status varchar(16)` 无 CHECK，两仓版本不动：MES V63 / ERP V99）。
+
+**D1：红冲前先问「ERP 到底知不知道这张单」**。`MaterialIssueServiceImpl.reverse(id)` 改为查 `sys_outbox` 里 `doc_no=本单号 AND topic='MATERIAL_ISSUED'` 的最新一条，**只有 `SENT` 才走老口径推 `MATERIAL_RETURNED`**；`DEAD/FAILED/NEW/查不到` 一律只做本地红冲（回补批次、写 RETURN 谱系、置 `REVERSED`），不写任何 outbox。查不到也按「未过账」处理：**宁可 ERP 少一笔可人工补，也不要在 ERP 凭空多出一笔入库（账更难修）**。返回 `MaterialIssueReverseResult{erpNotified, reason}`，页面能直接说清这次红冲有没有通知 ERP。
+
+**D2/D3：撤销入口与第五态**。`POST /api/v1/execution/outbox/{id}/revoke-local`（body `{reason}`，必填）→ 以 payload 的 `issueDocNo` 找领料单 → `reverseLocal(id, reason)`（强制不通知 ERP）→ 事件置 **`IGNORED`**（`last_error` 保留原错 + 追加「已本地撤销：<原因>」，`remark` 记原因，`next_retry_at` 必须显式清 null——`updateById` 跳 null，见坑 37）。守卫：非 `MATERIAL_ISSUED` 主题 / 已 `SENT` / 已 `IGNORED` → `30048 OUTBOX_REVOKE_REJECTED`；领料单非 `ISSUED` → `30002`；已有退料记录 → `30035`（与红冲同守卫）。`summary` 单列 `ignored`、不计待处理；调度器与 `repush` 选集**不含** `IGNORED`（`MaterialIssueReverseLocalTest.N8` 锁）。
+
+**D4**：本期只放开 `MATERIAL_ISSUED`。`MATERIAL_RETURNED` / `WO_COMPLETED` 撤销各需另一套补偿链（撤回退货单 / 撤回完工），一律 `30048`。
+
+**最容易被漏的读口：M106 对账看板**。第一次真机核对 `diffCount` 仍是 13——`EVENT_PENDING 3→1` 的同时 `ERP_TX_MISSING 4→6`。根因 `ErpReconcileService.worstEventStatus` 只认 `DEAD/FAILED/NEW`，**其余一律 fallback 成 `SENT`**，于是两张「从未送 ERP」的单被当成「送达了但 ERP 丢了流水」。修法：`judge` 事件层之前加一支「事件全 `IGNORED` → 已本地作废、不参与比对、判 `OK`」，`eventStatus` 如实显示 `IGNORED`。修后 `diffCount 13→11`、`okCount 33→35`。**判据：给状态机加一态时，把所有按 `send_status` 分支的读口列一遍（调度器 / 重推选集 / summary / 对账看板 / 缺口台账），`xxxOrDefault(成功)` 的写法加新态就会静默说谎。**
+
+**下游口径自动收敛（不用改代码）**：成本缺口台账 `GAP_WHERE` 与对账 MES 侧都靠 `h.status='ISSUED'`，红冲成 `REVERSED` 后两处自动退出——撤销两条后缺口各 0 行。
+
+**测试**：`MaterialIssueReverseLocalTest` 11 例（N1 DEAD 只本地 / N2 SENT 老行为 + `scene` 保留 / N3 委外 DEAD 只本地 / N4 撤销 happy path 四项留痕 / N5 已 SENT 拒 / N6 异主题拒 / N7 有退料拒且事件不动 / N8 撤销后不被重推捞回 + 重复撤销拒 / N9 退出缺口台账 / N10 退出已发合计 / N11 见 `ErpReconcileTest`）；`MaterialIssueFlowTest` 按新口径改写两条（`reverseAfterIssuedSyncedWritesOutbox` 先置 `SENT`、新增 `reverseUnsyncedIssueStaysLocal`）；`ErpReconcileTest.ignoredEventCountsAsOk`（21 例）。回归 156 例全绿。反向验证实红后恢复（无 `if (false)` 残留）：判据恒 `return true` → N1/N3 红；删 topic 校验 → N6 红；`repush` 选集加 `IGNORED` → N8 红。
+
+**真机数据**：撤销两条后 `summary.ignored=2 / dead=1`（剩 `MB202612170002`，倒冲批次不存在，留 M123）；领料单与行 `REVERSED` + `reverse_time`；`MATERIAL_RETURNED` 事件 **0 条**；ERP `inv_transaction 607 / fin_voucher 632` **前后一致**、`SC202612-010` 组件不变；对账看板 `diffCount 13→11`。
+
+**前端回归**：`node e2e/m122-outbox-revoke-local.mjs`（回仓库根跑）**16 OK / 0 FAIL**：五张卡（已撤销=2、死信=1）、主题表「已撤销」列、状态下拉含「已撤销」且筛出 2 行、IGNORED 行无撤销按钮、弹窗三件事文案、空原因被拦且不发请求、取消后数据未动。反向验证：把 `card-ignored` 的 `card-value` 改成 `0` → 第 2 条实红。
+
+**e2e 两个自身坑**：① 登录按钮文案是「**登 录**」（中间空格，美化后的排版），`filter({hasText:/登录/})` 永远匹配不到，用 `button.submit`；② 断言「IGNORED 行没有撤销按钮」**不能按行文本**判断——撤销原因本身会写进 `last_error`（「…已本地撤销：…撤销本地单据」），必须数行内按钮。

@@ -22,6 +22,12 @@
         <div class="card-value">{{ summary.total.sent }}</div>
         <div class="card-hint">历史累计</div>
       </div>
+      <!-- M122 第五态：撤销本地单据后归档在这里，不是「待处理」，不该混进上面三个数 -->
+      <div class="card card-ignored">
+        <div class="card-label">已撤销（本地作废）</div>
+        <div class="card-value">{{ summary.total.ignored }}</div>
+        <div class="card-hint">错单已红冲，不再重推</div>
+      </div>
     </div>
 
     <!-- 主题透视：点一行即按该主题筛选下面的明细 -->
@@ -37,6 +43,7 @@
         <el-table-column prop="failed" label="失败" width="80" />
         <el-table-column prop="pending" label="待投" width="80" />
         <el-table-column prop="sent" label="已投" width="80" />
+        <el-table-column prop="ignored" label="已撤销" width="86" />
         <el-table-column prop="earliestDeadTime" label="最早死信" min-width="180">
           <template #default="{ row }">{{ row.earliestDeadTime ? formatDateTime(row.earliestDeadTime) + '（' + ageOf(row.earliestDeadTime) + '）' : '-' }}</template>
         </el-table-column>
@@ -98,10 +105,11 @@
       <el-table-column prop="createdTime" label="创建时间" width="166" show-overflow-tooltip>
         <template #default="{ row }">{{ formatDateTime(row.createdTime) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="120" fixed="right" class-name="col-actions">
+      <el-table-column label="操作" width="200" fixed="right" class-name="col-actions">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
           <el-button v-if="canRetry(row)" link type="warning" @click="handleRetry(row)">重投</el-button>
+          <el-button v-if="canRevoke(row)" link type="danger" @click="handleRevoke(row)">撤销本地单据</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -148,7 +156,9 @@ const statusOptions = [
   { value: 'NEW', label: '待投递' },
   { value: 'SENT', label: '已投递' },
   { value: 'FAILED', label: '投递失败' },
-  { value: 'DEAD', label: '已终止' }
+  { value: 'DEAD', label: '已终止' },
+  // M122 第五态：撤销本地单据后的事件归档态（不可重投，也不再进待处理计数）
+  { value: 'IGNORED', label: '已撤销' }
 ]
 
 /**
@@ -171,7 +181,10 @@ const selected = ref<any[]>([])
 const detailVisible = ref(false)
 const detail = ref<any>(null)
 const topicOptions = ref<string[]>([...KNOWN_TOPICS])
-const summary = ref<OutboxSummary>({ total: { dead: 0, failed: 0, pending: 0, sent: 0 }, topics: [] })
+const summary = ref<OutboxSummary>({
+  total: { dead: 0, failed: 0, pending: 0, sent: 0, ignored: 0 },
+  topics: []
+})
 const repushResult = ref<OutboxRepushResult | null>(null)
 
 /** 当前筛选范围内的死信数：选了主题就按主题算，否则全量 */
@@ -210,8 +223,17 @@ function canRetry(row: any) {
   return row.sendStatus === 'FAILED' || row.sendStatus === 'DEAD'
 }
 
+/**
+ * 「撤销本地单据」只对「ERP 从未记账的发料事件」开放（M122）。
+ * 已 SENT 说明 ERP 已记账——要撤必须走退货链路，这里不能给入口；
+ * 主题限定 MATERIAL_ISSUED：WO_COMPLETED / MATERIAL_RETURNED 撤销需要另一套补偿链。
+ */
+function canRevoke(row: any) {
+  return row.topic === 'MATERIAL_ISSUED' && ['NEW', 'FAILED', 'DEAD'].includes(row.sendStatus)
+}
+
 function statusType(value: string) {
-  return ({ SENT: 'success', FAILED: 'warning', DEAD: 'danger', NEW: 'info' } as any)[value] || 'info'
+  return ({ SENT: 'success', FAILED: 'warning', DEAD: 'danger', IGNORED: 'info', NEW: 'info' } as any)[value] || 'info'
 }
 
 function statusLabel(value: string) {
@@ -228,14 +250,16 @@ async function loadSummary() {
       dead: num(raw.total?.dead),
       failed: num(raw.total?.failed),
       pending: num(raw.total?.pending),
-      sent: num(raw.total?.sent)
+      sent: num(raw.total?.sent),
+      ignored: num(raw.total?.ignored)
     },
     topics: (raw.topics || []).map((t) => ({
       ...t,
       dead: num(t.dead),
       failed: num(t.failed),
       pending: num(t.pending),
-      sent: num(t.sent)
+      sent: num(t.sent),
+      ignored: num(t.ignored)
     }))
   }
   summary.value = data
@@ -300,6 +324,33 @@ async function handleRetry(row: any) {
   }
   await outboxApi.retry(row.id)
   ElMessage.success('已重置为待投递')
+  await Promise.all([loadSummary(), load()])
+}
+
+/**
+ * 撤销本地单据（M122）：本质是「承认这张单是错的」，所以必须先让运维确认一遍后果——
+ * 本地红冲、事件归档、ERP 一分不动，也不可回退（要补只能重开单）。
+ */
+async function handleRevoke(row: any) {
+  let reason = ''
+  try {
+    const input = await ElMessageBox.prompt(
+      `确认撤销 ${row.docNo || row.id} 的本地单据？\n` +
+        '将：① 领料单红冲为 REVERSED（撤单据与已发口径）② 事件归档为「已撤销」③ 不向 ERP 推送任何单据。\n' +
+        '适用于「这张单本身就是错单」（如超发被 ERP 拒）；ERP 已记账的单不在此列。',
+      '撤销本地单据',
+      {
+        type: 'warning',
+        inputPlaceholder: '撤销原因（必填，会记入事件与领料单备注）',
+        inputValidator: (v: string) => (v && v.trim() ? true : '撤销原因必填')
+      }
+    )
+    reason = (input as any).value
+  } catch {
+    return
+  }
+  const data = (await outboxApi.revokeLocal(row.id, reason.trim())) as any
+  ElMessage.success(`已撤销本地单据：${data.issueDocNo}`)
   await Promise.all([loadSummary(), load()])
 }
 
@@ -387,6 +438,10 @@ onMounted(async () => {
 .card-sent {
   border-color: #67c23a;
   background: #f0f9eb;
+}
+.card-ignored {
+  border-color: #909399;
+  background: #f4f4f5;
 }
 .card-label {
   font-size: 13px;
