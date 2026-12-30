@@ -22,6 +22,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * MATERIAL_ISSUED → ERP 领料出库。
@@ -112,8 +113,10 @@ public class MaterialIssueHandler {
     /**
      * M119 委外发料：整单一次提交给 ERP，幂等键 {@code MSI:领料单号}。
      *
-     * <p>成本回写留给 M120（收货与成本回写）：ERP 委外发料只回「本次成本合计」，
-     * 不分行；按行硬摊会把尾差摊到某一行上，等收货后按实际成本一次回写更准。</p>
+     * <p>成本回写：M119 时 ERP 只回整单合计，MES 无法按行落账（硬摊有尾差），于是留了「等收货再回写」——
+     * 但 M120 只做了收货，这条没落地，委外发料的 {@code issued_cost_amount} 一直是 0，
+     * 表现为「退了 2 件有成本、发了 6 件没成本」。M124 起 ERP 回执带 {@code lines[]}（行成本本就存在库里），
+     * 这里按请求顺序逐行落账；行数对不齐时整批不回写、只留痕，交给回填接口按单号补。</p>
      */
     private String handleSubcontract(MaterialIssuedPayload payload) {
         if (!StringUtils.hasText(payload.getSubcontractNo())) {
@@ -137,6 +140,8 @@ public class MaterialIssueHandler {
         }
         ErpSubcontractIssueRequest request = new ErpSubcontractIssueRequest();
         request.setIdempotencyKey("MSI:" + payload.getIssueDocNo());
+        // M124：对方单号随单提交，ERP 落 pur_subcontract_issue.external_no，回填与对账靠它精确匹配
+        request.setExternalNo(payload.getIssueDocNo());
         request.setIssueDate(LocalDate.now());
         request.setLines(lines);
 
@@ -144,9 +149,72 @@ public class MaterialIssueHandler {
         log.info("委外发料单 {} → ERP 委外单 {} 发料成功：发料单号 {}，{} 行，成本 {}",
                 payload.getIssueDocNo(), payload.getSubcontractNo(), response.getIssueNo(),
                 response.getPostedLines(), response.getTotalCostAmount());
+        applySubcontractCosts(payload, response);
         return "issueNo=" + response.getIssueNo() + "，postedLines=" + response.getPostedLines()
                 + "，cost=" + response.getTotalCostAmount()
                 + (response.isIdempotent() ? "（幂等命中）" : "");
+    }
+
+    /**
+     * M124 委外发料成本按行落账。
+     *
+     * <p>对齐方式：ERP 过账时按请求顺序编 {@code lineNo} 1..N，所以用<b>下标</b>对齐
+     * （两边行号体系不同，按 {@code lineNo} 硬配会串行）。两道防线：</p>
+     * <ul>
+     *   <li>行数不等 → 整批不回写，逐行留痕「ERP 回 N 行 / 请求 M 行」；</li>
+     *   <li>找不到领料行 → 跳过该行、其余照写（宁可少一行也不写错行）。</li>
+     * </ul>
+     * <p>不抛异常：库存与凭证已在 ERP 落账，这里失败只该留痕，不该把事件重试到 DEAD。</p>
+     */
+    private void applySubcontractCosts(MaterialIssuedPayload payload, ErpSubcontractIssueResponse response) {
+        List<ErpSubcontractIssueResponse.IssueLine> erpLines = response.getLines();
+        List<MaterialIssuedPayload.Line> mesLines = payload.getLines();
+        if (erpLines == null || erpLines.isEmpty()) {
+            log.warn("[M124] 委外发料单 {} 的 ERP 回执没有行成本（cost={}），成本留待回填",
+                    payload.getIssueDocNo(), response.getTotalCostAmount());
+            markPending(mesLines, "ERP 回执未回行成本，成本留待回填");
+            return;
+        }
+        if (erpLines.size() != mesLines.size()) {
+            log.warn("[M124] 委外发料单 {} 行数不一致（ERP {} / MES {}），整批不回写，留待回填",
+                    payload.getIssueDocNo(), erpLines.size(), mesLines.size());
+            markPending(mesLines, "ERP 回 " + erpLines.size() + " 行 / MES " + mesLines.size()
+                    + " 行，成本留待回填");
+            return;
+        }
+        int applied = 0;
+        for (int i = 0; i < mesLines.size(); i++) {
+            MaterialIssuedPayload.Line mesLine = mesLines.get(i);
+            ErpSubcontractIssueResponse.IssueLine erpLine = erpLines.get(i);
+            Long lineId = mesLine.getIssueLineId() != null
+                    ? mesLine.getIssueLineId()
+                    : costRecorder.resolveIssueLineId(payload.getIssueDocNo(), mesLine.getLineNo());
+            if (lineId == null) {
+                log.warn("[M124] 委外发料单 {} 行 {} 找不到领料行，该行成本未回写：cost={}",
+                        payload.getIssueDocNo(), mesLine.getLineNo(), erpLine.getCostAmount());
+                continue;
+            }
+            costRecorder.recordIssuedCost(lineId, erpLine.getCostAmount());
+            applied++;
+        }
+        log.info("[M124] 委外发料单 {} 成本按行回写：{}/{} 行，合计 {}",
+                payload.getIssueDocNo(), applied, mesLines.size(),
+                erpLines.stream().map(ErpSubcontractIssueResponse.IssueLine::getCostAmount)
+                        .filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add));
+    }
+
+    /** 逐行留痕（找不到行 id 的跳过——没有 id 就没法写 remark） */
+    private void markPending(List<MaterialIssuedPayload.Line> mesLines, String note) {
+        for (MaterialIssuedPayload.Line line : mesLines) {
+            if (line.getIssueLineId() == null) {
+                continue;
+            }
+            try {
+                costRecorder.markCostPending(line.getIssueLineId(), note);
+            } catch (Exception e) {
+                log.warn("[M124] 留痕失败（不影响投递）：lineId={}, note={}", line.getIssueLineId(), note, e);
+            }
+        }
     }
 
     /**

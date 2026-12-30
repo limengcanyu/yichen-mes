@@ -21,6 +21,7 @@ import com.yichen.mes.openapi.dto.ErpSerialDto;
 import com.yichen.mes.openapi.dto.ErpStockDto;
 import com.yichen.mes.openapi.dto.ErpSubcontractIssueRequest;
 import com.yichen.mes.openapi.dto.ErpSubcontractIssueResponse;
+import com.yichen.mes.openapi.dto.ErpSubcontractIssueView;
 import com.yichen.mes.openapi.dto.ErpSubcontractReceiptRequest;
 import com.yichen.mes.openapi.dto.ErpSubcontractReceiptResponse;
 import com.yichen.mes.openapi.dto.ErpSubcontractReturnRequest;
@@ -279,8 +280,7 @@ public class ErpOpenApiClient {
     }
 
     /** M119 按 externalNo 查委外单（含组件待发量）。查不到返回空列表，不抛错 */
-    public List<ErpSubcontractStatusDto> fetchSubcontracts(List<String> externalNos) {
-        if (externalNos == null || externalNos.isEmpty()) {
+    public List<ErpSubcontractStatusDto> fetchSubcontracts(List<String> externalNos) {        if (externalNos == null || externalNos.isEmpty()) {
             return List.of();
         }
         Map<String, String> query = new LinkedHashMap<>();
@@ -294,6 +294,30 @@ public class ErpOpenApiClient {
                     .constructCollectionType(List.class, ErpSubcontractStatusDto.class));
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 委外单查询响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * M124 委外发料单明细：按委外单号取该单全部发料单 + 行成本。
+     *
+     * <p>回填用。查不到或 ERP 返回空都返回空列表，不抛错——回填是「有则补、无则记未匹配」，
+     * 不该因为一张委外单没有发料单就让整批回填失败。</p>
+     */
+    public List<ErpSubcontractIssueView> fetchSubcontractIssues(String bizNo) {
+        if (!StringUtils.hasText(bizNo)) {
+            return List.of();
+        }
+        String path = SUBCONTRACTS_PATH + "/" + URLEncoder.encode(bizNo, StandardCharsets.UTF_8)
+                + SUBCONTRACT_ISSUES_SUFFIX;
+        JsonNode data = get(path, new LinkedHashMap<>());
+        if (data == null || data.isNull() || !data.isArray()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, ErpSubcontractIssueView.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 委外发料单查询响应解析失败：" + e.getMessage(), false);
         }
     }
 

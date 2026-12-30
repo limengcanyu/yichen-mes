@@ -29,6 +29,8 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.HashSet;
 
 /**
  * 成本历史回填：领料侧按 ERP 流水取成本（M21-B），退料侧按「原领料单价 × 累计退量」重算（M109）。
@@ -103,12 +105,27 @@ public class MaterialCostBackfillService {
         }
 
         if (!issueDocs.isEmpty()) {
+            Set<String> claimedIssueDocs = new HashSet<>();
             List<ErpCostDto> costs = client.fetchCosts(issueDocs);
             Map<String, List<ErpCostDto>> byBizNo = new HashMap<>();
             for (ErpCostDto c : costs) {
                 byBizNo.computeIfAbsent(c.getBizNo(), k -> new ArrayList<>()).add(c);
             }
             for (String docNo : issueDocs) {
+                // M124：委外发料不走库存流水取成本——ERP 流水的 bizNo 是发料单号（SCL），
+                // 不是 MES 领料单号（MR），照流水查必然落空（真机 5 条委外行一直显示「缺成本」就是这个原因）。
+                // 改按委外单号取发料单，再用 external_no 与 MES 单号精确匹配。
+                MaterialIssue issue = issueMapper.selectOne(Wrappers.<MaterialIssue>lambdaQuery()
+                        .eq(MaterialIssue::getDocNo, docNo).last("LIMIT 1"));
+                if (issue != null && MaterialIssue.SCENE_SUBCONTRACT.equals(issue.getIssueScene())) {
+                    int subPriced = backfillSubcontract(issue, result, claimedIssueDocs);
+                    if (subPriced > 0) {
+                        result.setPriced(result.getPriced() + subPriced);
+                    } else {
+                        result.getMissing().add(docNo);
+                    }
+                    continue;
+                }
                 List<ErpCostDto> rows = byBizNo.get(docNo);
                 if (rows == null || rows.isEmpty()) {
                     result.getMissing().add(docNo);
@@ -125,6 +142,140 @@ public class MaterialCostBackfillService {
             result.setPriced(result.getPriced() + corrected);
         }
         return result;
+    }
+
+    /**
+     * 委外发料成本回填（M124）。
+     *
+     * <p>取数口径：调 ERP {@code GET /purchase/subcontracts/{bizNo}/issues} 拿该委外单全部发料单，
+     * 再用 {@code externalNo == MES 领料单号} 精确匹配。M124 之前的老发料单没有 {@code externalNo}，
+     * 只能计入 missing——<b>不按物料 + 数量 + 日期猜</b>，同一个委外单名下多张单时猜必然错配。</p>
+     *
+     * <p>行级对齐用下标：ERP 按请求顺序编 {@code lineNo} 1..N，与 MES 提交顺序一致；
+     * 行数不等时整单放弃（写错行比不写更糟）。</p>
+     */
+    private int backfillSubcontract(MaterialIssue issue, Result result, Set<String> claimed) {
+        if (!StringUtils.hasText(issue.getSubcontractNo())) {
+            log.warn("[M124] 委外领料单 {} 缺少委外单号，无法回填", issue.getDocNo());
+            return 0;
+        }
+        List<com.yichen.mes.openapi.dto.ErpSubcontractIssueView> erpIssues =
+                client.fetchSubcontractIssues(issue.getSubcontractNo());
+        List<MaterialIssueLine> lines = issueLineMapper.selectList(Wrappers.<MaterialIssueLine>lambdaQuery()
+                .eq(MaterialIssueLine::getIssueId, issue.getId())
+                .orderByAsc(MaterialIssueLine::getLineNo));
+        com.yichen.mes.openapi.dto.ErpSubcontractIssueView matched = null;
+        for (com.yichen.mes.openapi.dto.ErpSubcontractIssueView view : erpIssues) {
+            if (issue.getDocNo().equals(view.getExternalNo())) {
+                matched = view;
+                break;
+            }
+        }
+        if (matched == null) {
+            // M124 之前落库的发料单 external_no 全为空（真机 15 张全是空），只认 externalNo
+            // 等于「历史缺口永远补不上」。退一步按「行指纹」在同一委外单范围内找：行数一致 +
+            // 每行数量一致 + 两边都有物料编码时编码一致。**唯一命中才写**，0 个或多个候选一律放弃
+            // ——同一委外单里出现两张同指纹的 MES 单时，猜哪张都会把金额挂错。
+            matched = matchByFingerprint(issue, lines, erpIssues, claimed);
+            if (matched != null) {
+                log.info("[M124] 委外领料单 {} 无 external_no，按行指纹唯一命中 ERP 发料单 {}",
+                        issue.getDocNo(), matched.getDocNo());
+            }
+        }
+        if (matched == null || matched.getLines() == null || matched.getLines().isEmpty()) {
+            log.warn("[M124] 委外领料单 {} 在 ERP 委外单 {} 名下没有可唯一对应的发料单（共 {} 张），无法回填",
+                    issue.getDocNo(), issue.getSubcontractNo(), erpIssues.size());
+            return 0;
+        }
+        if (claimed != null) {
+            claimed.add(matched.getDocNo());
+        }
+        if (lines.size() != matched.getLines().size()) {
+            log.warn("[M124] 委外领料单 {} 行数不一致（MES {} / ERP {}），整单不回写",
+                    issue.getDocNo(), lines.size(), matched.getLines().size());
+            return 0;
+        }
+        int priced = 0;
+        for (int i = 0; i < lines.size(); i++) {
+            MaterialIssueLine line = lines.get(i);
+            BigDecimal amount = matched.getLines().get(i).getCostAmount();
+            if (amount == null || amount.signum() == 0) {
+                continue;
+            }
+            if (line.getIssuedCostAmount() != null && line.getIssuedCostAmount().signum() > 0) {
+                // 已回写的不覆盖：人工修正过的值不该被回填冲掉（覆盖写只用于「从 0 补上」）
+                if (line.getIssuedCostAmount().compareTo(amount) == 0) {
+                    result.setSkipped(result.getSkipped() + 1);
+                }
+                continue;
+            }
+            issueLineMapper.setIssuedCost(line.getId(), amount);
+            priced++;
+        }
+        log.info("[M124] 委外领料单 {} ← ERP {} 回填成本：{}/{} 行",
+                issue.getDocNo(), matched.getDocNo(), priced, lines.size());
+        return priced;
+    }
+
+    /**
+     * 无 {@code externalNo} 时的回退匹配：在同一委外单的发料单里按「行指纹」找唯一候选。
+     *
+     * <p>指纹 = 行数相同 + 按顺序每行数量相同 + 两边都有物料编码时逐行编码相同。
+     * 物料 id 不参与比较：MES 与 ERP 的 materialId 是两套编号（同一个物料两边 id 不同），
+     * 拿 id 比必然全不匹配。已被本轮认领过的 ERP 单、以及已经带 externalNo（属于别的 MES 单）
+     * 的发料单都不参与，避免一张 ERP 单被两张 MES 单各写一次。</p>
+     */
+    private com.yichen.mes.openapi.dto.ErpSubcontractIssueView matchByFingerprint(
+            MaterialIssue issue, List<MaterialIssueLine> lines,
+            List<com.yichen.mes.openapi.dto.ErpSubcontractIssueView> erpIssues, Set<String> claimed) {
+        if (lines.isEmpty()) {
+            return null;
+        }
+        List<com.yichen.mes.openapi.dto.ErpSubcontractIssueView> candidates = new ArrayList<>();
+        for (com.yichen.mes.openapi.dto.ErpSubcontractIssueView view : erpIssues) {
+            if (view.getLines() == null || view.getLines().isEmpty()) {
+                continue;
+            }
+            if (StringUtils.hasText(view.getExternalNo())) {
+                continue;
+            }
+            if (claimed != null && claimed.contains(view.getDocNo())) {
+                continue;
+            }
+            if (!sameFingerprint(lines, view.getLines())) {
+                continue;
+            }
+            candidates.add(view);
+        }
+        if (candidates.size() == 1) {
+            return candidates.get(0);
+        }
+        if (candidates.size() > 1) {
+            log.warn("[M124] 委外领料单 {} 在 ERP 委外单 {} 名下有 {} 张同指纹发料单（{}），无法唯一对应，整单不回写",
+                    issue.getDocNo(), issue.getSubcontractNo(), candidates.size(),
+                    candidates.stream().map(com.yichen.mes.openapi.dto.ErpSubcontractIssueView::getDocNo).toList());
+        }
+        return null;
+    }
+
+    private boolean sameFingerprint(List<MaterialIssueLine> lines,
+                                    List<com.yichen.mes.openapi.dto.ErpSubcontractIssueView.Line> erpLines) {
+        if (lines.size() != erpLines.size()) {
+            return false;
+        }
+        for (int i = 0; i < lines.size(); i++) {
+            MaterialIssueLine line = lines.get(i);
+            com.yichen.mes.openapi.dto.ErpSubcontractIssueView.Line erpLine = erpLines.get(i);
+            if (line.getIssueQty() == null || erpLine.getQuantity() == null
+                    || line.getIssueQty().compareTo(erpLine.getQuantity()) != 0) {
+                return false;
+            }
+            if (StringUtils.hasText(line.getMaterialCode()) && StringUtils.hasText(erpLine.getMaterialCode())
+                    && !line.getMaterialCode().equals(erpLine.getMaterialCode())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

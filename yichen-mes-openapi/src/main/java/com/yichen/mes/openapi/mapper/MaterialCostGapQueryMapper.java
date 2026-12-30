@@ -56,6 +56,7 @@ public interface MaterialCostGapQueryMapper {
                    l.issue_qty AS issueQty, l.returned_qty AS returnedQty,
                    l.issued_cost_amount AS issuedCostAmount, h.issue_time AS issueTime,
                    l.returned_cost_amount AS returnedCostAmount,
+                   h.subcontract_no AS subcontractNo,
                    CASE WHEN COALESCE(l.issued_cost_amount, 0) = 0 THEN 'ISSUE' ELSE 'RETURN' END AS gapType,
                    CASE WHEN COALESCE(l.issued_cost_amount, 0) = 0 THEN NULL
                         ELSE

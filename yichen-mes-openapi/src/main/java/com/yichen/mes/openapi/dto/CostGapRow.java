@@ -51,6 +51,17 @@ public class CostGapRow {
     private String eventState;
 
     /**
+     * 缺口原因（M124）：{@code EVENT_FAILED} = 事件没投成功（ERP 压根没收到，处置是重推）；
+     * {@code COST_MISSING} = 事件已成功但金额仍为 0（处置是「一键补齐」按单号回填）；
+     * {@code LEGACY_NO_LINE_COST} = 事件成功、缺口来自 M121 前「退货回执没有行成本」的历史单（只展示）。
+     * 由 service 回填，前端据此决定按钮可用性——三种原因的动作完全不同，混成一条会让人点错。
+     */
+    private String gapReason;
+
+    /** 委外单号（M124）：非空即委外发料，补齐走「按委外单 + external_no 匹配」通道 */
+    private String subcontractNo;
+
+    /**
      * 该单号「最差那条事件」的失败原因（M108）：重推后仍失败时，用户靠它判断该补库存还是改主数据。
      * 无事件或从未失败时为空。
      */

@@ -203,7 +203,8 @@
                 <el-tag v-for="c in row.components" :key="c.materialId" size="small"
                         :type="Number(c.pendingQty) > 0 ? 'warning' : 'success'">
                   {{ c.materialCode || c.materialId }} 待发 {{ c.pendingQty }}<template
-                    v-if="c.returnableQty != null"> · 可退 {{ num(c.returnableQty) }}</template>
+                    v-if="c.returnableQty != null"> · 可退 {{ num(c.returnableQty) }}</template><template
+                    v-if="c.issuedAmount != null"> · 已发 ¥{{ money(c.issuedAmount) }}</template>
                 </el-tag>
               </span>
             </template>

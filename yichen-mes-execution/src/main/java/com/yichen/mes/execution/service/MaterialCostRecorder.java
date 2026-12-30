@@ -71,6 +71,19 @@ public class MaterialCostRecorder {
                 truncate("[M111] 批次按 ERP 校准：" + mesBatchNo + " → " + batches, REMARK_NOTE_MAX));
     }
 
+    /**
+     * M124：成本没回写成时留痕（行数不一致、ERP 未回行明细）。
+     *
+     * <p>为什么不直接抛：库存与凭证已经在 ERP 落账，回执少一段明细不该把事件重试到 DEAD。
+     * 留痕让缺口台账「原因」列能说清是「ERP 没给行成本」而不是「事件没成功」。</p>
+     */
+    public void markCostPending(Long issueLineId, String note) {
+        if (issueLineId == null || !StringUtils.hasText(note)) {
+            return;
+        }
+        issueLineMapper.appendRemark(issueLineId, truncate("[M124] " + note, REMARK_NOTE_MAX));
+    }
+
     private String truncate(String value, int max) {
         return value.length() <= max ? value : value.substring(0, max);
     }

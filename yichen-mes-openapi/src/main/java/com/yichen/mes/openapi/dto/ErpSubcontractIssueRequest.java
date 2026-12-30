@@ -18,6 +18,12 @@ public class ErpSubcontractIssueRequest {
 
     private String idempotencyKey;
 
+    /**
+     * 对方单号（M124）：MES 领料单号。ERP 落到 {@code pur_subcontract_issue.external_no}，
+     * 是「按单号回填成本 / 对账」的唯一精确键——不传只能靠物料+数量+日期猜，同委外单多张时会错配。
+     */
+    private String externalNo;
+
     private LocalDate issueDate;
 
     private List<Line> lines = new ArrayList<>();

@@ -208,7 +208,26 @@ public class MaterialCostGapService {
         for (CostGapRow row : rows) {
             row.setEventState(stateByDoc.getOrDefault(row.getIssueDocNo(), STATE_NONE));
             row.setEventError(errorByDoc.get(row.getIssueDocNo()));
+            row.setGapReason(reasonOf(row));
         }
+    }
+
+    /**
+     * 缺口原因（M124）：把「事件没成功」和「事件成功但成本没回写」分开。
+     *
+     * <p>两者处置完全不同——前者重推（{@code cost-gaps/repush}），后者回填（{@code cost-gaps/backfill}）。
+     * 混成一条「缺成本」会让用户对着「ERP 没收到」的单点「回填」，点了也没用。
+     * 第三类 {@code LEGACY_NO_LINE_COST} 是 M121 前退货回执没有行成本的既成事实，只展示不提供动作。</p>
+     */
+    private static String reasonOf(CostGapRow row) {
+        if (!STATE_SENT.equals(row.getEventState())) {
+            return "EVENT_FAILED";
+        }
+        if (!"RETURN".equals(row.getGapType())) {
+            return "COST_MISSING";
+        }
+        // 退货类：事件成功且发料成本已知，缺口只可能来自「退货回执当时没有行成本」（M121 之前）
+        return "LEGACY_NO_LINE_COST";
     }
 
     private static String toState(String sendStatus) {

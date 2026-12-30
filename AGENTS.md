@@ -811,3 +811,28 @@ ERP 侧 `V97` 在 `base_material` 加 `min_production_qty` / `production_roundin
 **前端**：`BatchTrace.vue` 加「ERP 桶」列（`YES` 绿 / `NO` 红 / `UNKNOWN` 灰 + tooltip）、状态下拉「已停用」、`erpBucket` 与 `keyword` 筛选、「与 ERP 核对」按钮（多物料逐个调、汇总一条 warning）、停用弹窗（三件事文案）；`MaterialIssue.vue` 选批下拉 `:disabled="erpBucket==='NO'"` + 「⛔ ERP 无桶，不可发料」。
 
 **e2e 三个自身坑**：① 领料表单是 **`el-drawer` 不是 `el-dialog`**（`新建领料单` 按钮打开的是 70% 宽抽屉）；② Element Plus 新版**把 placeholder 渲染到 `.el-select__placeholder` 的 span，input 的 `placeholder` 属性是空**，`input[placeholder="搜编码 / 名称"]` 永远匹配不到；③ 抽屉里还有别的 `el-select`（工单、隐藏占位），按文字 `hasText` 过滤也不稳——**按表格列序号定位**（`td.nth(5)` = 批次/序列号）最可靠。
+
+## 29. M124 委外发料成本按行回写 + 历史指纹回填 + 缺口原因三态（2026-12-30）
+
+**范围**：缺口台账 5 条 `ISSUE` 全是委外发料、`issued_cost_amount = 0`。三个叠加事实：① `MaterialIssueHandler#handleSubcontract` 整单提交后**一行成本都没写**（原注释「成本回写留给 M120」从未落地）；② 原注释「ERP 只回整单合计不分行」是**MES 客户端自己的取舍**，ERP 的 `pur_subcontract_issue_item` 一直有 `cost_amount/unit_cost`；③ `pur_subcontract_issue` **没有 `external_no`**，历史行无法按单号回指。真机曾「退了比发的还值钱」（发 6 件 `issuedCost=0`、退 2 件 `returnedCost=11.2162`）。设计 `docs/subcontract-issue-cost-design.md`（D1–D9）；ERP 迁移 **V100**；MES 无迁移。
+
+**D1/D2/D3**：ERP 发料单落 `external_no`（全局唯一部分索引，不带 subcontract 维度）+ 写响应补 `lines[]`（读已落库行成本，零重算）；MES **按下标对齐**回写（两边行号体系不同，按 `lineNo` 硬配会串行），行数不等整批跳过并留痕，找不到行跳过该行不抛异常。
+
+**D4 实施时被推翻的初版**：原设计要新增 `POST /execution/issues/cost-backfill`，落地改成**复用 M107 既有 `POST /execution/issues/cost-gaps/backfill`**（同一动作不开两个入口，坑 62）。内部加 `backfillSubcontract(issue, result, claimed)` 分支。
+
+**D8 历史回填的真机现实（本条最值得记）**：只认 `externalNo` 在真机上**完全无效**——15 张历史发料单 `external_no` 全为 `null`（`SC202612-001`~`015`），首轮 3 张单直接 `missingDocs=[MR202612290001]`。补 `matchByFingerprint` 回退：候选限定**同一委外单名下**，排除已带 `externalNo`（属别的 MES 单）和本次调用已认领的（`Set<String> claimedIssueDocs`），指纹 = **行数相同 + 逐行数量相同 + 两边都有 `materialCode` 时编码相同**，**唯一命中才写**（0 或多个候选一律放弃），**物料 id 不参与比较**（MES 与 ERP 两套 materialId，见 user 偏好）。真机 3 张唯一命中补齐；`MR202612290004` 三行里两行 `deleted=true`、实际只剩 6 件那行，也唯一命中 `SCL202612-011`。**已知限制**：`claimed` 只在单次调用内有效，跨调用同指纹两次回填理论上会各自认领同一张 ERP 单（真机无此形态，登记未修）。
+
+**D5/D9：`LEGACY_NO_LINE_COST` 的语义要收窄**。初版写「只展示，不提供动作」，实测矛盾：`MB202612170004` 被标 LEGACY（ERP 侧取不到行成本），但点「一键补齐」后 `returned_cost_amount` 由 0 纠正为 **16.8243**（= 56.081 / 10 × 3）——**退料纠正不依赖 ERP 行成本**，只按本地 `issued_cost / issue_qty × returned_qty` 重算。前端文案已改成「取不到行成本，但一键补齐仍会按原领料单价纠正退料偏差」。凡「原因标签里写处置动作」的，都要和实际按钮行为对一遍。
+
+**本轮五个踩坑**：
+1. **开放平台路径前面还有一层 `/v1`**：`OpenApiController` 类级是 `@RequestMapping("/api/v1/open/v1")`，漏写 `/v1` 得到 `10005 系统内部错误` + 日志 `NoResourceFoundException`，极易误判成「路由没注册」。
+2. 测试里造 `wo_order` **必须给 `routing_id`**（非空、无外键，填任意值）。
+3. MES 测试桩 `StubErpClient` **必须 override `fetchCosts`**，否则回填先打真实 HTTP，报「未配置 ERP 开放平台凭据」而不是测试自身问题。
+4. `viewLine` 返回类型写成 `ErpSubcontractIssueView` 会让 `List.of` 泛型推断编译失败，应为 `ErpSubcontractIssueView.Line`。
+5. **台账里看似「三行」的单可能有两行 `deleted=true`**（`MR202612290004`），写断言前先查 `deleted`；`line_no` 全 1、`material_code` 空的脏数据不能当「三行」算指纹。
+
+**另一个前端真 bug（浏览器回归抓到）**：`gapLinesAfter` 后端按 `long` 序列化成字符串 `"0"`，前端写 `data?.gapLinesAfter === 0` 永不成立，台账清零后弹「**仍有 0 行缺口**」这种自相矛盾的 warning。改为 `Number(gapLinesAfter) === 0` → 提示「缺口已清零」。**凡后端 long/BigDecimal 下发、前端做等值判断，一律先 `Number()`**。
+
+**测试**：MES `SubcontractIssueCostTest` **13 例全绿**（N1 单行 / N2 行号全 1 下标对齐 / N3 行数不等 / N4 无行明细 / N5 反查 / N6 幂等 / N7 externalNo 命中 / N8 指纹不符 / N9 已非 0 跳过 / N10 gapReason 三态 / N11 指纹唯一 / N12 同指纹歧义 / N13 外部单号属他人）；ERP `OpenApiSubcontractIssueCostTest` 8 例。反向验证实红三条：改按 `lineNo` 硬配 → N2 红；「唯一命中」改「取第一个」→ N12 红；去掉 `claimed` → N13 红。
+
+**真机验收（2026-12-30）**：缺口 5 行 → 回填 3 张单（`pricedLines=3, gapLinesAfter=2`）→ 回填脏数据单 → 一键补齐纠正退料 1 行 → **台账清零**（`total=0`）；ERP `components[].issuedAmount = 33.6486` 与 `requiredQty 6 × qtyPerUnit 1` 一致；`GET /open/v1/purchase/subcontracts/SC202612-010/issues` 6 张单行成本齐全。e2e `e2e/m124-issue-cost-gap.mjs` 7 断言全绿（含空台账空态与「缺口已清零」提示）。
