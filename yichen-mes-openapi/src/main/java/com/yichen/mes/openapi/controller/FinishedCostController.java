@@ -1,11 +1,15 @@
 package com.yichen.mes.openapi.controller;
 
 import com.yichen.mes.common.Result;
+import com.yichen.mes.openapi.dto.CostGapRevalueRequest;
+import com.yichen.mes.openapi.dto.CostGapRevalueResult;
+import com.yichen.mes.openapi.service.FinishedCostGapRevalueService;
 import com.yichen.mes.openapi.service.FinishedCostRevaluator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -20,9 +24,21 @@ import org.springframework.web.bind.annotation.RestController;
 public class FinishedCostController {
 
     private final FinishedCostRevaluator revaluator;
+    private final FinishedCostGapRevalueService gapRevalueService;
 
     @PostMapping("/{id}/revalue-cost")
     public Result<FinishedCostRevaluator.Result> revalueCost(@PathVariable Long id) {
         return Result.ok(revaluator.revalue(id));
+    }
+
+    /**
+     * 完工成本收口（M125）：批量补「ERP 完工入库没拆出材料/人工/费用」的工单。
+     *
+     * <p>金额一致时 ERP 走 SKIPPED、只回填三列分项，账一分不动；{@code dryRun=true} 只出计划。
+     * 入参 {@code docNos} 为空 = 扫全部已完成工单。
+     */
+    @PostMapping("/revalue-cost-gaps")
+    public Result<CostGapRevalueResult> revalueCostGaps(@RequestBody(required = false) CostGapRevalueRequest request) {
+        return Result.ok(gapRevalueService.run(request));
     }
 }

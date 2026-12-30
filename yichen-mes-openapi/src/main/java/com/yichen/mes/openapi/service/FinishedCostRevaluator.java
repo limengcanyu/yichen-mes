@@ -39,6 +39,12 @@ import java.math.BigDecimal;
 @RequiredArgsConstructor
 public class FinishedCostRevaluator {
 
+    /** ERP 的 ErrorCode.NOT_FOUND（这里的语义是「这张工单没有完工入库流水」） */
+    private static final int ERP_NOT_FOUND = 10004;
+
+    /** 与 ERP 的 MIN_DIFF 同口径 */
+    private static final BigDecimal AMOUNT_TOLERANCE = new BigDecimal("0.01");
+
     private final WorkOrderMapper workOrderMapper;
     private final WorkOrderMaterialCostCalculator costCalculator;
     private final WorkOrderLaborCostCalculator laborCostCalculator;
@@ -78,6 +84,30 @@ public class FinishedCostRevaluator {
                             + target.stripTrailingZeros().toPlainString() + "），无需重估");
         }
         return doRevalue(order, amounts);
+    }
+
+    /**
+     * M125 批量收口用：不判「金额是否已一致」，只要成本算得齐就按当前归集推一次。
+     *
+     * <p>与 {@link #revalue(Long)} 的区别只有一个：金额一致时它<b>也</b>发请求——
+     * ERP 在「目标金额一致（SKIPPED）」分支里同样会把材料/人工/费用三列回填到入库流水，
+     * 这正是「金额对了但分项空」那批工单唯一的修复通道。
+     */
+    public Result push(WorkOrder order) {
+        WorkOrderMaterialCostCalculator.Result cost = costCalculator.evaluate(order);
+        if (!cost.complete()) {
+            return Result.skipped(cost.note());
+        }
+        return doRevalue(order, amountsOf(cost, laborCostCalculator.evaluate(order)));
+    }
+
+    /** 目标成本（材料+人工+费用）；材料不完整时返回 null（调用方据此判 SKIP） */
+    public BigDecimal targetAmount(WorkOrder order) {
+        WorkOrderMaterialCostCalculator.Result cost = costCalculator.evaluate(order);
+        if (!cost.complete()) {
+            return null;
+        }
+        return amountsOf(cost, laborCostCalculator.evaluate(order)).total();
     }
 
     /** 三个分项；total 是参与 ERP 计算的总额（C-3：分项只用于单据留痕） */
@@ -130,12 +160,18 @@ public class FinishedCostRevaluator {
             if (!"COMPLETED".equals(order.getStatus())) {
                 return Result.skipped("工单 " + workOrderDocNo + " 未完工，无需重估");
             }
-            if (order.getFinishedCostAmount() != null) {
-                return Result.skipped("工单 " + workOrderDocNo + " 成品成本已归集");
-            }
+            // M125：判据必须与手工入口 revalue(id) 同构——「金额一致」才没有重估的必要。
+            // 原来只判 finished_cost_amount 是否非空，而 ERP 暂估入库就会把 newAmount 回填成它，
+            // 于是「完工时成本 pending、事后成本补齐」的工单从此再也不会自动重估（真机 64/71 笔
+            // 完工入库因此永远没有材料分项）。金额没变时仍跳过：分项缺失由批量收口处理，不在这里刷噪音。
             WorkOrderMaterialCostCalculator.Result cost = costCalculator.evaluate(order);
             if (!cost.complete()) {
                 return Result.skipped(cost.note());
+            }
+            BigDecimal target = amountsOf(cost, laborCostCalculator.evaluate(order)).total();
+            if (order.getFinishedCostAmount() != null
+                    && order.getFinishedCostAmount().subtract(target).abs().compareTo(AMOUNT_TOLERANCE) < 0) {
+                return Result.skipped("工单 " + workOrderDocNo + " 成品成本已与当前归集一致");
             }
             // 自动重估同样按「材料 + 人工 + 费用」定价，否则会把已入账的人工与费用冲掉
             return doRevalue(order, amountsOf(cost, laborCostCalculator.evaluate(order)));
@@ -166,7 +202,11 @@ public class FinishedCostRevaluator {
         try {
             response = client.adjustCost(request);
         } catch (ErpCallException e) {
-            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "ERP 成本重估失败：" + e.getMessage());
+            // ERP 说「这张工单没有完工入库流水」时是「无货可补」而不是系统故障：映射成 ERP_DATA_NOT_FOUND，
+            // 让批量收口能把它归 SKIP（去查事件投递），不至于混在 FAIL 里让人反复重试。
+            ErrorCode errorCode = e.getCode() == ERP_NOT_FOUND
+                    ? ErrorCode.ERP_DATA_NOT_FOUND : ErrorCode.SYSTEM_ERROR;
+            throw new BusinessException(errorCode, "ERP 成本重估失败：" + e.getMessage());
         }
 
         // 落定金额 = ERP 的 newAmount（目标金额）；skipped 表示金额本来就一致，同样算落定

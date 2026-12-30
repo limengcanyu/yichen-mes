@@ -2,6 +2,7 @@
   <el-card>
     <div class="toolbar">
       <el-button type="primary" @click="openCreate">新建工单</el-button>
+      <el-button @click="openCostGap" :loading="costGapLoading">成本收口</el-button>
       <el-select v-model="statusFilter" placeholder="状态筛选" clearable style="width: 150px; margin-left: 12px" @change="load(1)">
         <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
       </el-select>
@@ -569,6 +570,55 @@
         <el-button v-else type="primary" :disabled="checkLoading" @click="releaseFromCheck(false)">下达</el-button>
       </template>
     </el-dialog>
+
+    <!-- M125 完工成本收口：ERP 完工入库没拆出材料/人工/费用的历史工单，批量补一次重估 -->
+    <el-dialog v-model="costGapVisible" title="完工成本收口" width="880px">
+      <div class="cost-gap-head">
+        <span v-if="costGapResult" class="tip-sub">
+          本次扫描 <b>{{ costGapResult.scanned }}</b> 张：重估 <b>{{ costGapResult.revalued }}</b>、跳过
+          <b>{{ costGapResult.skipped }}</b>、失败 <b>{{ costGapResult.failed }}</b>；
+          ERP 缺分项行 <b>{{ costGapResult.unsplitBefore }}</b> 行 / ¥{{ money(costGapResult.unsplitAmountBefore) }}
+          → <b>{{ costGapResult.unsplitAfter }}</b> 行 / ¥{{ money(costGapResult.unsplitAmountAfter) }}
+        </span>
+        <span v-else-if="costGapPlan" class="tip-sub">
+          计划：将重估 <b>{{ costGapPlan.revalued }}</b> 张、跳过 <b>{{ costGapPlan.skipped }}</b> 张；ERP 缺分项
+          <b>{{ costGapPlan.unsplitBefore }}</b> 行 / ¥{{ money(costGapPlan.unsplitAmountBefore) }}。
+          <span class="plan-tip">下面只是预演，点「确认执行」才会真正推 ERP。</span>
+        </span>
+        <span v-else class="tip-sub">
+          只处理「已完工、且 ERP 完工入库缺材料分项」的工单。成本算不齐（有领料行未定价 / 净额为 0）的会跳过并给出原因，
+          不会发出半截金额。
+        </span>
+      </div>
+      <el-table :data="(costGapResult || costGapPlan)?.rows || []" border size="small" max-height="360">
+        <el-table-column prop="docNo" label="工单号" min-width="150" show-overflow-tooltip />
+        <el-table-column label="动作" width="88">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.action === 'REVALUE' ? 'success' : row.action === 'FAIL' ? 'danger' : 'info'">
+              {{ row.action === 'REVALUE' ? '重估' : row.action === 'FAIL' ? '失败' : '跳过' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="归集成本" width="108" align="right">
+          <template #default="{ row }">{{ row.amount == null ? '-' : money(row.amount) }}</template>
+        </el-table-column>
+        <el-table-column label="已入账" width="108" align="right">
+          <template #default="{ row }">{{ row.finishedCostAmount == null ? '-' : money(row.finishedCostAmount) }}</template>
+        </el-table-column>
+        <el-table-column label="缺分项" width="86" align="right">
+          <template #default="{ row }">{{ row.unsplitCount ?? 0 }}</template>
+        </el-table-column>
+        <el-table-column label="说明" min-width="230" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.reason || (row.action === 'REVALUE' ? '将推一次重估' : '') }}</template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="costGapVisible = false">关闭</el-button>
+        <el-button @click="openCostGap" :loading="costGapLoading">重新预演</el-button>
+        <el-button type="primary" :loading="costGapRunning" :disabled="Number(costGapPlan?.revalued || 0) === 0"
+          @click="runCostGap">确认执行</el-button>
+      </template>
+    </el-dialog>
   </el-card>
 </template>
 
@@ -632,6 +682,12 @@ const taskDrawer = ref(false)
 const taskLoading = ref(false)
 const currentOrder = ref<Row | null>(null)
 const revaluing = ref(false)
+// M125 完工成本收口：先 dryRun 出计划，用户看清「哪些要重估 / 哪些算不齐」再执行
+const costGapVisible = ref(false)
+const costGapLoading = ref(false)
+const costGapRunning = ref(false)
+const costGapPlan = ref<any | null>(null)
+const costGapResult = ref<any | null>(null)
 const tasks = ref<any[]>([])
 const subcontracts = ref<any[]>([])
 const dispatching = ref(false)
@@ -1018,6 +1074,35 @@ async function doRevalue() {
   }
 }
 
+/** M125 成本收口：先 dryRun 出计划（不发 ERP 请求、不改库） */
+async function openCostGap() {
+  costGapLoading.value = true
+  try {
+    costGapResult.value = null
+    costGapPlan.value = await workOrderApi.revalueCostGaps({ dryRun: true })
+    costGapVisible.value = true
+  } finally {
+    costGapLoading.value = false
+  }
+}
+
+/** M125 成本收口：确认执行。结果保留在弹窗里，好让用户看到「缺分项 N→0」 */
+async function runCostGap() {
+  costGapRunning.value = true
+  try {
+    const result: any = await workOrderApi.revalueCostGaps({ dryRun: false })
+    costGapResult.value = result
+    if (Number(result?.revalued) > 0) {
+      ElMessage.success(`已重估 ${result.revalued} 张工单`)
+      await load()
+    } else {
+      ElMessage.warning('这次没有需要重估的工单')
+    }
+  } finally {
+    costGapRunning.value = false
+  }
+}
+
 async function loadVariance() {
   if (!currentOrder.value?.id) return
   varianceLoading.value = true
@@ -1166,6 +1251,14 @@ onMounted(async () => {
 .plan-time .sub { color: var(--el-text-color-secondary); font-size: 12px; }
 
 <style scoped>
+.cost-gap-head {
+  margin-bottom: 10px;
+  line-height: 1.7;
+}
+
+.plan-tip {
+  color: var(--el-color-warning);
+}
 .cost-summary {
   display: flex;
   flex-wrap: wrap;

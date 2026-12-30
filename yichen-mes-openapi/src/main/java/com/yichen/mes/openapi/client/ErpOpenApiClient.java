@@ -21,6 +21,7 @@ import com.yichen.mes.openapi.dto.ErpSerialDto;
 import com.yichen.mes.openapi.dto.ErpStockDto;
 import com.yichen.mes.openapi.dto.ErpSubcontractIssueRequest;
 import com.yichen.mes.openapi.dto.ErpSubcontractIssueResponse;
+import com.yichen.mes.openapi.dto.ErpReceiptBreakdown;
 import com.yichen.mes.openapi.dto.ErpSubcontractIssueView;
 import com.yichen.mes.openapi.dto.ErpSubcontractReceiptRequest;
 import com.yichen.mes.openapi.dto.ErpSubcontractReceiptResponse;
@@ -134,6 +135,10 @@ public class ErpOpenApiClient {
     static final String TRANSACTIONS_PATH = "/api/v1/open/v1/inventory/transactions";
     private static final int TRANSACTIONS_BATCH = 100;
     static final String SERIALS_PATH = "/api/v1/open/v1/inventory/serials";
+
+    /** 完工入库分项完整性（ERP 读接口，scope inventory:read，M125 成本收口用；单批上限 100） */
+    static final String RECEIPT_BREAKDOWNS_PATH = "/api/v1/open/v1/production/receipt-breakdowns";
+    private static final int BREAKDOWNS_BATCH = 100;
 
     /** 批次级可用库存（ERP 读接口，scope inventory:read，M112 领料选批用；不含 DEFAULT 桶） */
     static final String BATCHES_PATH = "/api/v1/open/v1/inventory/batches";
@@ -318,6 +323,36 @@ public class ErpOpenApiClient {
                     .constructCollectionType(List.class, ErpSubcontractIssueView.class));
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 委外发料单查询响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * 完工入库分项完整性（M125）：告诉 MES「哪些工单的入库流水还没拆出材料/人工/费用」。
+     *
+     * <p>不关心金额，只关心分项：金额恰好的完工也可能三列全空（真机 64/71 笔），
+     * 用金额判「要不要重估」会整批漏掉。单批上限 100，超出只查前 100 个。</p>
+     */
+    public List<ErpReceiptBreakdown> fetchReceiptBreakdowns(List<String> workOrderNos) {
+        if (workOrderNos == null || workOrderNos.isEmpty()) {
+            return List.of();
+        }
+        List<String> wanted = workOrderNos.stream()
+                .filter(StringUtils::hasText).map(String::trim).distinct()
+                .limit(BREAKDOWNS_BATCH).toList();
+        if (wanted.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("workOrderNos", String.join(",", wanted));
+        JsonNode data = get(RECEIPT_BREAKDOWNS_PATH, query);
+        if (data == null || data.isNull() || !data.isArray()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.convertValue(data, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, ErpReceiptBreakdown.class));
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 完工分项清单解析失败：" + e.getMessage(), false);
         }
     }
 

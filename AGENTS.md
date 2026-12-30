@@ -836,3 +836,24 @@ ERP 侧 `V97` 在 `base_material` 加 `min_production_qty` / `production_roundin
 **测试**：MES `SubcontractIssueCostTest` **13 例全绿**（N1 单行 / N2 行号全 1 下标对齐 / N3 行数不等 / N4 无行明细 / N5 反查 / N6 幂等 / N7 externalNo 命中 / N8 指纹不符 / N9 已非 0 跳过 / N10 gapReason 三态 / N11 指纹唯一 / N12 同指纹歧义 / N13 外部单号属他人）；ERP `OpenApiSubcontractIssueCostTest` 8 例。反向验证实红三条：改按 `lineNo` 硬配 → N2 红；「唯一命中」改「取第一个」→ N12 红；去掉 `claimed` → N13 红。
 
 **真机验收（2026-12-30）**：缺口 5 行 → 回填 3 张单（`pricedLines=3, gapLinesAfter=2`）→ 回填脏数据单 → 一键补齐纠正退料 1 行 → **台账清零**（`total=0`）；ERP `components[].issuedAmount = 33.6486` 与 `requiredQty 6 × qtyPerUnit 1` 一致；`GET /open/v1/purchase/subcontracts/SC202612-010/issues` 6 张单行成本齐全。e2e `e2e/m124-issue-cost-gap.mjs` 7 断言全绿（含空台账空态与「缺口已清零」提示）。
+
+## 30. M125 完工入库缺材料分项收口（RECEIPT_UNSPLIT → 0）（2026-12-30）
+
+**问题本体**：ERP 的 `RECEIPT_UNSPLIT` 报「12 月 71 笔完工入库里 64 笔没带材料分项，涉及 5,958.85」。根因三条：①完工时材料成本还没回读，`writeOutbox` 故意不传金额并标 `costPending=true`，ERP 按默认价暂估；②事后成本补齐**再也不会自动重估**——`tryAutoRevalue` 的门槛是 `finished_cost_amount != null → skipped`，而暂估恰好把它回填了；③手工入口 `revalue(id)` 的判据却是「金额一致才拒绝」，两处判据不一致就是缺陷本体（**D1**）。
+
+**D1–D6**：判据对齐（金额一致才跳）／ERP 新增只读清单 `GET /open/v1/production/receipt-breakdowns?workOrderNos=`（**scope 用 `inventory:read` 不是 `production:read`**，真机应用没开 production，新开会让已发凭据 403；数据本来就来自 `inv_transaction`）／MES 批量收口 `POST /api/v1/execution/orders/revalue-cost-gaps`／不加表不加迁移／入口放工单页／与 5001-5002 差额分开另立 M126。
+
+**为什么「补分项」必须发一次请求**：ERP `InvCostAdjustService` 在「目标金额一致（SKIPPED）」分支**也会**回填三列，只要 MES 把带分项的重估请求发过去。所以「金额已一致」不等于「无事可做」——这是整个设计最反直觉的一点，也是真机 64 笔长期修不掉的原因。
+
+**实施中修掉的三个「计划与执行不一致」（都由真机抓出来）**：
+1. **ERP 没有该工单的入库流水（`10004`）不能算 FAIL**：第一次实跑 2 张报「ERP 成本重估失败：工单 … 没有对应的完工入库流水」。这不是我方算错，是完工事件没送到 ERP——归 FAIL 让人反复重试。`doRevalue` 把 `10004` 映射成 `ErrorCode.ERP_DATA_NOT_FOUND`，批量侧据此归 SKIP 并点名「去看事件投递」。**判据：把 ERP 的业务错误码翻译成我方语义时，先问「这个错该让用户重试还是让用户去查别处」。**
+2. **`receiptCount=0` 要在发请求前就拦**：否则 dryRun 计划 2 张、实跑 0 张。
+3. **金额比较要用 0.01 容差**（与 ERP `MIN_DIFF` 同口径）：真机 `39.2570` vs MES `39.2567` 差 0.0003，精确比较把「ERP 会判 SKIPPED」的单标成「将重估」。
+
+**判据修正（原设计写错一条）**：原验收写「三列之和 = `cost_amount`」，**实测不成立**——ERP 的工单级重估**从不改 `cost_amount`**（永远停在完工当时的暂估值），它只写 `inv_cost_adjust` 差额单。正确判据是「三列之和 = 成品成本 = `cost_amount` 合计 + Σ 该工单已生效差额 = MES `finished_cost_amount`」。
+
+**测试**：`FinishedCostGapRevalueTest` **11 例全绿**；反向验证实红三条（D1 判据回退 → N7 红；删 `complete()`/`target` 判定 → N4/N5 红；删 `receiptCount=0` 预检 → N10 红）。ERP `OpenApiReceiptBreakdownTest` 7 例。
+
+**真机验收**：新端点对 `WO202612180002` 返回 `unsplitCount=1`；首次预演 18 张里 11 张可重估；实跑 9 成功 / 2 失败（后修成 SKIP）/ 7 跳过，MES 侧缺分项 16 行 → 9 行；ERP `RECEIPT_UNSPLIT` **64 笔 / 5,958.85 → 57 笔 / 5,913.25**（剩余 9 行属「材料成本本来就算不齐」的 5 张工单，按用户拍板如实 SKIP；另 48 笔 `biz_no` 是 `MI*/MR*/COST-BUMP` 等非工单来源的历史流水，不在本端点口径内）。**`wipDiff` 保持 −827.9377 不变**，`wipGl` 与 `wipFlow` 同步下移 139.9388 —— 证明重估走的是正规记账链路、没有单边动账。e2e `e2e/m125-cost-gap.mjs` 10 断言全绿。
+
+**前端一条经验**：dryRun 与实跑两个弹窗态共用一个「重新预演」按钮时，`v-else-if` 链要覆盖「计划态」——否则预演阶段用户看不到「将重估 N 张」，也判断不出「确认执行」为什么置灰。
