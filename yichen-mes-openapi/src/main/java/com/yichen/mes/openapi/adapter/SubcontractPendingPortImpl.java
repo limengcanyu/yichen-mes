@@ -6,9 +6,11 @@ import com.yichen.mes.common.ErrorCode;
 import com.yichen.mes.execution.entity.SubcontractDispatch;
 import com.yichen.mes.execution.mapper.SubcontractDispatchMapper;
 import com.yichen.mes.execution.subcontract.SubcontractPendingPort;
+import com.yichen.mes.execution.subcontract.SubcontractReturnablePort;
 import com.yichen.mes.openapi.client.ErpCallException;
 import com.yichen.mes.openapi.client.ErpOpenApiClient;
 import com.yichen.mes.openapi.config.ErpIntegrationProperties;
+import com.yichen.mes.execution.subcontract.SubcontractPending;
 import com.yichen.mes.openapi.dto.ErpSubcontractStatusDto;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -33,7 +35,7 @@ import java.util.Map;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class SubcontractPendingPortImpl implements SubcontractPendingPort {
+public class SubcontractPendingPortImpl implements SubcontractPendingPort, SubcontractReturnablePort {
 
     private final ErpOpenApiClient client;
 
@@ -42,10 +44,21 @@ public class SubcontractPendingPortImpl implements SubcontractPendingPort {
     private final SubcontractDispatchMapper dispatchMapper;
 
     @Override
-    public Map<Long, BigDecimal> pendingOf(String subcontractNo) {
-        Map<Long, BigDecimal> pending = new LinkedHashMap<>();
+    public SubcontractPending pendingOf(String subcontractNo) {
+        return index(subcontractNo, true);
+    }
+
+    @Override
+    public SubcontractPending returnableOf(String subcontractNo) {
+        return index(subcontractNo, false);
+    }
+
+    /** @param pending true=取待发量（发料前置） false=取可退量（退料前置） */
+    private SubcontractPending index(String subcontractNo, boolean pending) {
+        Map<Long, BigDecimal> byId = new LinkedHashMap<>();
+        Map<String, BigDecimal> byCode = new LinkedHashMap<>();
         if (!properties.isEnabled() || subcontractNo == null || subcontractNo.isBlank()) {
-            return pending;
+            return SubcontractPending.EMPTY;
         }
         String externalNo = externalNoOf(subcontractNo);
         List<ErpSubcontractStatusDto> list;
@@ -58,20 +71,24 @@ public class SubcontractPendingPortImpl implements SubcontractPendingPort {
         if (list == null || list.isEmpty()) {
             log.warn("ERP 按 externalNo={}（页面单号 {}）查不到委外单，跳过委外发料前置校验",
                     externalNo, subcontractNo);
-            return pending;
+            return SubcontractPending.EMPTY;
         }
         for (ErpSubcontractStatusDto.Item item : list.get(0).getItems()) {
             if (item.getComponents() == null) {
                 continue;
             }
             for (ErpSubcontractStatusDto.Component component : item.getComponents()) {
-                if (component.getMaterialId() == null) {
-                    continue;
+                BigDecimal qty = pending ? nz(component.getPendingQty()) : nz(component.getReturnableQty());
+                if (component.getMaterialId() != null) {
+                    byId.merge(component.getMaterialId(), qty, BigDecimal::add);
                 }
-                pending.merge(component.getMaterialId(), nz(component.getPendingQty()), BigDecimal::add);
+                // M121：页面领料明细带的是 MES 的 materialId，按 id 查不到时调用方要用编码兜底
+                if (component.getMaterialCode() != null && !component.getMaterialCode().isBlank()) {
+                    byCode.merge(component.getMaterialCode(), qty, BigDecimal::add);
+                }
             }
         }
-        return pending;
+        return new SubcontractPending(byId, byCode);
     }
 
     /**

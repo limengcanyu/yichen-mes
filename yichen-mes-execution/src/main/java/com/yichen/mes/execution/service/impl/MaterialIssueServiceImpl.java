@@ -29,6 +29,7 @@ import com.yichen.mes.execution.mapper.WorkOrderMapper;
 import com.yichen.mes.execution.service.MaterialIssueService;
 import com.yichen.mes.execution.support.SerialIssueSupport;
 import com.yichen.mes.execution.support.SerialNos;
+import com.yichen.mes.execution.subcontract.SubcontractPending;
 import com.yichen.mes.execution.subcontract.SubcontractPendingPort;
 import com.yichen.mes.execution.trace.MaterialConsumePort;
 import com.yichen.mes.framework.security.SecurityUtils;
@@ -536,13 +537,14 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
             log.warn("未装配 SubcontractPendingPort，委外发料跳过待发量前置校验：{}", header.getDocNo());
             return;
         }
-        Map<Long, BigDecimal> pending = port.pendingOf(header.getSubcontractNo());
+        SubcontractPending pending = port.pendingOf(header.getSubcontractNo());
         if (pending == null || pending.isEmpty()) {
             log.warn("ERP 委外单 {} 没有可用的组件待发量，委托 ERP 发料接口兜底校验", header.getSubcontractNo());
             return;
         }
         Map<Long, BigDecimal> want = new LinkedHashMap<>();
         Map<Long, String> labels = new LinkedHashMap<>();
+        Map<Long, String> codes = new LinkedHashMap<>();
         for (MaterialIssueLine line : lines) {
             if (line.getMaterialId() == null || line.getIssueQty() == null) {
                 continue;
@@ -550,9 +552,20 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
             want.merge(line.getMaterialId(), line.getIssueQty(), BigDecimal::add);
             // 行上的 materialCode 可空（页面只传 materialId），先落兜底标签，避免提示里出现「物料 null」
             labels.putIfAbsent(line.getMaterialId(), materialLabel(line));
+            if (StringUtils.hasText(line.getMaterialCode())) {
+                codes.putIfAbsent(line.getMaterialId(), line.getMaterialCode());
+            }
         }
         for (Map.Entry<Long, BigDecimal> entry : want.entrySet()) {
-            BigDecimal available = pending.getOrDefault(entry.getKey(), BigDecimal.ZERO);
+            // M121：先按 ERP 物料 ID 查，查不到再按物料编码查——页面按 BOM 带出来的是 MES 的 materialId，
+            // 只按 ID 匹配会让「明明有 6 件可发」的单子报「ERP 还可发 0」（M119 真机造数绕过了页面，才没暴露）
+            BigDecimal available = pending.byId().get(entry.getKey());
+            if (available == null) {
+                available = pending.byCode().get(codes.get(entry.getKey()));
+            }
+            if (available == null) {
+                available = BigDecimal.ZERO;
+            }
             if (entry.getValue().compareTo(available) > 0) {
                 String code = labels.get(entry.getKey());
                 throw new BusinessException(ErrorCode.PARAM_ERROR,
@@ -579,6 +592,8 @@ public class MaterialIssueServiceImpl extends ServiceImpl<MaterialIssueMapper, M
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("lineNo", line.getLineNo());
                 item.put("materialId", line.getMaterialId());
+                // M121：委外退货在 ERP 按物料编码校验组件行（跨系统只有编码同源）
+                item.put("materialCode", line.getMaterialCode());
                 item.put("quantity", line.getIssueQty());
                 item.put("batchNo", line.getBatchNo());
                 // M67：序列号物料必须带号（ERP 出库逐件校验），批次物料为空

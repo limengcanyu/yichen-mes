@@ -60,6 +60,12 @@ public class SubcontractDispatch extends BaseEntity {
 
     private String idempotencyKey;
 
+    /**
+     * M121：累计退给供应商的组件数量。真值在 ERP（委外退货单 + 组件 returned_qty），
+     * 这里只是回执镜像——页面「可退量」优先用 ERP 回读值，读不到才回落到本地算式。
+     */
+    private BigDecimal returnedQty;
+
     public static final String STATUS_NEW = "NEW";
     public static final String STATUS_SENT = "SENT";
     public static final String STATUS_FAILED = "FAILED";

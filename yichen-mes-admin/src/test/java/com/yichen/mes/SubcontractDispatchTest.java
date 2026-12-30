@@ -7,6 +7,7 @@ import com.yichen.mes.execution.dto.MaterialIssueDetail;
 import com.yichen.mes.execution.dto.MaterialIssueLineRequest;
 import com.yichen.mes.execution.entity.MaterialIssue;
 import com.yichen.mes.execution.service.MaterialIssueService;
+import com.yichen.mes.execution.subcontract.SubcontractPending;
 import com.yichen.mes.execution.subcontract.SubcontractPendingPort;
 import com.yichen.mes.framework.config.TenantContext;
 import com.yichen.mes.execution.mapper.SubcontractDispatchMapper;
@@ -281,6 +282,28 @@ class SubcontractDispatchTest extends PostgresIntegrationTest {
     }
 
     @Test
+    @DisplayName("下发请求按镜像翻译物料：登记了 ERP ID 就传 ERP 的，并带上编码兜底（M121 真机 10001「成品物料不存在」）")
+    void dispatchTranslatesMaterialIdToErp() {
+        erpProperties.setEnabled(true);
+        erpProperties.setDefaultIssueWarehouseId(1L);
+        seedWorkOrder("RELEASED");
+        seedTask(TASK_OUTSOURCED, 10, true, 900001L);
+        // 真机上 MES 与 ERP 的物料 ID 不同源：MES 884204 在 ERP 侧叫 884299
+        jdbc.update("UPDATE md_material SET erp_material_id = ? WHERE id = ?", 884299L, MATERIAL);
+        try {
+            stubErpClient.nextBizNo = "SC202612-903";
+            dispatchService.dispatch(WO);
+
+            ErpSubcontractWriteRequest.Item item = stubErpClient.lastRequest.getItems().get(0);
+            assertEquals(884299L, item.getMaterialId(),
+                    "必须传 ERP 自己的物料 ID，直接传 MES 的 ID 会让 ERP 报「成品物料不存在」");
+            assertEquals("M119-FG", item.getMaterialCode(), "同时带编码，ERP 侧才能兜底解析");
+        } finally {
+            jdbc.update("UPDATE md_material SET erp_material_id = ? WHERE id = ?", MATERIAL, MATERIAL);
+        }
+    }
+
+    @Test
     @DisplayName("待发量查询的标识换算：页面填 SC 号时要用台账里的 externalNo（SCD）查 ERP")
     void pendingLookupTranslatesBizNoToExternalNo() {
         erpProperties.setEnabled(true);
@@ -295,11 +318,14 @@ class SubcontractDispatchTest extends PostgresIntegrationTest {
 
         // 用真实实现 + 被 stub 的 ERP 客户端，验证「bizNo → externalNo」这一跳
         SubcontractPendingPortImpl port = new SubcontractPendingPortImpl(stubErpClient, erpProperties, dispatchMapper);
-        Map<Long, BigDecimal> pending = port.pendingOf("SC202612-902");
+        SubcontractPending pending = port.pendingOf("SC202612-902");
 
         assertEquals(List.of(externalNo), stubErpClient.lastExternalNos,
                 "ERP 只认 externalNos，页面填的 SC 号必须先换成 SCD 号再查");
-        assertEquals(0, new BigDecimal("6").compareTo(pending.get(MATERIAL)));
+        assertEquals(0, new BigDecimal("6").compareTo(pending.byId().get(MATERIAL)),
+                "按 ERP 物料 ID 应能查到待发量");
+        assertEquals(0, new BigDecimal("6").compareTo(pending.byCode().get("CMP-001")),
+                "同一份快照必须同时按物料编码索引，页面按 BOM 带出的 MES id 才能靠编码兜底");
     }
 
     @Test
@@ -322,6 +348,27 @@ class SubcontractDispatchTest extends PostgresIntegrationTest {
                 materialIssueService.detail(created.getHeader().getId()).getHeader().getStatus(),
                 "超发必须在扣批次前拦住，单据保持草稿");
         assertEquals(0, countOutbox(), "被前置拦下的发料不能写 outbox");
+    }
+
+    @Test
+    @DisplayName("页面按 BOM 带出 MES 的 materialId：按物料编码兜底查到待发量并放行")
+    void subcontractIssueFallsBackToMaterialCode() {
+        seedWorkOrder("RELEASED");
+        seedTask(TASK_OUTSOURCED, 10, true, 900001L);
+        // ERP 组件的 id 是 ERP 自己的编号，待发量只挂在 id 索引上；页面带出来的是 MES 的 materialId
+        stubPendingPort.pending.put(MATERIAL, new BigDecimal("5"));
+        stubPendingPort.pendingByCode.put("MAT-002", new BigDecimal("5"));
+
+        MaterialIssueDetail created = materialIssueService.create(subcontractIssueRequest("SC202612-001", TASK_OUTSOURCED));
+        jdbc.update("UPDATE wo_material_issue_line SET material_id = ?, material_code = ? WHERE issue_id = ?",
+                999_999L, "MAT-002", created.getHeader().getId());
+
+        materialIssueService.issue(created.getHeader().getId());
+
+        assertEquals("ISSUED",
+                materialIssueService.detail(created.getHeader().getId()).getHeader().getStatus(),
+                "MES 的 materialId 与 ERP 不同源，必须靠物料编码兜底，否则页面委外发料永远被拦「还可发 0」");
+        assertEquals(1, countOutbox());
     }
 
     @Test
@@ -364,6 +411,7 @@ class SubcontractDispatchTest extends PostgresIntegrationTest {
         List<String> lastExternalNos;
         String nextBizNo = "SC202612-900";
         BigDecimal pendingQty = BigDecimal.ZERO;
+        String componentCode = "CMP-001";
 
         StubErpClient(ErpIntegrationProperties properties, ObjectMapper objectMapper) {
             super(properties, objectMapper);
@@ -387,6 +435,7 @@ class SubcontractDispatchTest extends PostgresIntegrationTest {
             ErpSubcontractStatusDto.Item item = new ErpSubcontractStatusDto.Item();
             ErpSubcontractStatusDto.Component component = new ErpSubcontractStatusDto.Component();
             component.setMaterialId(MATERIAL);
+            component.setMaterialCode(componentCode);
             component.setPendingQty(pendingQty);
             item.setComponents(new ArrayList<>(List.of(component)));
             dto.setItems(new ArrayList<>(List.of(item)));
@@ -398,20 +447,23 @@ class SubcontractDispatchTest extends PostgresIntegrationTest {
             lastExternalNos = null;
             nextBizNo = "SC202612-900";
             pendingQty = BigDecimal.ZERO;
+            componentCode = "CMP-001";
         }
     }
 
     static class StubPendingPort implements SubcontractPendingPort {
 
         final Map<Long, BigDecimal> pending = new LinkedHashMap<>();
+        final Map<String, BigDecimal> pendingByCode = new LinkedHashMap<>();
 
         @Override
-        public Map<Long, BigDecimal> pendingOf(String subcontractNo) {
-            return pending;
+        public SubcontractPending pendingOf(String subcontractNo) {
+            return new SubcontractPending(new LinkedHashMap<>(pending), new LinkedHashMap<>(pendingByCode));
         }
 
         void reset() {
             pending.clear();
+            pendingByCode.clear();
         }
     }
 

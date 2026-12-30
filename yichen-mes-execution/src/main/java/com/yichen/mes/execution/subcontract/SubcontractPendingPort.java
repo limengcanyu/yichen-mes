@@ -1,8 +1,5 @@
 package com.yichen.mes.execution.subcontract;
 
-import java.math.BigDecimal;
-import java.util.Map;
-
 /**
  * 委外待发量端口：执行域只声明契约，实现放在 openapi 模块（它才拿得到 ERP 开放平台客户端）。
  *
@@ -19,7 +16,7 @@ public interface SubcontractPendingPort {
      * 取 ERP 委外单的组件可发数量。
      *
      * @param subcontractNo ERP 委外单号（SC 前缀）
-     * @return key=ERP 物料 ID、value=还剩多少可发；查不到返回空 Map（不抛异常）
+     * @return 双索引快照（ERP 物料 ID 与物料编码各一份）；查不到返回 {@link SubcontractPending#EMPTY}（不抛异常）
      */
-    Map<Long, BigDecimal> pendingOf(String subcontractNo);
+    SubcontractPending pendingOf(String subcontractNo);
 }

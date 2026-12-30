@@ -57,6 +57,12 @@ public class SubcontractDispatchView {
     /** 成品待收量（ERP 口径，M120）：页面「收货」弹窗的默认值与上限 */
     private BigDecimal pendingQty;
 
+    /**
+     * M121：台账镜像的累计退料量（MES 侧退给供应商的组件数量合计）。
+     * <p>真值在 ERP（委外退货单 + 组件 returned_qty）；ERP 不可用、读不到组件行时页面回落到这个数。
+     */
+    private BigDecimal returnedQty;
+
     /** ERP 组件待发量；未下发成功时为空 */
     private List<Component> components = new ArrayList<>();
 
@@ -67,6 +73,10 @@ public class SubcontractDispatchView {
         private String materialName;
         private BigDecimal requiredQty;
         private BigDecimal issuedQty;
+        /** M121：已退数量（ERP 委外退货累计） */
+        private BigDecimal returnedQty;
+        /** M121：可退数量（ERP 口径；退料前页面按它拦，避免退到 ERP 才报错） */
+        private BigDecimal returnableQty;
         private BigDecimal pendingQty;
     }
 }

@@ -3,7 +3,9 @@ package com.yichen.mes.openapi.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.yichen.mes.base.entity.BomLine;
 import com.yichen.mes.base.entity.Operation;
+import com.yichen.mes.base.entity.Material;
 import com.yichen.mes.base.mapper.BomLineMapper;
+import com.yichen.mes.base.mapper.MaterialMapper;
 import com.yichen.mes.base.mapper.OperationMapper;
 import com.yichen.mes.common.BusinessException;
 import com.yichen.mes.common.ErrorCode;
@@ -65,6 +67,7 @@ public class SubcontractDispatchService {
     private final WorkOrderMapper workOrderMapper;
     private final OperationTaskMapper operationTaskMapper;
     private final BomLineMapper bomLineMapper;
+    private final MaterialMapper materialMapper;
     private final OperationMapper operationMapper;
     private final SubcontractDispatchMapper dispatchMapper;
     private final ErpOpenApiClient client;
@@ -138,7 +141,11 @@ public class SubcontractDispatchService {
         request.setRemark("MES 委外下发：工单 " + order.getDocNo() + " 第 " + task.getSeq() + " 道工序");
 
         ErpSubcontractWriteRequest.Item item = new ErpSubcontractWriteRequest.Item();
-        item.setMaterialId(order.getProductMaterialId());
+        Material product = findMesMaterial(order.getProductMaterialId());
+        // 镜像里登记了 ERP ID 就用 ERP 的；没登记（历史真机造数存的就是 ERP ID）才原样透传
+        item.setMaterialId(product != null && product.getErpMaterialId() != null
+                ? product.getErpMaterialId() : order.getProductMaterialId());
+        item.setMaterialCode(product == null ? null : product.getCode());
         item.setQuantity(task.getPlanQty() == null ? BigDecimal.ZERO : task.getPlanQty());
         item.setUnitPrice(task.getSubcontractPrice() == null ? BigDecimal.ZERO : task.getSubcontractPrice());
         item.setComponents(componentsOf(order, task));
@@ -183,12 +190,28 @@ public class SubcontractDispatchService {
                 .orderByAsc(BomLine::getLineNo));
         for (BomLine line : lines) {
             ErpSubcontractWriteRequest.Component component = new ErpSubcontractWriteRequest.Component();
-            component.setMaterialId(line.getComponentMaterialId());
+            Material componentMaterial = findMesMaterial(line.getComponentMaterialId());
+            component.setMaterialId(componentMaterial != null && componentMaterial.getErpMaterialId() != null
+                    ? componentMaterial.getErpMaterialId() : line.getComponentMaterialId());
+            component.setMaterialCode(componentMaterial == null ? null : componentMaterial.getCode());
             // 单位用量要含损耗：ERP 组件需求量 = qtyPer × (1 + lossRate) × 数量，少算会让现场发不出料
             component.setQtyPerUnit(qtyPerUnitWithLoss(line));
             components.add(component);
         }
         return components;
+    }
+
+    /**
+     * M121 真机：MES 与 ERP 的物料 ID 不同源，直接把 MES 的 ID 当 ERP 主键传过去会让 ERP
+     * 报「成品物料不存在」；更危险的是恰好撞上 ERP 另一颗物料的 ID 而静默建错单。
+     *
+     * <p>所以这里按镜像关系翻译：查到 MES 物料且登记了 {@code erpMaterialId} 就用它，
+     * 没有镜像（历史真机 BOM 行存的就是 ERP ID）才原样透传，并一并带上编码让 ERP 侧兜底。</p>
+     *
+     * <p>返回 null 表示「查不到 MES 物料」——调用方原样透传 ID。</p>
+     */
+    private Material findMesMaterial(Long materialId) {
+        return materialId == null ? null : materialMapper.selectById(materialId);
     }
 
     private BigDecimal qtyPerUnitWithLoss(BomLine line) {
@@ -301,6 +324,8 @@ public class SubcontractDispatchService {
         view.setErpBizNo(record.getErpBizNo());
         view.setStatus(record.getStatus());
         view.setErrorMsg(record.getErrorMsg());
+        // M121：台账镜像的累计退料量（ERP 不可用时页面回落用）
+        view.setReturnedQty(record.getReturnedQty());
         if (remote != null) {
             view.setErpStatus(remote.getStatus());
             // ERP 侧单号以查询结果为准：下发时 ERP 可能已按业务键回了一张老单
@@ -334,6 +359,9 @@ public class SubcontractDispatchService {
                 view.setMaterialName(comp.getMaterialName());
                 view.setRequiredQty(comp.getRequiredQty());
                 view.setIssuedQty(comp.getIssuedQty());
+                // M121：已退 / 可退——可退量取 ERP 口径（MES 不算 consumed，收货比例只有 ERP 知道）
+                view.setReturnedQty(comp.getReturnedQty());
+                view.setReturnableQty(comp.getReturnableQty());
                 view.setPendingQty(comp.getPendingQty());
                 result.add(view);
             }

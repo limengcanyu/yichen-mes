@@ -20,12 +20,27 @@ public class MaterialReturnedPayload {
 
     private String workOrderDocNo;
 
+    /**
+     * M121：发料场景（与 MATERIAL_ISSUED 同名同义）。{@code SUBCONTRACT} 表示这批料是从委外单发出去的，
+     * 退料必须走 ERP 委外退货单（{@code SCT}，回冲 1408），不能落到普通反向入库。
+     * <p>老载荷没有该字段 → null，按普通退料处理（M119 之前委外发料也走普通出库，历史事件本就该按普通回冲）。</p>
+     */
+    private String scene;
+
+    /** 委外场景必填：ERP 委外单号（{@code SCxxxx}），退货接口按它定位 */
+    private String subcontractNo;
+
     private List<Line> lines;
 
     @Data
     public static class Line {
         private Integer lineNo;
         private Long materialId;
+        /**
+         * M121：物料编码（ERP 口径同源）。委外退货要用它把 MES 领料行映射到 ERP 委外单的组件行——
+         * 两边 materialId 不同源（M120 教训），编码才是唯一能对齐的键。普通退料不用它。
+         */
+        private String materialCode;
         private BigDecimal quantity;
         private String batchNo;
         /**

@@ -45,6 +45,10 @@ public class ErpSubcontractStatusDto {
         private BigDecimal qtyPerUnit;
         private BigDecimal requiredQty;
         private BigDecimal issuedQty;
+        /** M121：已退数量（ERP 委外退货累计） */
+        private BigDecimal returnedQty;
+        /** M121：可退数量（已发 − 已退 − 按收货比例消耗，只有 ERP 算得准，MES 不自己减） */
+        private BigDecimal returnableQty;
         private BigDecimal pendingQty;
     }
 }

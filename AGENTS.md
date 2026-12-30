@@ -743,3 +743,25 @@ ERP 侧 `V97` 在 `base_material` 加 `min_production_qty` / `production_roundin
 **真机数据（M121 接手须知）**：`WO202612290001` 已收货 10 件并 `COMPLETED`（outbox `WO_COMPLETED` 摘要「产出已全部由委外收货入库（已收 10.0000），跳过重复入库」，`SENT`）；回归夹具 `WO202612290003` / `-004` 各收 5 件（`SC202612-012` / `-013`，加工费应付各 79.00）。ERP 成品 `M-MKL-E2E-1 @ WH-MES-RAW` 累计 **20**。`inv_transaction.SUBCON_IN` 的 `source_biz_no` 为空、`biz_no` 才是收货单号（M118 起的既有行为，M121 可一并补齐）。M119 那 17 件死信差额本期**未收敛**（本期只做收货，不含红冲/补偿）。
 
 **启动参数**：MES 真机需 `YICHEN_MES_ERP_IN_WAREHOUSE_ID`（或 `..._DEFAULT_WAREHOUSE_ID`），否则非委外的完工入库会因缺仓库配置全成 DEAD；本期已补上该 env。
+
+## 26. M121 委外退料：复用领料退料入口 + 同步可退量校验（2026-12-30）
+
+**范围**：委外发料后的「未用组件退回供应商」不再新建单据，**复用领料单的退料入口**（`POST /api/v1/execution/issues/{issueId}/returns`），事件 `MATERIAL_RETURNED` 加 `scene=SUBCONTRACT` + `subcontractNo` 分流到 ERP `/purchase/subcontracts/{bizNo}/returns`（`SCT` 退货单 + 借1405/贷1408）。设计文档 `docs/subcontract-return-design.md`（D1–D6 + §9 实测 + §9.1 四个缺陷）。MES V63 `wo_subcontract_dispatch.returned_qty`，ERP V99。
+
+**MES 侧改了什么**：`MaterialReturnedPayload` 加 `scene` / `subcontractNo` / 行 `materialCode`；`MaterialReturnHandler.handleSubcontractReturn` 走委外退货接口（幂等键 `SCS-RET:{退料单号}`）、`recordSubcontractCost` 把 ERP 回执金额写回原领料行、`recordDispatchReturned` 累加台账镜像 `returned_qty`；`SubcontractDispatchService.findMesMaterial` 用 `md_material.erp_material_id` 把 MES 物料 id 翻成 ERP id（未登记则原样透传并带编码）；工单委外区加「已退（组件）」列与 tag 上的「· 可退 x」。
+
+**可退量必须同步校验（本期最重要的坑）**：第一版只在 outbox handler 里按 ERP 的 `returnableQty` 校验，真机「收货后再退 1」表现为**接口返回成功**——本地退料单已落库、批次已回补，outbox 才变 `DEAD`（`RT202612300003`），ERP 一分没退，两侧库存不一致。修法是新增 `SubcontractReturnablePort`（execution 定义、openapi 的 `SubcontractPendingPortImpl` 一并实现），`MaterialReturnServiceImpl.post` 在**落库前**同步问 ERP，超退直接 `30034`；handler 侧保留校验做并发兜底（`SubcontractReturnTest.M5b` 锁「post 通过后 ERP 侧被消耗」的窗口）。**凡是「本地先改账、再让 ERP 决定能不能做」的路径，校验前移到同步段，异步只当兜底。**
+
+**一个 SPI 两种语义要拆参数，不要拆类**：`SubcontractPendingPortImpl` 原来只取 `pendingQty`（发料前置），本期要取 `returnableQty`（退料前置），抽成 `index(subcontractNo, pending)` 一个私有方法 + 两个对外方法——两者共用「`SC` 号换 `SCD` externalNo」这段最容易错的逻辑（直接拿展示号当 `externalNos` 查会「查不到 → 空 Map → 跳过校验」）。
+
+**降级口径（与发料一致）**：集成未启用 / ERP 按 externalNo 查不到这张单 → 返回 `EMPTY`，调用方跳过校验（交 ERP 接口权威校验）；**真正调用失败抛 `10005` 让用户重试，绝不放行**——放行等于本地先扣/先补，ERP 再拒就成了差额。
+
+**台账镜像只是镜像**：`wo_subcontract_dispatch.returned_qty` 与组件的 `issued/returned` 都不回减已发量（与 M44/M51 的「累计量保留、另立冲减量」同源）；「还能退多少」只认 ERP 回读。
+
+**测试**：`SubcontractReturnTest` 11 例（M1 事件字段与幂等键 / M2 超本地已发量 / M3 scene 分流不落普通反向入库 / M4 用编码换 ERP 组件 id / M5 post 同步拦超退且不推事件 / M5b handler 兜底 / M6 台账镜像幂等 / M7 成本回写 / M8 ERP 原话不吞 / M9 委外单号缺失 / M10 幂等命中不重复累加）；`SubcontractDispatchTest` 19 例（含编码兜底、ERP id 翻译）。反向验证实红后恢复：`post` 去掉同步校验 → M5 红；`assertSubcontractPending` 只按 id → 对应例红。
+
+**真机数据**：`WO202612300002` → `SC202612-015`：发 6（`SCL202612-015` 33.6486）→ 退 2（`SCT202612-002` 11.2162）→ 收 4（料钱 22.4324、加工费 63.2、`1408` 清零）→ 再退 1 被 `30034` 拦。`SC202612-014` 是旧口径现场（料钱只摊 14.9549、`1408` 残留 7.4775），不修补。缺陷 #4 留下的幽灵退料单 `RT202612300003` 及其 DEAD 事件已随修复**逻辑删除**（`wo_material_return` / `_line` / `sys_outbox` 各置 `deleted=true`，`issue_line.returned_qty` 回退到 2），MES 与 ERP 的 `issued 6 / returned 2 / consumed 4` 现已一致。
+
+**前端回归**：`node e2e/m121-subcontract-return.mjs`（回仓库根跑）**10 OK / 0 FAIL**：`MAT-002 待发 0 · 可退 0`、委外表「已退（组件）」= 2、退料弹窗填 1 后只出 error（文案含「还可退 0」「已收货消耗」）无 success、退料台账条数不变、零接口错误。
+
+**重启踩到的自身问题**：`pkill -f "yichen-mes-admin-0.1.0-SNAPSHOT.jar"` 会**匹配到执行 pkill 的那个 bash 自己**（命令行里含同样的字符串），结果把自己杀了、旧进程仍在，接着「Port 18081 was already in use」而新进程退出、`/api/v1/health` 回 500 且日志仍在刷（是旧进程在写）。按端口杀才对：`P=$(lsof -tiTCP:18081 -sTCP:LISTEN); kill -9 $P`。

@@ -21,12 +21,15 @@ import com.yichen.mes.execution.mapper.MaterialReturnLineMapper;
 import com.yichen.mes.execution.mapper.MaterialReturnMapper;
 import com.yichen.mes.execution.mapper.OutboxEventMapper;
 import com.yichen.mes.execution.service.MaterialReturnService;
+import com.yichen.mes.execution.subcontract.SubcontractPending;
+import com.yichen.mes.execution.subcontract.SubcontractReturnablePort;
 import com.yichen.mes.execution.support.SerialIssueSupport;
 import com.yichen.mes.execution.support.SerialNos;
 import com.yichen.mes.execution.trace.MaterialConsumePort;
 import com.yichen.mes.framework.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -67,6 +70,7 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
     private final MaterialConsumePort consumePort;
     private final ObjectMapper objectMapper;
     private final SerialIssueSupport serialIssueSupport;
+    private final ObjectProvider<SubcontractReturnablePort> returnablePortProvider;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -129,6 +133,9 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
             lineSerialNos.add(serialNos);
         }
 
+        // 委外场景：可退量在同步阶段就问 ERP，不能等 outbox 处理才发现超退
+        assertSubcontractReturnable(issue, issueLines, request.getLines());
+
         MaterialReturn header = new MaterialReturn();
         header.setDocNo(nextDocNo());
         header.setWorkOrderId(issue.getWorkOrderId());
@@ -176,8 +183,62 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
             issueLineMapper.updateById(issueLine);
         }
 
-        writeOutbox(header, saved);
+        writeOutbox(issue, header, saved);
         return detail(header.getId());
+    }
+
+    /**
+     * M121 真机：委外领料单退料原来只在 outbox 处理里校验可退量，异步失败时本地退料单已经落地、
+     * 批次已经回补，用户看到「退料成功」而 ERP 那边一分没动（SCT 单没生成、账没动）。
+     * 所以在 post 的事务里先按 ERP 回读的 returnableQty 挡一次；handler 侧仍保留校验做并发兜底。
+     *
+     * <p>降级口径与发料前置一致：集成未启用 / ERP 查不到这张单 → 跳过（交由 ERP 接口权威校验），
+     * 真正调用失败则抛错让用户重试，绝不放行。</p>
+     */
+    private void assertSubcontractReturnable(MaterialIssue issue, List<MaterialIssueLine> issueLines,
+                                             List<MaterialReturnRequest.Line> lines) {
+        if (!StringUtils.hasText(issue.getSubcontractNo())) {
+            return;
+        }
+        SubcontractReturnablePort port = returnablePortProvider.getIfAvailable();
+        if (port == null) {
+            return;
+        }
+        SubcontractPending returnable = port.returnableOf(issue.getSubcontractNo());
+        if (returnable == null || returnable.isEmpty()) {
+            log.warn("ERP 委外单 {} 没有可退量数据，委托 ERP 退料接口兜底校验", issue.getSubcontractNo());
+            return;
+        }
+        Map<Long, BigDecimal> want = new LinkedHashMap<>();
+        Map<Long, String> labels = new LinkedHashMap<>();
+        Map<Long, String> codes = new LinkedHashMap<>();
+        for (int i = 0; i < issueLines.size(); i++) {
+            MaterialIssueLine issueLine = issueLines.get(i);
+            BigDecimal qty = lines.get(i).getQty();
+            if (issueLine.getMaterialId() == null || qty == null) {
+                continue;
+            }
+            want.merge(issueLine.getMaterialId(), qty, BigDecimal::add);
+            labels.putIfAbsent(issueLine.getMaterialId(), label(issueLine));
+            if (StringUtils.hasText(issueLine.getMaterialCode())) {
+                codes.putIfAbsent(issueLine.getMaterialId(), issueLine.getMaterialCode());
+            }
+        }
+        for (Map.Entry<Long, BigDecimal> entry : want.entrySet()) {
+            BigDecimal available = returnable.byId().get(entry.getKey());
+            if (available == null) {
+                available = returnable.byCode().get(codes.get(entry.getKey()));
+            }
+            if (available == null) {
+                available = BigDecimal.ZERO;
+            }
+            if (entry.getValue().compareTo(available) > 0) {
+                throw new BusinessException(ErrorCode.MATERIAL_RETURN_EXCEEDED,
+                        "物料 " + labels.get(entry.getKey()) + " 本次退 " + plain(entry.getValue())
+                                + "，ERP 委外单还可退 " + plain(available)
+                                + "（已收货消耗的部分不能再退）");
+            }
+        }
     }
 
     @Override
@@ -216,18 +277,24 @@ public class MaterialReturnServiceImpl extends ServiceImpl<MaterialReturnMapper,
      * 推 ERP 入库：载荷与领料出库同构，issueDocNo 填**退料单号**，
      * 处理器幂等键为 MR:&lt;退料单号&gt;:&lt;行号&gt;:RET，与整单红冲天然不冲突。
      */
-    private void writeOutbox(MaterialReturn header, List<MaterialReturnLine> lines) {
+    private void writeOutbox(MaterialIssue issue, MaterialReturn header, List<MaterialReturnLine> lines) {
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("issueDocNo", header.getDocNo());
             // 退料入账单号是 RT 单，但成本要按被退领料单的原发料价回冲
             payload.put("sourceIssueDocNo", header.getIssueDocNo());
             payload.put("workOrderDocNo", header.getWorkOrderDocNo());
+            // M121：场景要带出去——委外发料退回来的是「退回供应商」，必须走 ERP 委外退货单回冲 1408，
+            // 落到普通反向入库会让 1408 永远挂着这批料（与发料按 scene 分流对称）
+            payload.put("scene", issue.getIssueScene() == null ? MaterialIssue.SCENE_NORMAL : issue.getIssueScene());
+            payload.put("subcontractNo", issue.getSubcontractNo());
             List<Map<String, Object>> linePayloads = new ArrayList<>();
             for (MaterialReturnLine line : lines) {
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("lineNo", line.getLineNo());
                 item.put("materialId", line.getMaterialId());
+                // M121：委外退货在 ERP 侧按「物料编码」校验组件行，跨系统只有编码同源（id 两套，见 M120）
+                item.put("materialCode", line.getMaterialCode());
                 item.put("quantity", line.getQty());
                 item.put("batchNo", line.getBatchNo());
                 // M67：序列号退料必须带号，ERP 逐件入库校验

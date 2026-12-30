@@ -202,9 +202,16 @@
               <span v-else class="component-chips">
                 <el-tag v-for="c in row.components" :key="c.materialId" size="small"
                         :type="Number(c.pendingQty) > 0 ? 'warning' : 'success'">
-                  {{ c.materialCode || c.materialId }} 待发 {{ c.pendingQty }}
+                  {{ c.materialCode || c.materialId }} 待发 {{ c.pendingQty }}<template
+                    v-if="c.returnableQty != null"> · 可退 {{ num(c.returnableQty) }}</template>
                 </el-tag>
               </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="已退（组件）" width="76" align="right">
+            <template #default="{ row }">
+              <span v-if="returnedTotal(row) == null" class="tip-sub">—</span>
+              <span v-else>{{ returnedTotal(row) }}</span>
             </template>
           </el-table-column>
           <el-table-column label="收货" width="90" align="center">
@@ -580,6 +587,23 @@ const money = (value: number | string | null | undefined) =>
 const signedMoney = (value: number | string | null | undefined) => {
   const n = Number(value ?? 0)
   return (n < 0 ? '-¥' : '¥') + money(Math.abs(n))
+}
+
+/** 数量（去尾零）：3.6000 显示成 3.6，10.0000 显示成 10 */
+const num = (value: number | string | null | undefined) =>
+  Number(value ?? 0).toFixed(4).replace(/\.?0+$/, '') || '0'
+
+/**
+ * 委外区「已退」列：组件已退合计（M121）。
+ * 真值在 ERP（组件行的 returnedQty）；ERP 读不到时回落到台账镜像 returnedQty，都为 null 才显示「—」。
+ */
+const returnedTotal = (row: any): string | null => {
+  const components = row.components || []
+  if (components.length) {
+    const sum = components.reduce((acc: number, c: any) => acc + Number(c.returnedQty ?? 0), 0)
+    return num(sum)
+  }
+  return row.returnedQty == null ? null : num(row.returnedQty)
 }
 
 interface Row { id: string; docNo: string; status: string; planQty: number; producedQty: number; [key: string]: any }

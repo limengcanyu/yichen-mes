@@ -37,6 +37,8 @@ public class ErpSubcontractWriteRequest {
     @Data
     public static class Item {
         private Long materialId;
+        /** 成品编码：MES 与 ERP 的物料 ID 不同源，ERP 侧 ID 查不到时按编码兜底 */
+        private String materialCode;
         private BigDecimal quantity;
         private BigDecimal unitPrice;
         private List<Component> components = new ArrayList<>();
@@ -45,6 +47,8 @@ public class ErpSubcontractWriteRequest {
     @Data
     public static class Component {
         private Long materialId;
+        /** 组件编码：同上 */
+        private String materialCode;
         private BigDecimal qtyPerUnit;
     }
 }

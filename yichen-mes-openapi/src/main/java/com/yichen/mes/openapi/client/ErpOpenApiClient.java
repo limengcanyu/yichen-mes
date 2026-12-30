@@ -23,6 +23,8 @@ import com.yichen.mes.openapi.dto.ErpSubcontractIssueRequest;
 import com.yichen.mes.openapi.dto.ErpSubcontractIssueResponse;
 import com.yichen.mes.openapi.dto.ErpSubcontractReceiptRequest;
 import com.yichen.mes.openapi.dto.ErpSubcontractReceiptResponse;
+import com.yichen.mes.openapi.dto.ErpSubcontractReturnRequest;
+import com.yichen.mes.openapi.dto.ErpSubcontractReturnResponse;
 import com.yichen.mes.openapi.dto.ErpSubcontractStatusDto;
 import com.yichen.mes.openapi.dto.ErpSubcontractWriteRequest;
 import com.yichen.mes.openapi.dto.ErpSubcontractWriteResponse;
@@ -87,6 +89,9 @@ public class ErpOpenApiClient {
 
     /** 委外收货子路径（M120）：POST {SUBCONTRACTS_PATH}/{bizNo}/receipts */
     static final String SUBCONTRACT_RECEIPTS_SUFFIX = "/receipts";
+
+    /** 委外退货子路径（M121）：POST {SUBCONTRACTS_PATH}/{bizNo}/returns */
+    static final String SUBCONTRACT_RETURNS_SUFFIX = "/returns";
 
     /** 库存结存（ERP 读接口，scope inventory:read） */
     static final String STOCKS_PATH = "/api/v1/open/v1/inventory/stocks";
@@ -248,6 +253,28 @@ public class ErpOpenApiClient {
             return objectMapper.treeToValue(data, ErpSubcontractReceiptResponse.class);
         } catch (Exception e) {
             throw new ErpCallException(-1, "ERP 委外收货响应解析失败：" + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * M121 委外退料：外协厂没用完的组件退回我方仓库（ERP 记 {@code SCT} 退货单 + {@code SUBCON_RET} + 借 1405/贷 1408）。
+     *
+     * <p><b>不要</b>同时调 {@link #inbound}——那是普通反向入库，会让 1408 永远挂着这批料（设计文档 D3）。</p>
+     */
+    public ErpSubcontractReturnResponse subcontractReturn(String bizNo, ErpSubcontractReturnRequest request) {
+        if (!StringUtils.hasText(bizNo)) {
+            throw new ErpCallException(-1, "委外退料缺少 ERP 委外单号", false);
+        }
+        String path = SUBCONTRACTS_PATH + "/" + URLEncoder.encode(bizNo, StandardCharsets.UTF_8)
+                + SUBCONTRACT_RETURNS_SUFFIX;
+        JsonNode data = post(path, request);
+        if (data == null || data.isNull()) {
+            return new ErpSubcontractReturnResponse();
+        }
+        try {
+            return objectMapper.treeToValue(data, ErpSubcontractReturnResponse.class);
+        } catch (Exception e) {
+            throw new ErpCallException(-1, "ERP 委外退料响应解析失败：" + e.getMessage(), false);
         }
     }
 
